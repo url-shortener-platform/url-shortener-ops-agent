@@ -1,0 +1,25 @@
+# 신원 대응표(시연판). 실제 값은 데이터 폴더의 ops-fake/people.yaml에 둔다(git 밖).
+# slack_id는 Slack 프로필 → ⋮ → "멤버 ID 복사"로 얻는다. 봇 ID는 앱의 봇 사용자 ID(U로 시작).
+# roles: requester(요청), approver(승인), admin(관리), auto_exec(자동 실행 4종 호출), reporter, alert
+# 1단계 본 작업에서 github_login, iam_principal, 공개키·IP 별칭 칸을 더한다.
+people:
+  - key: a
+    name: A(본인)
+    slack_id: U_A_PLACEHOLDER
+    kind: human
+    roles: [requester, approver, admin, auto_exec]
+  - key: b
+    name: B(시험)
+    slack_id: U_B_PLACEHOLDER
+    kind: human
+    roles: [requester]
+  - key: ops-report
+    name: ops-report
+    slack_id: U_OPS_REPORT_BOT_PLACEHOLDER
+    kind: bot
+    roles: [reporter]
+  - key: alert-sender
+    name: alert-sender
+    slack_id: U_ALERT_SENDER_BOT_PLACEHOLDER
+    kind: bot
+    roles: [alert, auto_exec]

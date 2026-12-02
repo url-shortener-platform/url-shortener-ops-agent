@@ -1,0 +1,17 @@
+"""ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
+from __future__ import annotations
+
+from . import hooks, tools, waits
+
+
+def register(ctx) -> None:
+    # 추가 질문 카드의 고정 문구(제한 시간 안내, 시간 초과 안내)를 한국어로 덮어쓴다. config.yaml display.language: ko와 함께 쓴다.
+    if hasattr(ctx, "register_locale"):
+        ctx.register_locale("ko", waits.locale_ko())
+    for name, schema, handler, emoji in tools.TOOLS:
+        ctx.register_tool(name=name, toolset="ops-fake", schema=schema, handler=handler,
+                          description=schema["description"], emoji=emoji)
+    ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
+    ctx.register_hook("post_tool_call", hooks.post_tool_call)
+    ctx.register_hook("transform_llm_output", hooks.transform_llm_output)
+    ctx.register_hook("pre_gateway_dispatch", hooks.pre_gateway_dispatch)

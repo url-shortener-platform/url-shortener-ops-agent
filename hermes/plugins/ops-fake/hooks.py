@@ -1,0 +1,151 @@
+"""안전 훅. pre_tool_call은 진행 줄이 나가기 전에 돈다(v0.23.5 소스 확인)."""
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, Optional
+
+from . import audit, context, guard, ledger, people, waits
+
+BLOCK_IP = ("차단: 툴 인자에 IP 주소가 들어 있습니다. IP는 툴이 요청자 원문에서 직접 읽으므로 "
+            "인자에서 빼고 다시 부르세요.")
+BLOCK_SECRET = "차단: 툴 인자에 비밀값으로 보이는 문자열이 들어 있습니다. 빼고 다시 부르세요."
+
+
+def pre_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, **kw: Any):
+    """IP·비밀값이 든 호출을 막고, 의도를 감사 기록에 남긴다. 기록에 실패하면 막는다(예외를 던지지 않고 block을 돌려준다)."""
+    try:
+        args = args or {}
+        has_ip, has_secret = guard.scan(args)
+        ctx = context.get()
+        entry = {"phase": "intent", "tool": tool_name, "actor": ctx.get("actor", ""), "request_id": _thread_rid(ctx),
+                 "call": kw.get("tool_call_id", ""), "goal": str(args.get("goal", ""))[:80], "args": args}
+        if has_ip or has_secret:
+            entry["blocked"] = "ip" if has_ip else "secret"
+            audit.append(entry)
+            return {"action": "block", "message": BLOCK_IP if has_ip else BLOCK_SECRET}
+        audit.append(entry)
+    except Exception as e:  # 감사 기록 실패 → 실행하지 않는다
+        return {"action": "block", "message": f"차단: 감사 기록 실패({type(e).__name__}). 기록 없이는 툴을 실행하지 않습니다."}
+    if tool_name == "clarify":
+        try:
+            _clarify_started()
+        except Exception:
+            pass  # 기다림 표시 실패는 질문을 막을 이유가 아니다. 이때는 가짜 ops-report의 15분 규칙이 닫는다
+    return None
+
+
+def _thread_rid(ctx: Optional[Dict[str, Any]] = None) -> str:
+    """이번 턴 스레드의 요청 번호(툴과 같은 계산: 채널+스레드). 장부가 아직 없어도 같은 값이다. 스레드 밖이면 빈 값."""
+    ctx = context.get() if ctx is None else ctx
+    if not ctx.get("chat") or not ctx.get("thread"):
+        return ""
+    return ledger.request_id(ctx["chat"], ctx["thread"])
+
+
+def _open_request() -> Optional[str]:
+    """이번 턴 스레드의 열린 요청 번호. 없거나 끝났으면 None."""
+    rid = _thread_rid()
+    if not rid:
+        return None
+    d = ledger.load(rid)
+    return rid if d and d.get("state") != "settled" else None
+
+
+def _clarify_started() -> None:
+    """추가 질문을 띄우기 직전: 이제 버튼 답을 기다린다고 장부에 적는다(제한은 Hermes clarify_timeout)."""
+    rid, limit = _open_request(), waits.clarify_limit_min()
+    if rid and limit > 0:
+        ledger.update(rid, lambda d: waits.start(d, "clarify", limit) if d.get("state") != "settled" else None)
+
+
+def _clarify_finished(result: Any) -> None:
+    """추가 질문이 끝난 뒤: 시간 초과(outcome=timed_out)면 그 자리에서 요청을 닫고, 아니면 기다림을 지운다.
+    결과 모양은 v0.23.5 tools/clarify_tool.py의 {"responses": [...], "outcome", "notice"?}다."""
+    body = json.loads(result) if isinstance(result, str) else {}
+    outcome = body.get("outcome") if isinstance(body, dict) else None
+    rid = _open_request()
+    if not rid:
+        return
+
+    def fn(d):
+        if d.get("state") == "settled":
+            return
+        if outcome == "timed_out":
+            asking = d.get("asking") if (d.get("asking") or {}).get("what") == "clarify" else \
+                {"what": "clarify", "since": ledger.iso(), "limit_min": waits.clarify_limit_min()}
+            d.setdefault("steps", []).append({"kst": ledger.kst(), "tool": "clarify", "goal": "", "outcome": "응답 시간 초과"})
+            ledger.settle(d, "expired", waits.expired_summary(asking))
+        else:
+            waits.clear(d, "clarify")
+    ledger.update(rid, fn)
+
+
+def _outcome(result: Any) -> str:
+    """감사 기록의 결과 칸. OPS 툴은 ok/error:<코드>, Hermes clarify는 outcome:<submitted|timed_out|…>."""
+    if isinstance(result, str):
+        try:
+            body = json.loads(result)
+            if isinstance(body, dict):
+                if "ok" in body:
+                    return "ok" if body.get("ok") else f"error:{body.get('error', '?')}"
+                if "outcome" in body:
+                    return f"outcome:{body.get('outcome')}"
+                if "error" in body:
+                    return "error:" + str(body.get("error"))[:40]
+                return "json"
+        except ValueError:
+            pass
+        return "text"
+    return type(result).__name__
+
+
+def post_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, result: Any = None, **kw: Any):
+    try:
+        audit.append({"phase": "result", "tool": tool_name, "request_id": _thread_rid(), "call": kw.get("tool_call_id", ""),
+                      "outcome": _outcome(result), "status": kw.get("status", ""),
+                      "duration_ms": kw.get("duration_ms")})
+    except Exception:
+        pass  # 결과 기록 실패는 audit.verify의 의도·결과 짝 불일치로 드러난다
+    if tool_name == "clarify":
+        try:
+            _clarify_finished(result)
+        except Exception:
+            pass  # 닫기 실패면 가짜 ops-report가 clarify 마감 뒤에 닫는다(fake-report/post.py expiry)
+
+
+def _platform(source: Any) -> str:
+    p = getattr(source, "platform", None)
+    return str(getattr(p, "value", p) or "").lower()
+
+
+def pre_gateway_dispatch(event: Any = None, **_kw: Any):
+    """신원 대응표(people.yaml)에 없는 Slack 발신자의 글은 모델에 닿기 전에 버린다.
+
+    SLACK_ALLOW_BOTS=mentions이면 멘션하는 봇은 누구든(보낸 사람 ID 없는 Webhook 포함) 사람용
+    허용 목록을 건너뛴다(v0.23.5 gateway/authz_mixin.py:763-781, 12-02 알람 시험 C·D에서 확인).
+    이 훅은 인증 전에 돈다(gateway/run_inbound.py:223). 훅이 예외를 던지면 Hermes는 그대로 통과시키므로
+    (hermes_cli/plugins_dispatch.py ainvoke_hook) 여기서 모든 오류를 잡아 버리는 쪽(skip)으로 닫는다.
+    Slack이 아닌 경로(컨테이너 안 api_server 등, 밖에 열려 있지 않음)는 건드리지 않는다."""
+    try:
+        source = getattr(event, "source", None)
+        platform = _platform(source)
+        if not platform:
+            return {"action": "skip", "reason": "ops-fake: 발신 경로를 알 수 없음"}
+        if platform != "slack":
+            return None
+        uid = str(getattr(source, "user_id", None) or "")
+        if not uid:
+            return {"action": "skip", "reason": "ops-fake: 보낸 사람 ID 없음(Webhook 등)"}
+        if people.find(uid) is None:
+            return {"action": "skip", "reason": f"ops-fake: 신원 대응표에 없는 발신자 {uid}"}
+        return None
+    except Exception as e:  # 대응표를 못 읽는 등 → 버린다
+        return {"action": "skip", "reason": f"ops-fake: 발신자 확인 실패({type(e).__name__})"}
+
+
+def transform_llm_output(response_text: str = "", **_kw: Any) -> Optional[str]:
+    """최종 답에 IP·비밀값이 있으면 가린다. 바꿀 것이 없으면 None(원문 유지)."""
+    if not response_text:
+        return None
+    masked = guard.mask(response_text)
+    return masked if masked != response_text else None

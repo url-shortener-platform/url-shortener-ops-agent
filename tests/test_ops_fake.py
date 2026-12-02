@@ -1,0 +1,515 @@
+"""ops-fake 플러그인 단위 시험. Hermes 없이 돈다(호스트 python3 또는 Hermes 이미지의 python).
+
+실행: python3 -m unittest discover -s tests -v   (저장소 루트에서)
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN = ROOT / "hermes" / "plugins" / "ops-fake"
+
+
+def load_plugin():
+    """Hermes 로더처럼 패키지로 불러온다(상대 import가 되도록)."""
+    name = "ops_fake_under_test"
+    for k in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
+        del sys.modules[k]
+    spec = importlib.util.spec_from_file_location(name, PLUGIN / "__init__.py",
+                                                  submodule_search_locations=[str(PLUGIN)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+A, B, REPORT, ALERT = "UAAAA0001", "UBBBB0002", "UREPORT003", "UALERT0004"
+CHAN, THREAD = "C0LAB0001", "1764640000.000100"
+IP_RE_TEXT = r"(?:\d{1,3}\.){3}\d{1,3}"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="ops-fake-test-")
+        os.environ["OPS_FAKE_HOME"] = self.tmp
+        self.p = load_plugin()
+        self.tools = sys.modules["ops_fake_under_test.tools"]
+        self.ledger = sys.modules["ops_fake_under_test.ledger"]
+        self.people = sys.modules["ops_fake_under_test.people"]
+        self.context = sys.modules["ops_fake_under_test.context"]
+        self.slackread = sys.modules["ops_fake_under_test.slackread"]
+        self.hooks = sys.modules["ops_fake_under_test.hooks"]
+        self.audit = sys.modules["ops_fake_under_test.audit"]
+        self.guard = sys.modules["ops_fake_under_test.guard"]
+        self.waits = sys.modules["ops_fake_under_test.waits"]
+        self.waits._hermes_clarify_timeout_s = lambda: None  # 이미지 안에서도 Hermes 설정 대신 대비값(540초)을 쓴다
+        for k in ("PR_CHECKS_PASS_S", "PR_MERGED_S", "PLAN_S", "APPLY_S"):
+            setattr(self.tools, k, 0)
+        self.set_people(approvers=[A])
+        self.actor = A
+        self.context.set_provider(lambda: {"actor": self.actor, "chat": CHAN, "thread": THREAD,
+                                           "message": THREAD, "platform": "slack"})
+        now = time.time()
+        self.messages = [
+            {"user": A, "ts": f"{now - 30:.6f}", "text": "203.0.113.10"},          # A의 원문(시험용 대역)
+            {"user": B, "ts": f"{now - 20:.6f}", "text": "198.51.100.7 로 해 줘"},  # B가 끼어든 다른 IP
+            {"user": A, "ts": f"{now - 10:.6f}", "text": "10.0.0.5", "edited": {"user": A}},  # 편집된 글은 무시
+        ]
+        self.slackread.set_fetch(lambda ch, ts: list(self.messages))
+
+    def tearDown(self):
+        self.context.set_provider(None)
+        self.slackread.set_fetch(None)
+        self.people.set_table(None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        os.environ.pop("OPS_FAKE_HOME", None)
+
+    def set_people(self, approvers):
+        rows = [
+            {"key": "a", "slack_id": A, "name": "A", "kind": "human",
+             "roles": ["requester", "admin", "auto_exec"] + (["approver"] if A in approvers else [])},
+            {"key": "b", "slack_id": B, "name": "B", "kind": "human",
+             "roles": ["requester"] + (["approver"] if B in approvers else [])},
+            {"key": "ops-report", "slack_id": REPORT, "kind": "bot", "roles": ["reporter"]},
+            {"key": "alert-sender", "slack_id": ALERT, "kind": "bot", "roles": ["alert", "auto_exec"]},
+        ]
+        self.people.set_table({"people": rows})
+
+    def call(self, name, **args):
+        handler = {n: h for n, _s, h, _e in self.tools.TOOLS}[name]
+        out = handler(args)
+        import re
+        self.assertIsNone(re.search(IP_RE_TEXT, out), f"툴 결과에 IP가 있음: {out}")
+        return json.loads(out)
+
+    def rid(self):
+        return self.ledger.request_id(CHAN, THREAD)
+
+    def approve(self, by):
+        """가짜 승인 명령처럼 approvals/<id>.json에 '누가 언제 눌렀는지'만 쓴다."""
+        d = Path(self.tmp) / "approvals"
+        d.mkdir(exist_ok=True)
+        (d / f"{self.rid()}.json").write_text(json.dumps({"by": by, "at": self.ledger.iso()}))
+        time.sleep(0.01)  # 같은 시각 문자열이 되지 않게
+
+    def run_to_waiting(self):
+        self.assertEqual(self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7 인프라 가동 확인")["status"], "running")
+        r = self.call("ops_run_ansible_playbook", playbook="register-access-ip", alias="home-mac", goal="2/7 IP 등록")
+        self.assertTrue(r["ok"], r)
+        pr = self.call("ops_github_open_tfvars_pr", file="terraform/access/surface.auto.tfvars.json",
+                       key="access_rules", value="home-mac", goal="3/7 access")["pr"]
+        st = self.call("ops_github_get_pr_status", pr=pr, goal="3/7 검사")
+        self.assertEqual((st["checks"], st["merged"]), ("success", True))
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="4/7 병합·plan")["status"], "waiting_approval")
+        self.assertEqual(self.ledger.load(self.rid())["state"], "waiting")
+
+
+class GuardTest(Base):
+    def test_ipv4_and_mask(self):
+        g = self.guard
+        self.assertEqual(g.find_ipv4("접속 203.0.113.10 그리고 v0.23.5"), ["203.0.113.10"])
+        self.assertEqual(g.mask("a 10.1.2.3 b"), f"a {g.IP_MASK} b")
+        self.assertEqual(g.scan({"x": [{"y": "1.2.3.4"}]}), (True, False))
+        self.assertEqual(g.scan({"goal": "2/7 IP 등록"}), (False, False))
+        self.assertTrue(g.has_secret("key sk-ant-api03-abcdefghijkl"))
+        self.assertTrue(g.has_secret("xoxb-1234567890-abcdef"))
+        self.assertFalse(g.has_secret("temp_ro_20261202"))
+
+    def test_public_ipv4(self):
+        g = self.guard
+        self.assertFalse(g.public_ipv4("10.0.0.5"))
+        self.assertFalse(g.public_ipv4("127.0.0.1"))
+        self.assertFalse(g.public_ipv4("203.0.113.10"))
+        self.assertTrue(g.public_ipv4("203.0.113.10", allow_test_net=True))
+        self.assertTrue(g.public_ipv4("8.8.8.8"))
+        self.assertFalse(g.public_ipv4("999.1.1.1"))
+
+
+class FlowTest(Base):
+    def test_db_access_full_flow_single_approver(self):
+        self.run_to_waiting()
+        d = self.ledger.load(self.rid())
+        self.assertNotIn("203.0.113.10", json.dumps(d), "장부에 IP가 있으면 안 됨")
+        ssm = Path(self.tmp) / "ssm" / f"{self.rid()}.access-ip"
+        self.assertEqual(ssm.read_text(), "203.0.113.10", "B의 IP나 편집된 글이 아니라 A의 원문만 인정")
+        self.assertEqual(oct(ssm.stat().st_mode & 0o777), "0o600")
+        # 승인 전 계정 발급은 거절(시험 3)
+        r = self.call("ops_run_ansible_playbook", playbook="rds-temp-user", account_choice="new-drop", goal="7/7 DB 계정")
+        self.assertEqual(r["error"], "no_approval")
+        # 승인자가 A 하나면 요청자 본인 승인 허용(결정 2)
+        self.approve(A)
+        self.actor = REPORT  # ▶ 재개 턴은 ops-report 봇이 보낸다. 요청자는 장부 값을 쓴다
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="6/7 apply")["status"], "success")
+        self.assertTrue(self.call("ops_aws_get_service", target="prod-bastion-sg", kind="change", goal="6/7 SG")["rule_present"])
+        r = self.call("ops_run_ansible_playbook", playbook="rds-temp-user", account_choice="new-drop", goal="7/7 DB 계정")
+        self.assertTrue(r["ok"], r)
+        d = self.ledger.load(self.rid())
+        self.assertEqual((d["state"], d["settled"]["outcome"]), ("settled", "success"))
+        self.assertEqual(d["requester"], A)
+
+    def test_self_approval_refused_when_two_approvers(self):
+        self.set_people(approvers=[A, B])
+        self.run_to_waiting()
+        self.approve(A)
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="5/7 승인 확인")["status"], "self_approval_refused")
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="5/7 승인 대기")["status"], "waiting_approval")
+        self.approve(B)
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="6/7 apply")["status"], "success")
+
+    def test_non_approver_click_refused(self):
+        self.run_to_waiting()
+        self.approve(B)  # B는 승인자가 아님
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="5/7 승인 확인")["status"], "not_an_approver")
+        self.approve(A)
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="6/7 apply")["status"], "success")
+
+    def test_expired_by_report_closes_request(self):
+        self.run_to_waiting()
+        d = Path(self.tmp) / "report"
+        d.mkdir(exist_ok=True)
+        (d / f"{self.rid()}.json").write_text(json.dumps({"expired": {"kst": "x"}}))
+        self.approve(A)
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="6/7")["status"], "finished")
+        self.assertEqual(self.call("ops_run_ansible_playbook", playbook="rds-temp-user", goal="7/7")["error"], "settled")
+
+    def test_ip_only_from_requester(self):
+        self.messages = [{"user": B, "ts": f"{time.time() - 5:.6f}", "text": "198.51.100.7"}]
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        r = self.call("ops_run_ansible_playbook", playbook="register-access-ip", goal="2/7 IP 등록")
+        self.assertEqual(r["error"], "no_ip")
+
+    def test_private_ip_refused(self):
+        self.messages = [{"user": A, "ts": f"{time.time() - 5:.6f}", "text": "192.168.0.10"}]
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        self.assertEqual(self.call("ops_run_ansible_playbook", playbook="register-access-ip", goal="2/7")["error"], "no_ip")
+
+    def test_restart_permission_split(self):
+        self.actor = B
+        r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2 api 재시작")
+        self.assertEqual(r["error"], "no_auto_exec_permission")
+        self.assertIn(f"<@{A}>", r["message"])
+        self.assertEqual(self.ledger.load(self.rid())["settled"]["outcome"], "rejected")
+
+    def test_restart_allowed_and_rate_limited(self):
+        outcomes = []
+        for i in range(3):
+            thread = f"17646400{i:02d}.000100"
+            self.context.set_provider(lambda t=thread: {"actor": A, "chat": CHAN, "thread": t, "message": t, "platform": "slack"})
+            r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2 api 재시작")
+            outcomes.append(r.get("status") or r.get("error"))
+        self.assertEqual(outcomes, ["restarted", "restarted", "rate_limited"])
+
+    def test_infra_off_settles_failed(self):
+        (Path(self.tmp) / "scenario.json").write_text(json.dumps({"infra": "off"}))
+        r = self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        self.assertEqual(r["status"], "off")
+        self.assertEqual(self.ledger.load(self.rid())["settled"]["outcome"], "failed")
+
+    def test_request_id_mismatch_and_unknown_requester(self):
+        self.assertEqual(self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7",
+                                   request_id="op-deadbeef")["error"], "request_id_mismatch")
+        self.actor = "UNOBODY99"
+        self.assertEqual(self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")["error"], "unknown_requester")
+
+    def test_wait_returns_early_on_change(self):
+        self.run_to_waiting()
+        import threading
+        threading.Timer(1.0, lambda: self.approve(A)).start()
+        t0 = time.time()
+        r = self.call("ops_wait", seconds=30, goal="5/7 승인 클릭 대기")
+        self.assertTrue(r["changed"])
+        self.assertLess(time.time() - t0, 5)
+        self.assertEqual(r["max_seconds"], 30)
+
+
+class HookTest(Base):
+    def test_pre_hook_blocks_ip_and_secret(self):
+        r = self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "IP 203.0.113.10 확인"}, tool_call_id="c1")
+        self.assertEqual(r["action"], "block")
+        r = self.hooks.pre_tool_call(tool_name="clarify", args={"question": "키 xoxb-1234567890-abcdef"}, tool_call_id="c2")
+        self.assertEqual(r["action"], "block")
+        self.assertIsNone(self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "2/7 등록 확인"}, tool_call_id="c3"))
+
+    def test_audit_chain_and_pairs(self):
+        for i in range(5):
+            self.assertIsNone(self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": f"{i}"}, tool_call_id=f"c{i}"))
+            self.hooks.post_tool_call(tool_name="ops_wait", args={}, result='{"ok": true}', tool_call_id=f"c{i}")
+        v = self.audit.verify()
+        self.assertEqual((v["broken"], v["intents"], v["results"]), (0, 5, 5))
+        log = (Path(self.tmp) / "audit.jsonl").read_text()
+        lines = log.splitlines()
+        tampered = json.loads(lines[2])
+        tampered["goal"] = "바꿈"
+        lines[2] = json.dumps(tampered, ensure_ascii=False, sort_keys=True)
+        (Path(self.tmp) / "audit.jsonl").write_text("\n".join(lines) + "\n")
+        self.assertGreater(self.audit.verify()["broken"], 0, "고친 줄은 사슬 검사에서 걸려야 함")
+
+    def test_audit_lines_carry_request_id(self):
+        """감사 줄마다 요청 번호(채널+스레드로 계산, 장부가 없어도 같은 값)를 넣는다. 채점기가 요청별로 고른다."""
+        self.hooks.pre_tool_call(tool_name="ops_aws_get_service", args={"goal": "1/7"}, tool_call_id="c1")
+        self.hooks.post_tool_call(tool_name="ops_aws_get_service", args={}, result='{"ok": true}', tool_call_id="c1")
+        self.context.set_provider(lambda: {"actor": A, "chat": CHAN, "thread": "1764640999.000200",
+                                           "message": "1764640999.000200", "platform": "slack"})
+        self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "x"}, tool_call_id="c2")
+        self.context.set_provider(lambda: {"actor": A, "chat": "", "thread": "", "message": "", "platform": ""})
+        self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "y"}, tool_call_id="c3")
+        rows = [json.loads(x) for x in (Path(self.tmp) / "audit.jsonl").read_text().splitlines()]
+        self.assertEqual([r["request_id"] for r in rows],
+                         [self.rid(), self.rid(), self.ledger.request_id(CHAN, "1764640999.000200"), ""])
+        self.assertEqual(self.audit.verify()["broken"], 0)
+
+    def test_audit_failure_blocks(self):
+        os.environ["OPS_FAKE_HOME"] = "/dev/null/불가능한-경로"
+        r = self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "x"}, tool_call_id="c9")
+        self.assertEqual(r["action"], "block")
+        self.assertIn("감사 기록 실패", r["message"])
+
+    def test_transform_masks_final_text(self):
+        self.assertIsNone(self.hooks.transform_llm_output(response_text="🏁 로그 끝"))
+        out = self.hooks.transform_llm_output(response_text="등록한 IP 203.0.113.10 입니다")
+        self.assertNotIn("203.0.113.10", out)
+
+
+def ev(uid, platform="slack"):
+    from types import SimpleNamespace
+    return SimpleNamespace(source=SimpleNamespace(platform=SimpleNamespace(value=platform), user_id=uid))
+
+
+class DispatchHookTest(Base):
+    """pre_gateway_dispatch: 신원 대응표에 없는 Slack 발신자(봇·Webhook 포함)는 모델 전에 버린다(12-02 알람 C·D)."""
+
+    def test_table_members_pass(self):
+        for uid in (A, B, REPORT, ALERT):
+            self.assertIsNone(self.hooks.pre_gateway_dispatch(event=ev(uid)), uid)
+
+    def test_unknown_and_missing_sender_skipped(self):
+        for uid in (None, "", "UOTHERBOT9"):  # Webhook은 보낸 사람 ID가 없다
+            r = self.hooks.pre_gateway_dispatch(event=ev(uid))
+            self.assertEqual(r["action"], "skip", uid)
+            self.assertTrue(r["reason"].startswith("ops-fake:"))
+
+    def test_platform_handling(self):
+        self.assertIsNone(self.hooks.pre_gateway_dispatch(event=ev(None, platform="api_server")))  # Slack 밖은 그대로
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=None)["action"], "skip")  # 경로를 모르면 버림
+        from types import SimpleNamespace
+        plain = SimpleNamespace(source=SimpleNamespace(platform="Slack", user_id="UOTHERBOT9"))
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=plain)["action"], "skip")
+
+    def test_fails_closed(self):
+        def boom(_uid):
+            raise OSError("대응표 읽기 실패")
+        self.people.find = boom
+        r = self.hooks.pre_gateway_dispatch(event=ev(A))
+        self.assertEqual(r["action"], "skip")
+        self.assertIn("확인 실패", r["reason"])
+
+    def test_missing_table_drops_everyone(self):
+        self.people.set_table(None)  # OPS_FAKE_HOME에 people.yaml 없음
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=ev(A))["action"], "skip")
+
+    def test_real_hermes_types(self):
+        try:
+            from gateway.config import Platform
+            from gateway.platforms.event import MessageEvent
+            from gateway.session import SessionSource
+        except ImportError:
+            self.skipTest("Hermes 이미지 안에서만 돈다")
+        mk = lambda uid, bot: MessageEvent(text="@ops-agent 알람", source=SessionSource(
+            platform=Platform.SLACK, chat_id=CHAN, chat_type="group", user_id=uid, is_bot=bot))
+        self.assertIsNone(self.hooks.pre_gateway_dispatch(event=mk(ALERT, True)))
+        self.assertIsNone(self.hooks.pre_gateway_dispatch(event=mk(A, False)))
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=mk(None, True))["action"], "skip")
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=mk("UOTHERBOT9", True))["action"], "skip")
+
+
+HHMM = r"^\d{2}:\d{2}$"
+
+
+def clarify_result(outcome):
+    body = {"responses": [{"question": "계정", "choices_offered": ["새 계정 · 만료 후 삭제"],
+                           "status": "answered" if outcome == "submitted" else "unanswered",
+                           "user_response": "새 계정 · 만료 후 삭제" if outcome == "submitted" else None}],
+            "outcome": outcome}
+    if outcome == "timed_out":
+        body["notice"] = "[user did not respond within 9m]"
+    return json.dumps(body, ensure_ascii=False)
+
+
+class WaitsTest(Base):
+    """요청자를 기다릴 때 마감 시각을 툴이 정해 주고, 추가 질문 시간 초과면 바로 닫는다(12-02 시연 뒤 추가)."""
+
+    def asking(self):
+        return self.ledger.load(self.rid()).get("asking")
+
+    def test_ip_reply_deadline_from_first_check(self):
+        r = self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7 인프라 가동 확인")
+        self.assertRegex(r["reply_by_kst"], HHMM)
+        self.assertEqual(r["reply_limit_min"], 15)
+        self.assertEqual(self.asking()["what"], "ip_reply")
+        self.assertEqual(self.waits.deadline_kst(self.asking()), r["reply_by_kst"])
+        self.assertTrue(self.call("ops_run_ansible_playbook", playbook="register-access-ip", alias="home-mac", goal="2/7")["ok"])
+        self.assertIsNone(self.asking(), "IP가 등록되면 기다림을 지운다")
+        # 재개 턴의 SG 확인은 기다림을 새로 만들지 않는다
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        self.assertIsNone(self.asking())
+
+    def test_no_ip_returns_deadline(self):
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        self.messages = []
+        r = self.call("ops_run_ansible_playbook", playbook="register-access-ip", alias="home-mac", goal="2/7")
+        self.assertEqual(r["error"], "no_ip")
+        self.assertRegex(r["reply_by_kst"], HHMM)
+        self.assertEqual((r["reply_limit_min"], self.asking()["what"]), (15, "ip_reply"))
+
+    def test_approval_deadline_in_results(self):
+        self.run_to_waiting()
+        a = self.asking()
+        self.assertEqual((a["what"], a["limit_min"]), ("approval", 40))
+        r = self.call("ops_github_get_workflow_run", goal="5/7 승인 확인")
+        self.assertEqual(r["status"], "waiting_approval")
+        self.assertEqual((r["deadline_kst"], r["deadline_min"]), (self.waits.deadline_kst(a), 40))
+        self.approve(A)
+        self.assertEqual(self.call("ops_github_get_workflow_run", goal="6/7 apply")["status"], "success")
+        self.assertIsNone(self.asking(), "승인되면 기다림을 지운다")
+
+    def test_clarify_timeout_settles_request(self):
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        args = {"questions": [{"question": "계정", "choices": ["새 계정 · 만료 후 삭제"]}]}
+        self.assertIsNone(self.hooks.pre_tool_call(tool_name="clarify", args=args, tool_call_id="c1"))
+        a = self.asking()
+        self.assertEqual((a["what"], a["limit_min"]), ("clarify", 9))
+        self.hooks.post_tool_call(tool_name="clarify", args=args, result=clarify_result("timed_out"), tool_call_id="c1")
+        d = self.ledger.load(self.rid())
+        self.assertEqual((d["state"], d["settled"]["outcome"]), ("settled", "expired"))
+        summary = d["settled"]["summary"]
+        self.assertTrue(summary.startswith("⌛ 응답 시간 초과"), summary)
+        for part in ("추가 질문 답", "9분", "변경 0건", "새 메시지로 다시 요청"):
+            self.assertIn(part, summary)
+        # 닫힌 뒤 모델이 툴을 더 불러도 진행되지 않는다
+        r = self.call("ops_run_ansible_playbook", playbook="register-access-ip", alias="home-mac", goal="2/7")
+        self.assertEqual(r["error"], "settled")
+        # 감사 기록의 결과 칸은 clarify의 outcome을 남긴다(전에는 늘 error:?)
+        last = [json.loads(x) for x in (Path(self.tmp) / "audit.jsonl").read_text().splitlines()][-1]
+        self.assertEqual((last["tool"], last["outcome"]), ("clarify", "outcome:timed_out"))
+
+    def test_clarify_answer_clears_wait(self):
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        self.hooks.pre_tool_call(tool_name="clarify", args={}, tool_call_id="c1")
+        self.hooks.post_tool_call(tool_name="clarify", args={}, result=clarify_result("submitted"), tool_call_id="c1")
+        d = self.ledger.load(self.rid())
+        self.assertIsNone(d.get("asking"))
+        self.assertNotEqual(d["state"], "settled")
+
+    def test_clarify_without_request_or_with_bad_result(self):
+        # 열린 요청이 없는 스레드(조회 등)에서는 아무것도 만들지 않는다
+        self.assertIsNone(self.hooks.pre_tool_call(tool_name="clarify", args={}, tool_call_id="c1"))
+        self.hooks.post_tool_call(tool_name="clarify", args={}, result=clarify_result("timed_out"), tool_call_id="c1")
+        self.assertIsNone(self.ledger.load(self.rid()))
+        # 결과가 JSON이 아니어도 예외 없이 지나간다(닫기는 가짜 ops-report의 마감 판정에 맡긴다)
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        self.hooks.pre_tool_call(tool_name="clarify", args={}, tool_call_id="c2")
+        self.hooks.post_tool_call(tool_name="clarify", args={}, result="not json", tool_call_id="c2")
+        self.assertEqual(self.asking()["what"], "clarify")
+
+    def test_texts_match_config(self):
+        cfg = (ROOT / "hermes" / "config.yaml").read_text(encoding="utf-8")
+        import re
+        m = re.search(r"^\s+clarify_timeout:\s*(\d+)\s*$", cfg, re.M)
+        self.assertEqual(int(m.group(1)), self.waits.CLARIFY_TIMEOUT_FALLBACK_S, "config와 대비값이 다르면 안내 시간이 틀린다")
+        self.assertRegex(cfg, r"(?m)^\s+language:\s*ko\s*$")
+        loc = self.waits.locale_ko()
+        self.assertIn("9분", loc["gateway.clarify.skip_hint"])
+        self.assertIn("9분", loc["gateway.clarify.expired"])
+        self.assertIn("{user}", loc["platform.slack.clarify.expired"])
+        self.assertEqual(loc["platform.slack.clarify.expired"].format(user="x").count("x"), 1)
+        self.waits._hermes_clarify_timeout_s = lambda: 0
+        self.assertNotIn("분", self.waits.locale_ko()["gateway.clarify.skip_hint"])
+
+    def test_expired_summaries(self):
+        w = self.waits
+        since = "2026-12-02T12:00:00+00:00"  # 21:00 KST
+        self.assertEqual(w.expired_summary({"what": "ip_reply", "since": since, "limit_min": 15}),
+                         "⌛ 응답 시간 초과 — IP 답글을 15분 안에 받지 못해 요청을 닫았습니다(마감 21:15 KST). "
+                         "변경 0건. 채널에 새 메시지로 다시 요청해 주세요.")
+        self.assertIn("승인 클릭을 40분", w.expired_summary({"what": "approval", "since": since, "limit_min": 40}))
+        self.assertIn("15분 동안 진행이 없어", w.expired_summary(None))
+
+    def test_real_hermes_locale(self):
+        """이미지 안에서만: 덮어쓴 문구가 Hermes 번역 함수에서 실제로 나오고, 키가 이 버전에 있는지."""
+        try:
+            from agent import i18n, i18n_layers
+            from tools.clarify_gateway import resolve_clarify_timeout
+        except ImportError:
+            self.skipTest("Hermes 이미지 밖")
+        self.assertEqual(resolve_clarify_timeout({"agent": {"clarify_timeout": 540}}), 540)
+        bundled = Path(i18n.__file__).resolve().parents[1] / "locales" / "ko.yaml"
+        text = bundled.read_text(encoding="utf-8")
+        self.assertIn("skip_hint:", text)
+        msgs = i18n_layers.load_locale_source(self.waits.locale_ko())
+        entry = i18n_layers.register_pack("ko", "core", msgs, source="plugin:ops-fake-test")
+        try:
+            if hasattr(i18n, "_load_catalog") and hasattr(i18n._load_catalog, "cache_clear"):
+                i18n._load_catalog.cache_clear()
+            self.assertEqual(i18n.t("gateway.clarify.skip_hint", lang="ko"), msgs["gateway.clarify.skip_hint"])
+            self.assertEqual(i18n.t("gateway.clarify.expired", lang="ko"), msgs["gateway.clarify.expired"])
+            self.assertTrue(i18n.t("platform.slack.clarify.expired", lang="ko", user="U1").endswith("(누른 사람 U1)"))
+            self.assertNotEqual(i18n.t("platform.slack.clarify.other", lang="ko"), "platform.slack.clarify.other")
+        finally:
+            i18n_layers.unregister_pack(entry)
+
+
+class PeopleFileTest(Base):
+    def test_example_yaml_loads(self):
+        try:
+            __import__("hermes_yaml")
+        except ImportError:
+            try:
+                __import__("yaml")
+            except ImportError:
+                self.skipTest("YAML 모듈 없음(Hermes 이미지 안에서 돈다)")
+        self.people.set_table(None)
+        shutil.copy(ROOT / "hermes" / "people.example.yaml", Path(self.tmp) / "people.yaml")
+        rows = self.people.people()
+        self.assertEqual([p["key"] for p in rows], ["a", "b", "ops-report", "alert-sender"])
+        self.assertTrue(self.people.has_role("U_A_PLACEHOLDER", "auto_exec"))
+        self.assertFalse(self.people.has_role("U_B_PLACEHOLDER", "auto_exec"))
+
+
+class RegisterTest(Base):
+    def test_register_six_tools_and_four_hooks(self):
+        calls = {"tools": [], "hooks": []}
+
+        class Ctx:
+            def register_tool(self, **kw):
+                calls["tools"].append((kw["name"], kw["toolset"]))
+
+            def register_hook(self, name, fn):
+                calls["hooks"].append(name)
+
+            def register_locale(self, lang, source, **kw):
+                calls["locale"] = (lang, dict(source))
+        self.p.register(Ctx())
+        lang, msgs = calls["locale"]
+        self.assertEqual(lang, "ko")
+        self.assertEqual(sorted(msgs), ["gateway.clarify.expired", "gateway.clarify.skip_hint",
+                                        "platform.slack.clarify.expired"])
+        self.assertEqual(len(calls["tools"]), 6)
+        self.assertTrue(all(ts == "ops-fake" for _n, ts in calls["tools"]))
+        self.assertEqual(sorted(calls["hooks"]),
+                         ["post_tool_call", "pre_gateway_dispatch", "pre_tool_call", "transform_llm_output"])
+        for _n, schema, _h, _e in self.tools.TOOLS:
+            props = schema["parameters"]["properties"]
+            for bad in ("query", "text", "command", "path", "name", "prompt", "code"):
+                self.assertNotIn(bad, props, "미리보기가 goal보다 먼저 이 인자를 보여 줌")
+
+
+if __name__ == "__main__":
+    unittest.main()

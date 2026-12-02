@@ -1,0 +1,22 @@
+name: ops-fake
+version: 0.1.0
+description: >
+  첫 시연용 가짜 운영 툴 6개와 안전 훅. 실제 AWS·GitHub를 부르지 않는다.
+  툴 인자의 IP·비밀값을 막고(pre_tool_call), 실행 기록을 해시 사슬로 남기고(pre/post_tool_call),
+  최종 답의 IP·비밀값을 가린다(transform_llm_output).
+  신원 대응표에 없는 Slack 발신자(봇·Webhook 포함)의 글은 모델에 닿기 전에 버린다(pre_gateway_dispatch).
+  추가 질문의 제한 시간과 시간 초과를 안내하고(한국어 문구 덮어쓰기), 시간 초과면 요청을 바로 닫는다(pre/post_tool_call).
+author: ops-agent
+kind: standalone
+provides_tools:
+  - ops_aws_get_service
+  - ops_run_ansible_playbook
+  - ops_github_open_tfvars_pr
+  - ops_github_get_pr_status
+  - ops_github_get_workflow_run
+  - ops_wait
+provides_hooks:
+  - pre_tool_call
+  - post_tool_call
+  - transform_llm_output
+  - pre_gateway_dispatch

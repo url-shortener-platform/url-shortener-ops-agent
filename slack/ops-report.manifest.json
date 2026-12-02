@@ -1,0 +1,28 @@
+{
+  "display_information": {
+    "name": "ops-report",
+    "description": "첫 시연용 가짜 ops-report. 승인 카드·▶ 재개 멘션·결과물을 장부 값으로만 게시한다(LLM 없음)."
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "ops-report",
+      "always_online": false
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "chat:write",
+        "channels:history",
+        "groups:history",
+        "channels:read",
+        "groups:read"
+      ]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}

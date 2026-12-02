@@ -1,0 +1,6 @@
+# 비밀값과 실행 데이터는 이 저장소에 두지 않는다(~/.local/share/ops-agent/)
+.env
+*.env
+__pycache__/
+*.py[cod]
+.DS_Store

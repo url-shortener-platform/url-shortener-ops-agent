@@ -1,0 +1,25 @@
+{
+  "display_information": {
+    "name": "alert-sender",
+    "description": "첫 시연용 알람 발신 앱. 로컬 Alertmanager가 봇 토큰(chat.postMessage)과 Incoming Webhook 두 방식으로 보낸다."
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "alert-sender",
+      "always_online": false
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "chat:write",
+        "incoming-webhook"
+      ]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}

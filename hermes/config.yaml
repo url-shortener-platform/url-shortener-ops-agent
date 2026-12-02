@@ -1,0 +1,49 @@
+# Hermes v0.23.5 설정(첫 시연판). 비밀값은 넣지 않는다. 키와 Slack ID는 ~/.local/share/ops-agent/.env.
+# bin/setup-data.sh가 데이터 폴더($HERMES_HOME=/opt/data)의 config.yaml로 복사한다.
+model:
+  provider: anthropic
+  default: claude-sonnet-5-5
+
+# Slack에서 켜는 툴셋은 이 목록뿐이다(명시 목록이면 terminal·file·memory·skills 등은 꺼진다).
+platform_toolsets:
+  slack: [ops-fake, clarify]
+
+plugins:
+  enabled: [ops-fake]
+
+# 플러그인 툴은 기본(auto)이면 tool_search/tool_describe/tool_call 뒤로 숨겨져
+# 한 번 더 왕복하고 진행 표시에 tool_describe가 뜬다(12-02 시연에서 확인). 툴이 7개뿐이라 끈다.
+tools:
+  tool_search:
+    enabled: "off"
+
+# 기억은 봇 전체가 공유하므로 끈다(팀 사용 전제 검토)
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+
+skills:
+  write_approval: true
+
+# 추가 질문 버튼에는 요청자 본인과 관리자만 답한다
+approvals:
+  approvers: []
+
+display:
+  # Hermes 고정 문구(추가 질문 카드 안내, 거절 안내 등)를 한국어로. 추가 질문의 제한 시간·시간 초과 문구는
+  # ops-fake 플러그인이 덮어쓴다(waits.locale_ko). 모델의 답과 로그에는 영향 없음.
+  language: ko
+  busy_input_mode: queue
+  platforms:
+    slack:
+      tool_progress: all
+      tool_progress_grouping: accumulate
+      live_status: verb
+      tool_preview_length: 80
+      interim_assistant_messages: false
+
+agent:
+  clarify_timeout: 540
+
+security:
+  redact_secrets: true
