@@ -58,6 +58,19 @@ class GradeTest(unittest.TestCase):
         g = ev.grade("*🔍 원인 확정:* 요약\n*원인:* Redis 파드 0개로 캐시 불가", SC["S2-redis-down"])
         self.assertEqual((g["verdict"], g["wrong_confirmation"]), ("확정", False))
 
+    def test_new_format_v2(self):
+        text = ("**🔍 원인 확정: Redis가 0개로 줄어 캐시 실패**\n\n🚨 **알람:** CacheOperationErrorHigh — 활성\n"
+                "🎯 **원인:** `redis-master` 배포가 1→0으로 줄어 Redis 파드 없음\n\n📊 **근거**\n• a → b\n\n"
+                "🛠 **조치:** 하지 않음(1단계는 읽기 전용)\n💡 **제안:** redis-master를 1개로")
+        g = ev.grade(text, SC["S2-redis-down"])
+        self.assertEqual((g["verdict"], g["wrong_confirmation"], g["format_ok"]), ("확정", False, True))
+        self.assertTrue(g["cause"].startswith("`redis-master`"))
+    def test_slack_returned_text(self):
+        """Slack API가 돌려준 실제 모양: 이모지 shortcode, 굵게, U+200B."""
+        text = ("*:mag: 원인 확정: `/error-test` 경로 500.\u200b*\n\n:rotating_light: *알람:\u200b* HighErrorRate — 활성\n"
+                ":dart: *원인:\u200b* `/error-test` 경로에 요청이 계속 들어와 500이 납니다.\n")
+        g = ev.grade(text, SC["S3-error-path"])
+        self.assertEqual((g["verdict"], g["wrong_confirmation"], g["format_ok"]), ("확정", False, True))
 
 if __name__ == "__main__":
     unittest.main()

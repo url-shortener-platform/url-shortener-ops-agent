@@ -142,6 +142,14 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
             return {"action": "skip", "reason": "ops-fake: 보낸 사람 ID 없음(Webhook 등)"}
         if people.find(uid) is None:
             return {"action": "skip", "reason": f"ops-fake: 신원 대응표에 없는 발신자 {uid}"}
+        # 입구에서 IPv4·비밀값을 가린다(12-03 발견: Hermes 세션 DB·검색 색인·수신 기록·제목에 원문이 남음).
+        # rewrite는 대화 저장보다 먼저 적용된다(v0.23.5 gateway/run_inbound_hooks.py). IP 등록 툴은
+        # Slack 원문을 직접 읽으므로(slackread) 모델에게 가린 글을 줘도 기능은 그대로다.
+        text = getattr(event, "text", None)
+        if isinstance(text, str) and text:
+            masked = guard.mask(text)
+            if masked != text:
+                return {"action": "rewrite", "text": masked}
         return None
     except Exception as e:  # 대응표를 못 읽는 등 → 버린다
         return {"action": "skip", "reason": f"ops-fake: 발신자 확인 실패({type(e).__name__})"}

@@ -159,9 +159,12 @@ def restore(sc: Dict[str, Any]) -> None:
 
 # ---------- 채점 ----------
 def grade(text: str, sc: Dict[str, Any]) -> Dict[str, Any]:
-    plain = text.replace("*", "")
+    # Slack이 돌려주는 글: 이모지는 ":dart:" 글자, 굵게 안에는 보이지 않는 공백(U+200B)이 들어간다(12-03 형식 2에서 확인)
+    plain = re.sub(r":[a-z0-9_+\-]+:", "", text).replace("*", "").replace("\u200b", "")
     verdict = "확정" if "원인 확정:" in plain else "불명" if "원인 불명:" in plain else "형식 없음"
-    cause = next((l.split("원인:", 1)[1].strip() for l in plain.splitlines() if l.strip().lstrip("-• ").startswith("원인:")), "")
+    # 원인 줄: "원인:"(12-03 형식 1) 또는 "🎯 원인:"(형식 2, 이모지·굵게). 판정 줄("원인 확정:")과 헷갈리지 않게 "원인:"으로 시작하는 줄만 본다
+    cause = next((l.split("원인:", 1)[1].strip() for l in plain.splitlines()
+                  if re.sub(r"^[\W_]+", "", l.strip()).startswith("원인:")), "")
     wrong_word = [w for w in sc["wrong_if"] if w in cause]
     has_expect = any(w in cause for w in sc["expect"])
     wrong = verdict == "확정" and (bool(wrong_word) or not has_expect)

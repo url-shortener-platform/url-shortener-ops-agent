@@ -335,13 +335,25 @@ class HookTest(Base):
         self.assertNotIn("203.0.113.10", out)
 
 
-def ev(uid, platform="slack"):
+def ev(uid, platform="slack", text=""):
     from types import SimpleNamespace
-    return SimpleNamespace(source=SimpleNamespace(platform=SimpleNamespace(value=platform), user_id=uid))
+    return SimpleNamespace(source=SimpleNamespace(platform=SimpleNamespace(value=platform), user_id=uid), text=text)
 
 
 class DispatchHookTest(Base):
     """pre_gateway_dispatch: 신원 대응표에 없는 Slack 발신자(봇·Webhook 포함)는 모델 전에 버린다(12-02 알람 C·D)."""
+
+    def test_masks_ip_and_secret_at_ingress(self):
+        """대응표 안 발신자의 글이라도 IPv4·비밀값은 입구에서 가린다(세션 DB에 원문이 남지 않게, 12-03)."""
+        r = self.hooks.pre_gateway_dispatch(event=ev(A, text="203.0.113.10"))
+        self.assertEqual(r["action"], "rewrite")
+        self.assertNotIn("203.0.113.10", r["text"])
+        r = self.hooks.pre_gateway_dispatch(event=ev(A, text="키는 xoxb-1234567890-abcdef 야"))
+        self.assertEqual(r["action"], "rewrite")
+        self.assertNotIn("xoxb-1234567890", r["text"])
+        self.assertIsNone(self.hooks.pre_gateway_dispatch(event=ev(A, text="앱 정상이야?")))
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=ev("UNKNOWN0009", text="1.2.3.4"))["action"], "skip",
+                         "대응표 밖 발신자는 가리기보다 먼저 버린다")
 
     def test_table_members_pass(self):
         for uid in (A, B, REPORT, ALERT):
