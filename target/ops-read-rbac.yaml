@@ -1,0 +1,104 @@
+# 에이전트 읽기 전용 계정(설계 P1 "hermes-read", 세 번째 키). 쓰기 권한은 하나도 없다.
+# - Secret·ConfigMap은 읽지 못한다(비밀값·설정이 섞일 수 있음).
+# - 서비스 프록시(services/proxy)는 GET만, 이름을 지정한 서비스에만 준다:
+#   Prometheus·Alertmanager·Loki(monitoring)와 앱 상태 확인용 url-shortener-svc.
+#   프록시 경로(어느 URL을 읽는지)는 RBAC로 못 막으므로 툴이 고정 목록으로 막는다.
+# 토큰은 bin/run-hermes.sh가 7일짜리로 발급해 Hermes 데이터 폴더(권한 600)에 둔다.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ops-agent
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ops-agent-read
+  namespace: ops-agent
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ops-agent-read
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, events, services, endpoints, nodes, namespaces, persistentvolumeclaims]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list]
+  - apiGroups: [monitoring.coreos.com]
+    resources: [prometheusrules, servicemonitors]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ops-agent-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ops-agent-read
+subjects:
+  - kind: ServiceAccount
+    name: ops-agent-read
+    namespace: ops-agent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ops-agent-read-proxy
+  namespace: monitoring
+rules:
+  - apiGroups: [""]
+    resources: [services/proxy]
+    resourceNames:
+      - "kps-kube-prometheus-stack-prometheus:9090"
+      - "kps-kube-prometheus-stack-alertmanager:9093"
+      - "loki:3100"
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ops-agent-read-proxy
+  namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ops-agent-read-proxy
+subjects:
+  - kind: ServiceAccount
+    name: ops-agent-read
+    namespace: ops-agent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ops-agent-read-proxy
+  namespace: url-shortener
+rules:
+  - apiGroups: [""]
+    resources: [services/proxy]
+    resourceNames: ["url-shortener-svc:80"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ops-agent-read-proxy
+  namespace: url-shortener
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ops-agent-read-proxy
+subjects:
+  - kind: ServiceAccount
+    name: ops-agent-read
+    namespace: ops-agent

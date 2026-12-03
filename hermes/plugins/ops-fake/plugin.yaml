@@ -7,6 +7,7 @@ description: >
   신원 대응표에 없는 Slack 발신자(봇·Webhook 포함)의 글은 모델에 닿기 전에 버린다(pre_gateway_dispatch).
   추가 질문의 제한 시간과 시간 초과를 안내하고(한국어 문구 덮어쓰기), 시간 초과면 요청을 바로 닫는다(pre/post_tool_call).
   Hermes 자체 로그에 사람 글 원문과 IPv4가 남지 않게 한다(logmask: turn_context 로거 등급, IPv4 가림 필터).
+  읽기 툴 6개(툴셋 ops-read): minikube 운영 대상을 읽기 전용 계정·고정 경로로 읽고 결과의 IP·비밀값을 가린다.
 author: ops-agent
 kind: standalone
 provides_tools:
@@ -17,6 +18,12 @@ provides_tools:
   - ops_github_get_workflow_run
   - ops_wait
   - ops_cancel_request
+  - ops_k8s_status
+  - ops_k8s_pod_logs
+  - ops_prom_query
+  - ops_loki_query
+  - ops_alerts
+  - ops_app_health
 provides_hooks:
   - pre_tool_call
   - post_tool_call

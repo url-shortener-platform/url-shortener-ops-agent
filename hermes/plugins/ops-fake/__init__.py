@@ -1,7 +1,7 @@
 """ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
 from __future__ import annotations
 
-from . import hooks, logmask, tools, waits
+from . import hooks, logmask, readtools, tools, waits
 
 
 def register(ctx) -> None:
@@ -12,6 +12,10 @@ def register(ctx) -> None:
         ctx.register_locale("ko", waits.locale_ko())
     for name, schema, handler, emoji in tools.TOOLS:
         ctx.register_tool(name=name, toolset="ops-fake", schema=schema, handler=handler,
+                          description=schema["description"], emoji=emoji)
+    # 읽기 툴(설계 P1): minikube 운영 대상의 실제 상태를 읽기 전용 계정으로 읽는다
+    for name, schema, handler, emoji in readtools.TOOLS:
+        ctx.register_tool(name=name, toolset="ops-read", schema=schema, handler=handler,
                           description=schema["description"], emoji=emoji)
     ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
     ctx.register_hook("post_tool_call", hooks.post_tool_call)

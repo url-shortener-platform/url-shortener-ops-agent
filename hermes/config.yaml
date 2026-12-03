@@ -6,7 +6,7 @@ model:
 
 # Slack에서 켜는 툴셋은 이 목록뿐이다(명시 목록이면 terminal·file·memory·skills 등은 꺼진다).
 platform_toolsets:
-  slack: [ops-fake, clarify]
+  slack: [ops-fake, ops-read, clarify]   # ops-read: 읽기 툴(설계 P1, 12-03)
 
 plugins:
   enabled: [ops-fake]

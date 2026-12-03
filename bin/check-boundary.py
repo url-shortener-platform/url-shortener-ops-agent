@@ -28,7 +28,7 @@ NAME = os.environ.get("OPS_AGENT_NAME", "ops-agent-hermes")
 SINK = os.environ.get("OPS_SINK_NAME", "ops-agent-sink")
 AUDIT = BASE / "audit" / "audit.jsonl"
 
-ALLOWED_SLACK_TOOLSETS = {"clarify", "ops-fake"}  # hermes/config.yaml platform_toolsets.slack
+ALLOWED_SLACK_TOOLSETS = {"clarify", "ops-fake", "ops-read"}  # hermes/config.yaml platform_toolsets.slack
 MUST_BE_OFF = ("terminal", "file", "code_execution", "browser", "computer_use", "delegation", "memory", "skills")
 TOOLSET_LINE = re.compile(r"^\s*(?:✓|✗)\s+(enabled|disabled)\s+(\S+)")
 
@@ -161,6 +161,31 @@ def judge_listen(ports: List[Tuple[str, int]]) -> List[Tuple[bool, str]]:
     ]
 
 
+READ_SA = "system:serviceaccount:ops-agent:ops-agent-read"
+LAB = os.environ.get("OPS_LAB_PROFILE", "ops-lab")
+
+
+def read_account_checks(hermes: Dict) -> List[Tuple[bool, str]]:
+    """읽기 툴(P1) 계정: 토큰 파일 600, Secret·exec·삭제·쓰기 거부, Hermes가 운영 대상 네트워크에 연결."""
+    env = dict(e.split("=", 1) for e in (hermes.get("Config") or {}).get("Env") or [] if "=" in e)
+    if not env.get("OPS_K8S_API"):
+        return [(True, "읽기 툴 대상 없음(OPS_K8S_API 비어 있음) — 운영 대상 점검 건너뜀")]
+    tok = DATA / "ops-read" / "token"
+    mode = oct(tok.stat().st_mode & 0o777) if tok.exists() else "없음"
+    nets = sorted(((hermes.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+    rows = [(mode == "0o600", f"읽기 계정 토큰 파일 권한 {mode}"),
+            (LAB in nets, f"Hermes 네트워크 {nets}(운영 대상 {LAB} 포함)")]
+    for verb, res, ns in (("get", "secrets", "url-shortener"), ("list", "secrets", ""), ("get", "configmaps", "monitoring"),
+                          ("create", "pods/exec", "url-shortener"), ("delete", "pods", "url-shortener"),
+                          ("patch", "deployments.apps", "url-shortener"), ("create", "services/proxy", "monitoring")):
+        cmd = ["kubectl", "--context", LAB, "auth", "can-i", verb, res, "--as", READ_SA] + (["-n", ns] if ns else ["-A"])
+        code, out = sh(cmd)
+        rows.append((out.strip().splitlines()[-1:] == ["no"], f"읽기 계정 {verb} {res}{' -n ' + ns if ns else ' 전체'} 거부"))
+    code, out = sh(["kubectl", "--context", LAB, "auth", "can-i", "get", "pods", "-n", "url-shortener", "--as", READ_SA])
+    rows.append((out.strip().endswith("yes"), "읽기 계정 get pods 허용(읽기는 됨)"))
+    return rows
+
+
 def sink_checks(hermes: Dict) -> List[Tuple[bool, str]]:
     """감사 기록기(P9): 별도 컨테이너·별도 UID, 감사 폴더는 기록기에만 연결, Hermes 안에서 기록기에 닿음."""
     code, out = sh(["docker", "inspect", SINK])
@@ -209,6 +234,7 @@ def main() -> int:
     code, net = sh(["docker", "exec", NAME, "sh", "-c", "cat /proc/net/tcp; cat /proc/net/tcp6 2>/dev/null | tail -n +2"])
     rows += judge_listen(parse_listen(net)) if code == 0 else [(False, "듣는 포트를 읽지 못함")]
     rows += sink_checks(inspect)
+    rows += read_account_checks(inspect)
     user = gateway_user()
     rows.append((bool(user) and user != "root", f"gateway 실행 계정 {user or '알 수 없음'}(root 아님)"))
     rows.append((same_config(ROOT / "hermes" / "config.yaml", DATA / "config.yaml"),
