@@ -55,5 +55,17 @@ class PeopleCheckTest(unittest.TestCase):
                 sys.modules["yaml"] = old
 
 
+class TeamCompareTest(unittest.TestCase):
+    def test_compare(self):
+        spec = importlib.util.spec_from_file_location("check_people_t", ROOT / "bin" / "check-people.py")
+        cp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cp)
+        good = {"ops-admins": {"alice"}, "ops-approvers": {"alice"}, "ops-requesters": {"alice", "bob-2"}}
+        self.assertTrue(all(ok for ok, _ in cp.compare(ok_table(), good)))
+        extra = dict(good, **{"ops-approvers": {"alice", "bob-2"}})   # B가 표에 없는 승인자 팀에 있음
+        self.assertFalse(all(ok for ok, _ in cp.compare(ok_table(), extra)))
+        self.assertFalse(all(ok for ok, _ in cp.compare(ok_table(), dict(good, **{"ops-admins": None}))))
+
+
 if __name__ == "__main__":
     unittest.main()
