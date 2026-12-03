@@ -157,12 +157,17 @@ def result_text(d: Dict[str, Any], rep: Dict[str, Any]) -> str:
     lines = [head]
     if d.get("kind") == "restart":
         run = (d.get("run") or {}).get("id")
-        lines += [f"남아 있는 것: 없음. 할 일: {'확인' if success else '필요하면 화면 승인으로 다시 요청'}",
+        cancelled = st.get("outcome") == "cancelled"
+        lines += [f"남아 있는 것: 없음. 할 일: {'확인' if success or cancelled else '필요하면 화면 승인으로 다시 요청'}",
                   "*api 재시작*",
                   f"① 대상 api  ② 실행 {_mark(bool(run))} {run or ''}  ③ 검증 {_mark(success)} 합성 요청(가짜)"]
         return "\n".join(lines)
     pr, appr = d.get("pr") or {}, d.get("approval") or {}
-    if success:
+    if st.get("outcome") == "cancelled":
+        changes = (d.get("cancel") or {}).get("changes") or []
+        lines.append(f"남아 있는 것: {', '.join(changes) if changes else '없음'}. 할 일: "
+                     + ("관리자에게 회수 요청(시연에서는 회수하지 않음)" if changes else "다시 필요하면 채널에 새 메시지로 요청"))
+    elif success:
         lines.append("남아 있는 것: SG 규칙 1, DB 계정 1. 할 일: 접속이 안 되면 답글")
     else:
         lines.append("남아 있는 것: 없음(변경 0건이거나 되돌림 대상 없음). 할 일: 채널에 새 메시지로 다시 요청")

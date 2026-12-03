@@ -1,10 +1,12 @@
 """ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
 from __future__ import annotations
 
-from . import hooks, tools, waits
+from . import hooks, logmask, tools, waits
 
 
 def register(ctx) -> None:
+    # Hermes 로그에 사람 글 원문·IPv4가 남지 않게(발견 ③). 메시지마다 pre_gateway_dispatch에서도 다시 건다.
+    logmask.apply()
     # 추가 질문 카드의 고정 문구(제한 시간 안내, 시간 초과 안내)를 한국어로 덮어쓴다. config.yaml display.language: ko와 함께 쓴다.
     if hasattr(ctx, "register_locale"):
         ctx.register_locale("ko", waits.locale_ko())

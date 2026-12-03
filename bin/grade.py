@@ -16,7 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("fake_report_for_grade", ROOT / "fake-report" / "post.py")
 fr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fr)
-ledger, audit_mod = fr.ledger, sys.modules["ops_fake_report.audit"]
+ledger = fr.ledger
+_sspec = importlib.util.spec_from_file_location("audit_sink_for_grade", ROOT / "sink" / "audit_sink.py")
+sink = importlib.util.module_from_spec(_sspec)
+_sspec.loader.exec_module(sink)
+# 12-03부터 감사 기록은 별도 기록기 파일에 있다. 12-02 시연 기록은 보관 폴더로 옮겼다(Hermes가 닿지 않게).
+AUDIT_FILES = [fr.BASE / "audit" / "archive" / "demo-20261202.jsonl", fr.BASE / "audit" / "audit.jsonl"]
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 
 
@@ -72,9 +77,10 @@ def main() -> int:
     # 뺀다: ops_wait 바로 뒤 간격(일부러 기다린 시간), 사람 글이나 ▶ 재개를 사이에 둔 간격(사람을 기다린 시간)
     start = ledger.parse(d["created_at"])
     end = ledger.parse((d.get("settled") or {}).get("at")) or ledger.now()
-    log = ledger.home() / "audit.jsonl"
     times, mine, legacy = [], {"intent": 0, "result": 0}, 0
-    if log.exists():
+    for log in AUDIT_FILES:
+        if not log.exists():
+            continue
         for line in log.read_text(encoding="utf-8").splitlines():
             e = json.loads(line)
             t = ledger.parse(e.get("at"))
@@ -90,7 +96,11 @@ def main() -> int:
                 times.append((t, e.get("tool")))
     gaps = [(b - a).total_seconds() for (a, ta), (b, _tb) in zip(times, times[1:])
             if ta != "ops_wait" and not any(a.timestamp() < x < b.timestamp() for x in bounds)]
-    v = audit_mod.verify()
+    v = {"intents": 0, "results": 0, "broken": 0}
+    for log in AUDIT_FILES:
+        one = sink.verify(log)
+        for k in v:
+            v[k] += one[k]
     rep = fr.side("report", rid)
     outcome = (d.get("settled") or {}).get("outcome") or ("expired" if rep.get("expired") else "진행 중")
     rows = [

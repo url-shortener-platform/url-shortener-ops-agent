@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from . import audit, context, guard, ledger, people, waits
+from . import audit, context, guard, ledger, logmask, people, waits
 
 BLOCK_IP = ("차단: 툴 인자에 IP 주소가 들어 있습니다. IP는 툴이 요청자 원문에서 직접 읽으므로 "
             "인자에서 빼고 다시 부르세요.")
@@ -126,6 +126,10 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
     이 훅은 인증 전에 돈다(gateway/run_inbound.py:223). 훅이 예외를 던지면 Hermes는 그대로 통과시키므로
     (hermes_cli/plugins_dispatch.py ainvoke_hook) 여기서 모든 오류를 잡아 버리는 쪽(skip)으로 닫는다.
     Slack이 아닌 경로(컨테이너 안 api_server 등, 밖에 열려 있지 않음)는 건드리지 않는다."""
+    try:
+        logmask.apply()  # 이번 턴의 로그가 찍히기 전에(멱등). 실패해도 발신자 판정은 계속한다
+    except Exception:
+        pass
     try:
         source = getattr(event, "source", None)
         platform = _platform(source)

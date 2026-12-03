@@ -7,6 +7,7 @@ BASE="${OPS_AGENT_HOME:-$HOME/.local/share/ops-agent}"
 DATA="$BASE/hermes-data"
 umask 077
 mkdir -p "$DATA/plugins" "$DATA/ops-fake/ledger" "$DATA/ops-fake/ssm"
+mkdir -p "$BASE/audit"   # 감사 기록기 전용(Hermes 컨테이너에는 연결하지 않음)
 cp "$REPO/hermes/config.yaml" "$DATA/config.yaml"
 cp "$REPO/hermes/SOUL.md" "$DATA/SOUL.md"
 # 빈 .env를 두어 컨테이너가 기본 .env(.env.example)를 복사하지 않게 한다. Hermes는 이 파일을 덮어쓰기로 읽는다.

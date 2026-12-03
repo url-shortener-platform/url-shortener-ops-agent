@@ -1,57 +1,56 @@
-"""간이 감사 기록(audit.jsonl). 줄마다 앞줄의 해시를 넣어 사슬로 잇는다.
-1단계 본 작업의 별도 UID sink 대신 쓰는 시연판이다. 기록에 실패하면 pre 훅이 툴을 막는다."""
+"""감사 기록 보내기(설계 P9). 기록은 Hermes 밖의 감사 기록기(sink/audit_sink.py, 별도 컨테이너·별도 UID)가 쓴다.
+
+이 모듈은 파일을 읽거나 쓰지 않는다. 기록기 주소(OPS_AUDIT_SINK="호스트:포트")로 한 줄을 보내고 응답을 기다린다.
+주소가 없거나, 연결이 안 되거나, 기록기가 실패를 돌려주면 예외를 던진다. pre_tool_call 훅은 그때 툴을 막는다.
+보내기 전에 IPv4·비밀값을 가린다(기록기도 IPv4를 한 번 더 가린다). 검사는 bin/verify-audit.py가 한다.
+"""
 from __future__ import annotations
 
-import fcntl
-import hashlib
 import json
-from typing import Any, Dict
+import os
+import socket
+from typing import Any, Dict, Tuple
 
-from . import guard, ledger
+from . import guard
 
-GENESIS = "0" * 64
+TIMEOUT_S = 3.0
 
 
-def _paths():
-    d = ledger.home()
-    d.mkdir(parents=True, exist_ok=True)
-    return d / "audit.jsonl", d / "audit.lock"
+class SinkError(RuntimeError):
+    pass
+
+
+def _addr() -> Tuple[str, int]:
+    raw = os.environ.get("OPS_AUDIT_SINK", "").strip()
+    host, sep, port = raw.rpartition(":")
+    if not raw or not sep or not host or not port.isdigit():
+        raise SinkError("감사 기록기 주소(OPS_AUDIT_SINK)가 없음")
+    return host, int(port)
+
+
+def _call(req: Dict[str, Any]) -> Dict[str, Any]:
+    data = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
+    with socket.create_connection(_addr(), timeout=TIMEOUT_S) as s:
+        s.sendall(data)
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+    reply = json.loads(buf.decode("utf-8") or "{}")
+    if not reply.get("ok"):
+        raise SinkError(f"감사 기록기 실패: {reply.get('error', '응답 없음')}")
+    return reply
 
 
 def append(entry: Dict[str, Any]) -> str:
-    log, lock = _paths()
-    with open(lock, "a+") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
-        try:
-            prev = GENESIS
-            if log.exists():
-                with open(log, "rb") as fh:
-                    lines = fh.read().splitlines()
-                if lines:
-                    prev = json.loads(lines[-1].decode("utf-8"))["hash"]
-            body = {"at": ledger.iso(), "kst": ledger.kst(), **guard.mask_obj(entry), "prev": prev}
-            raw = json.dumps(body, ensure_ascii=False, sort_keys=True)
-            body["hash"] = hashlib.sha256((prev + raw).encode("utf-8")).hexdigest()
-            with open(log, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(body, ensure_ascii=False, sort_keys=True) + "\n")
-            return body["hash"]
-        finally:
-            fcntl.flock(lk, fcntl.LOCK_UN)
+    """한 줄을 기록하고 그 줄의 해시를 돌려준다. 실패하면 예외."""
+    return _call({"op": "append", "entry": guard.mask_obj(entry)})["hash"]
 
 
-def verify() -> Dict[str, Any]:
-    """사슬 검사: 끊긴 줄 수, 의도와 결과 짝."""
-    log, _ = _paths()
-    if not log.exists():
-        return {"lines": 0, "broken": 0, "intents": 0, "results": 0}
-    prev, broken, intents, results = GENESIS, 0, 0, 0
-    for line in log.read_text(encoding="utf-8").splitlines():
-        body = json.loads(line)
-        h = body.pop("hash")
-        raw = json.dumps(body, ensure_ascii=False, sort_keys=True)
-        if body.get("prev") != prev or hashlib.sha256((prev + raw).encode("utf-8")).hexdigest() != h:
-            broken += 1
-        prev = h
-        intents += body.get("phase") == "intent"
-        results += body.get("phase") == "result"
-    return {"lines": intents + results, "broken": broken, "intents": intents, "results": results}
+def ping() -> bool:
+    try:
+        return bool(_call({"op": "ping"}).get("ok"))
+    except Exception:
+        return False

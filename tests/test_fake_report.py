@@ -98,6 +98,15 @@ class FakeReportText(unittest.TestCase):
         d = {"state": "running", "updated_at": iso}
         self.assertIsNone(ex(d, {}, t0 + 14 * m, sc))
         self.assertIn("15분 동안 진행이 없어", ex(d, {}, t0 + 16 * m, sc))
+    def test_cancelled_text(self):
+        d = self.sample("failed")
+        d["settled"] = {"outcome": "cancelled", "summary": "🛑 취소됨 — 요청자가 멈추라고 해서 닫았습니다. 이미 바뀐 것 1건(접속 IP 등록 1건(SSM 값))."}
+        d["cancel"] = {"changes": ["접속 IP 등록 1건(SSM 값)"]}
+        t = self.m.result_text(d, {})
+        self.assertTrue(t.startswith("🛑 취소됨"))
+        self.assertIn("남아 있는 것: 접속 IP 등록 1건(SSM 값). 할 일: 관리자에게 회수 요청", t)
+        d["cancel"] = {"changes": []}
+        self.assertIn("남아 있는 것: 없음. 할 일: 다시 필요하면", self.m.result_text(d, {}))
 
 if __name__ == "__main__":
     unittest.main()

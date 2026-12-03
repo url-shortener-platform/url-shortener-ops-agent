@@ -7,15 +7,27 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "hermes" / "plugins" / "ops-fake"
+
+
+def load_sink():
+    spec = importlib.util.spec_from_file_location("ops_audit_sink_under_test", ROOT / "sink" / "audit_sink.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SINK = load_sink()
 
 
 def load_plugin():
@@ -40,6 +52,10 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="ops-fake-test-")
         os.environ["OPS_FAKE_HOME"] = self.tmp
+        # 감사 기록기(별도 프로세스 대신 같은 프로세스의 스레드). 플러그인은 주소로만 보낸다.
+        self.audit_file = Path(self.tmp) / "audit.jsonl"
+        self.sink = None
+        self.start_sink()
         self.p = load_plugin()
         self.tools = sys.modules["ops_fake_under_test.tools"]
         self.ledger = sys.modules["ops_fake_under_test.ledger"]
@@ -69,8 +85,21 @@ class Base(unittest.TestCase):
         self.context.set_provider(None)
         self.slackread.set_fetch(None)
         self.people.set_table(None)
+        self.stop_sink()
         shutil.rmtree(self.tmp, ignore_errors=True)
         os.environ.pop("OPS_FAKE_HOME", None)
+        os.environ.pop("OPS_AUDIT_SINK", None)
+
+    def start_sink(self):
+        self.sink = SINK.serve(self.audit_file, host="127.0.0.1", port=0)
+        threading.Thread(target=self.sink.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        os.environ["OPS_AUDIT_SINK"] = "127.0.0.1:%d" % self.sink.server_address[1]
+
+    def stop_sink(self):
+        if self.sink is not None:
+            self.sink.shutdown()
+            self.sink.server_close()
+            self.sink = None
 
     def set_people(self, approvers):
         rows = [
@@ -242,15 +271,15 @@ class HookTest(Base):
         for i in range(5):
             self.assertIsNone(self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": f"{i}"}, tool_call_id=f"c{i}"))
             self.hooks.post_tool_call(tool_name="ops_wait", args={}, result='{"ok": true}', tool_call_id=f"c{i}")
-        v = self.audit.verify()
-        self.assertEqual((v["broken"], v["intents"], v["results"]), (0, 5, 5))
+        v = SINK.verify(self.audit_file)
+        self.assertEqual((v["broken"], v["intents"], v["results"], v["unpaired_calls"]), (0, 5, 5, []))
         log = (Path(self.tmp) / "audit.jsonl").read_text()
         lines = log.splitlines()
         tampered = json.loads(lines[2])
         tampered["goal"] = "바꿈"
         lines[2] = json.dumps(tampered, ensure_ascii=False, sort_keys=True)
         (Path(self.tmp) / "audit.jsonl").write_text("\n".join(lines) + "\n")
-        self.assertGreater(self.audit.verify()["broken"], 0, "고친 줄은 사슬 검사에서 걸려야 함")
+        self.assertGreater(SINK.verify(self.audit_file)["broken"], 0, "고친 줄은 사슬 검사에서 걸려야 함")
 
     def test_audit_lines_carry_request_id(self):
         """감사 줄마다 요청 번호(채널+스레드로 계산, 장부가 없어도 같은 값)를 넣는다. 채점기가 요청별로 고른다."""
@@ -264,13 +293,41 @@ class HookTest(Base):
         rows = [json.loads(x) for x in (Path(self.tmp) / "audit.jsonl").read_text().splitlines()]
         self.assertEqual([r["request_id"] for r in rows],
                          [self.rid(), self.rid(), self.ledger.request_id(CHAN, "1764640999.000200"), ""])
-        self.assertEqual(self.audit.verify()["broken"], 0)
+        self.assertEqual(SINK.verify(self.audit_file)["broken"], 0)
 
     def test_audit_failure_blocks(self):
-        os.environ["OPS_FAKE_HOME"] = "/dev/null/불가능한-경로"
+        """기록기가 꺼져 있거나 주소가 없으면 툴을 막는다(fail closed). 결과 기록 실패는 예외 없이 지나간다."""
+        self.stop_sink()
         r = self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "x"}, tool_call_id="c9")
         self.assertEqual(r["action"], "block")
         self.assertIn("감사 기록 실패", r["message"])
+        self.assertIsNone(self.hooks.post_tool_call(tool_name="ops_wait", args={}, result="{}", tool_call_id="c9"))
+        os.environ.pop("OPS_AUDIT_SINK")
+        self.assertEqual(self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "x"}, tool_call_id="c10")["action"], "block")
+
+    def test_sink_owns_time_and_chain(self):
+        """요청에 시각·해시 칸을 넣어도 기록기가 버리고 자기 값을 쓴다. IPv4는 기록기에서도 가린다. 다른 명령은 거절."""
+        self.assertTrue(self.audit.ping())
+        self.audit._call({"op": "append", "entry": {"phase": "intent", "tool": "x", "call": "z1",
+                                                     "at": "2000-01-01", "prev": "f" * 64, "hash": "0" * 64,
+                                                     "note": "from 198.51.100.7"}})
+        row = json.loads(self.audit_file.read_text().splitlines()[-1])
+        self.assertNotEqual(row["at"], "2000-01-01")
+        self.assertEqual(row["prev"], SINK.GENESIS)
+        self.assertNotIn("198.51.100.7", row["note"])
+        for op in ({"op": "truncate"}, {"op": "read"}, {"op": "append", "entry": "문자열"}):
+            with self.assertRaises(self.audit.SinkError):
+                self.audit._call(op)
+        v = SINK.verify(self.audit_file)
+        self.assertEqual((v["broken"], v["unpaired_calls"]), (0, ["z1"]), "결과 줄이 없는 호출은 짝 없음으로 잡힘")
+
+    def test_sink_restart_continues_chain(self):
+        self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "a"}, tool_call_id="r1")
+        self.stop_sink()
+        self.start_sink()  # 기록기를 다시 띄워도 사슬이 이어진다
+        self.hooks.post_tool_call(tool_name="ops_wait", args={}, result='{"ok": true}', tool_call_id="r1")
+        v = SINK.verify(self.audit_file)
+        self.assertEqual((v["lines"], v["broken"], v["unpaired_calls"]), (2, 0, []))
 
     def test_transform_masks_final_text(self):
         self.assertIsNone(self.hooks.transform_llm_output(response_text="🏁 로그 끝"))
@@ -466,6 +523,81 @@ class WaitsTest(Base):
             i18n_layers.unregister_pack(entry)
 
 
+class LogMaskTest(Base):
+    """Hermes 로그에 사람 글 원문·IPv4가 남지 않게(12-03, 발견 ③)."""
+
+    def setUp(self):
+        super().setUp()
+        import logging
+        self.logmask = sys.modules["ops_fake_under_test.logmask"]
+        self.records = []
+        test = self
+
+        class Keep(logging.Handler):
+            def emit(self, record):
+                test.records.append(self.format(record))
+        self.h = Keep()
+        self.root = logging.getLogger()
+        self.old_level = self.root.level
+        self.root.addHandler(self.h)
+        self.root.setLevel(logging.INFO)
+
+    def tearDown(self):
+        self.logmask.remove()
+        self.root.removeHandler(self.h)
+        self.root.setLevel(self.old_level)
+        super().tearDown()
+
+    def test_turn_text_dropped_and_ipv4_masked(self):
+        import logging
+        self.assertEqual(self.logmask.apply(), len(self.root.handlers))
+        self.assertEqual(self.logmask.apply(), 0, "두 번 걸어도 필터는 하나")
+        logging.getLogger("agent.turn_context").info("conversation turn: msg=%r", "203.0.113.10 로 열어 줘")
+        logging.getLogger("gateway.run").info("inbound from %s (%d)", "198.51.100.7", 3)
+        logging.getLogger("agent.turn_context").warning("경고는 남김 %s", "10.0.0.5")
+        joined = "\n".join(self.records)
+        self.assertNotIn("conversation turn", joined, "턴 원문 줄은 INFO라 남지 않아야 함")
+        self.assertIsNone(re.search(IP_RE_TEXT, joined), joined)
+        self.assertIn("inbound from", joined)
+        self.assertIn("경고는 남김", joined)
+
+    def test_dispatch_hook_reapplies(self):
+        import logging
+        self.logmask.remove()
+        logging.getLogger("agent.turn_context").setLevel(logging.INFO)  # Hermes가 다시 설정했다고 치고
+        self.hooks.pre_gateway_dispatch(event=ev(A))
+        self.assertEqual(logging.getLogger("agent.turn_context").level, logging.WARNING)
+        self.assertTrue(all(self.logmask._FILTER in h.filters for h in self.root.handlers))
+
+
+class CancelTest(Base):
+    """요청자가 멈추라고 하면 바로 닫고 이미 바뀐 것을 남긴다(12-03 시연 발견: 취소가 15분 뒤 '시간 초과'로 기록됨)."""
+
+    def test_requester_cancels_after_ip_registered(self):
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        self.assertTrue(self.call("ops_run_ansible_playbook", playbook="register-access-ip", alias="home-mac", goal="2/7")["ok"])
+        r = self.call("ops_cancel_request", goal="취소")
+        self.assertEqual((r["status"], r["changed"]), ("cancelled", 1))
+        self.assertIn("🛑 취소됨", r["summary"])
+        self.assertIn("접속 IP 등록 1건", r["summary"])
+        d = self.ledger.load(self.rid())
+        self.assertEqual((d["state"], d["settled"]["outcome"], d.get("asking")), ("settled", "cancelled", None))
+        self.assertEqual(self.call("ops_github_open_tfvars_pr", file="terraform/access/surface.auto.tfvars.json",
+                                   key="access_rules", value="home-mac", goal="3/7")["error"], "settled")
+        self.assertEqual(self.call("ops_cancel_request", goal="취소")["error"], "settled")
+
+    def test_only_requester_or_admin(self):
+        self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
+        self.actor = B  # B는 요청자도 관리자도 아님
+        self.assertEqual(self.call("ops_cancel_request", goal="취소")["error"], "not_requester")
+        self.actor = REPORT  # 봇(▶ 재개 턴)도 취소할 수 없다
+        self.assertEqual(self.call("ops_cancel_request", goal="취소")["error"], "not_requester")
+        self.assertEqual(self.ledger.load(self.rid())["state"] != "settled", True)
+
+    def test_no_request(self):
+        self.assertEqual(self.call("ops_cancel_request", goal="취소")["error"], "no_request")
+
+
 class PeopleFileTest(Base):
     def test_example_yaml_loads(self):
         try:
@@ -484,7 +616,7 @@ class PeopleFileTest(Base):
 
 
 class RegisterTest(Base):
-    def test_register_six_tools_and_four_hooks(self):
+    def test_register_seven_tools_and_four_hooks(self):
         calls = {"tools": [], "hooks": []}
 
         class Ctx:
@@ -501,7 +633,7 @@ class RegisterTest(Base):
         self.assertEqual(lang, "ko")
         self.assertEqual(sorted(msgs), ["gateway.clarify.expired", "gateway.clarify.skip_hint",
                                         "platform.slack.clarify.expired"])
-        self.assertEqual(len(calls["tools"]), 6)
+        self.assertEqual(len(calls["tools"]), 7)
         self.assertTrue(all(ts == "ops-fake" for _n, ts in calls["tools"]))
         self.assertEqual(sorted(calls["hooks"]),
                          ["post_tool_call", "pre_gateway_dispatch", "pre_tool_call", "transform_llm_output"])

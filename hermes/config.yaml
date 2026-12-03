@@ -45,5 +45,20 @@ display:
 agent:
   clarify_timeout: 540
 
+# 내부 API 서버(컨테이너 안 127.0.0.1:8642)를 끈다(12-02 시연 발견 ⑤). Slack만 쓰므로 필요 없고,
+# 나중에 HTTP 읽기 툴이 생기면 에이전트가 자기 자신을 부르는 우회로가 될 수 있다.
+# 이미지의 시작 스크립트(docker/stage2-hook.sh)가 API_SERVER_KEY를 자동으로 만들어 켜지만,
+# 명시적 enabled: false가 이긴다(v0.23.5 gateway/config_env.py, tests/gateway/test_config.py로 확인).
+platforms:
+  api_server:
+    enabled: false
+
 security:
   redact_secrets: true
+
+# Hermes의 "처음 한 번" 안내(영어 고정 문구, /busy·/stop 명령 소개)를 팀원에게 보이지 않는다(12-03 시연 발견).
+# 한 번 보여 준 뒤 Hermes가 여기에 true를 적지만, setup-data.sh가 재시작 때마다 설정을 덮어써 다시 나오므로 미리 적어 둔다.
+onboarding:
+  seen:
+    busy_input_prompt: true
+    tool_progress_prompt: true

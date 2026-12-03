@@ -1,4 +1,4 @@
-"""첫 시연용 가짜 툴 6개. 실제 AWS·GitHub를 부르지 않고 가짜 장부(ledger)와 시간으로 진행을 흉내 낸다.
+"""첫 시연용 가짜 툴 7개(12-03 취소 툴 추가). 실제 AWS·GitHub를 부르지 않고 가짜 장부(ledger)와 시간으로 진행을 흉내 낸다.
 
 모든 툴은 결과를 JSON 문자열로 돌려준다. IP는 결과에 넣지 않는다.
 요청 번호(request_id)는 채널+스레드로 서버가 계산하고, LLM이 넘긴 값이 다르면 거절한다.
@@ -385,6 +385,51 @@ def wait(args: Dict[str, Any], **_kw: Any) -> str:
 
 
 # ---------- 스키마 ----------
+def _changes(d: Dict[str, Any]) -> list:
+    """이 요청에서 이미 일어난 변경(가짜 장부 기준). 취소 결과물에 그대로 적는다."""
+    out = []
+    if (d.get("ip") or {}).get("registered"):
+        out.append("접속 IP 등록 1건(SSM 값)")
+    pr = d.get("pr") or {}
+    if pr.get("merged"):
+        out.append(f"PR #{pr['number']} 병합(설정 값 변경)")
+    if d.get("sg_applied"):
+        out.append("SG 규칙 1건")
+    if d.get("account"):
+        out.append("DB 계정 1건")
+    if d.get("kind") == "restart" and (d.get("run") or {}).get("id"):
+        out.append("api 재시작 1회(되돌릴 수 없음)")
+    return out
+
+
+def cancel_request(args: Dict[str, Any], **_kw: Any) -> str:
+    """요청자(또는 관리자)가 멈추라고 하면 이 스레드의 요청을 바로 닫는다. 이미 바뀐 것을 결과물에 남긴다(12-03 시연 발견 ②)."""
+    rid, ctx, err = _rid(args)
+    if err:
+        return err
+    data = ledger.load(rid)
+    if not data:
+        return _err("no_request", "이 스레드에 열린 요청이 없다. 취소할 것이 없음")
+    if _closed(data):
+        return _err("settled", "이미 끝난 요청", outcome=(data.get("settled") or {}).get("outcome"))
+    actor = ctx.get("actor", "")
+    if actor != data.get("requester") and not people.has_role(actor, "admin"):
+        return _err("not_requester", "요청자 본인이나 관리자만 취소할 수 있다")
+
+    def fn(d):
+        changes = _changes(d)
+        d["cancel"] = {"by": actor, "kst": ledger.kst(), "changes": changes}
+        waits.clear(d)
+        _step(d, "ops_cancel_request", args.get("goal", ""), "취소")
+        tail = f"이미 바뀐 것 {len(changes)}건" + (f"({', '.join(changes)})" if changes else "")
+        ledger.settle(d, "cancelled", f"🛑 취소됨 — 요청자가 멈추라고 해서 닫았습니다. {tail}.")
+        return changes
+    changes = ledger.update(rid, fn)
+    return _ok(request_id=rid, status="cancelled", changed=len(changes), changes=changes,
+               note="결과물은 ops-report가 게시한다. summary 한 줄과 🏁 로그 끝만 쓸 것",
+               summary=ledger.load(rid)["settled"]["summary"])
+
+
 def _schema(name: str, description: str, props: Dict[str, Any], required=("goal",)) -> Dict[str, Any]:
     props = dict(props)
     props["goal"] = {"type": "string", "description": "진행 로그에 보일 짧은 단계명. 예: \"2/7 IP 등록\". IP·비밀값 금지"}
@@ -425,4 +470,8 @@ TOOLS = [
     ("ops_wait", _schema(
         "ops_wait", "기다린 뒤 현재 KST 시각과 요청 상태를 돌려준다. 최대 15초, 승인 대기 중에는 30초. 상태가 바뀌면 바로 돌아온다.",
         {"seconds": {"type": "integer", "minimum": 1, "maximum": 30}}), wait, "⚙️"),
+    ("ops_cancel_request", _schema(
+        "ops_cancel_request",
+        "이 스레드의 진행 중 요청을 취소하고 바로 닫는다. 요청자 본인이나 관리자가 중단·취소를 말했을 때만 부른다.",
+        {}), cancel_request, "🛑"),
 ]
