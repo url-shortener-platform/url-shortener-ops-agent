@@ -23,11 +23,21 @@ if docker network inspect "$LAB" >/dev/null 2>&1 && \
   cp "$HOME/.minikube/ca.crt" "$BASE/hermes-data/ops-read/ca.crt"
   K8S_API="https://$LAB:8443"
 fi
+# Hermes에는 자기 키만 넘긴다(허용 목록). ops-report·alert-sender 토큰과 GitHub 키는 넘기지 않는다(2단계 1단계, 키 분리).
+HERMES_KEYS="ANTHROPIC_API_KEY SLACK_APP_TOKEN SLACK_BOT_TOKEN SLACK_ALLOW_BOTS SLACK_ALLOWED_USERS SLACK_HOME_CHANNEL"
+ENVF="$BASE/hermes.env"
+( umask 077; : > "$ENVF.tmp"
+  for k in $HERMES_KEYS; do grep -E "^$k=" "$BASE/.env" >> "$ENVF.tmp" || true; done
+  mv "$ENVF.tmp" "$ENVF" )
+# 신원 대응표는 비공개 ops-exec에서 bin/sync-people.py로 받아 읽기 전용으로 연결한다(Hermes는 고칠 수 없음).
+PEOPLE_DIR="$BASE/people"
+[ -f "$PEOPLE_DIR/people.yaml" ] || { echo "신원 대응표 없음: python3 bin/sync-people.py 먼저"; exit 1; }
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
-  --env-file "$BASE/.env" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \
+  --env-file "$ENVF" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \
   -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" \
   -v "$BASE/hermes-data:/opt/data" \
+  -v "$PEOPLE_DIR:/opt/people:ro" -e OPS_PEOPLE_FILE=/opt/people/people.yaml \
   --memory 3g --cpus 2 \
   "$IMG" gateway run >/dev/null
 [ -n "$K8S_API" ] && docker network connect "$LAB" "$NAME"

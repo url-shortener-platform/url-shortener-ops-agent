@@ -26,6 +26,8 @@ from typing import Any, Dict, List, Optional
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path(os.environ.get("OPS_AGENT_HOME") or Path.home() / ".local/share/ops-agent")
 os.environ.setdefault("OPS_FAKE_HOME", str(BASE / "hermes-data" / "ops-fake"))
+if (BASE / "people" / "people.yaml").exists():  # ops-exec에서 받은 신원 대응표(bin/sync-people.py)
+    os.environ.setdefault("OPS_PEOPLE_FILE", str(BASE / "people" / "people.yaml"))
 
 
 def _load_plugin():

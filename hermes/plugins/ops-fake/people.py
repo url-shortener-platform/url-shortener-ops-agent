@@ -15,10 +15,17 @@ def set_table(table: Optional[Dict[str, Any]]) -> None:
     _OVERRIDE = table
 
 
+def path() -> Path:
+    """OPS_PEOPLE_FILE(읽기 전용으로 연결한 ops-exec 사본)이 있으면 그것, 없으면 예전 데이터 폴더 위치(시험·호스트용)."""
+    import os
+    f = os.environ.get("OPS_PEOPLE_FILE")
+    return Path(f) if f else ledger.home() / "people.yaml"
+
+
 def table() -> Dict[str, Any]:
     if _OVERRIDE is not None:
         return _OVERRIDE
-    p: Path = ledger.home() / "people.yaml"
+    p = path()
     if not p.exists():
         return {"people": []}
     text = p.read_text(encoding="utf-8")

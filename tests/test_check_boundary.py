@@ -48,12 +48,26 @@ class ToolsetTest(unittest.TestCase):
 class ContainerTest(unittest.TestCase):
     def test_mounts_and_ports(self):
         data = Path(tempfile.mkdtemp())
-        good = {"Mounts": [{"Source": str(data), "Destination": "/opt/data"}], "HostConfig": {"PortBindings": {}}}
+        good = {"Mounts": [{"Source": str(data), "Destination": "/opt/data", "RW": True},
+                           {"Source": "/x/people", "Destination": "/opt/people", "RW": False}],
+                "HostConfig": {"PortBindings": {}},
+                "Config": {"Env": ["SLACK_BOT_TOKEN=x", "ANTHROPIC_API_KEY=x", "OPS_PEOPLE_FILE=/opt/people/people.yaml"]}}
         self.assertTrue(all(ok for ok, _ in cb.judge_container(good, data)))
         sock = {"Mounts": good["Mounts"] + [{"Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock"}],
                 "HostConfig": {"PortBindings": {"8642/tcp": [{}]}, "Privileged": True}}
         bad = [m for ok, m in cb.judge_container(sock, data) if not ok]
         self.assertGreaterEqual(len(bad), 4)
+
+    def test_people_must_be_read_only_and_no_foreign_keys(self):
+        data = Path(tempfile.mkdtemp())
+        rw = {"Mounts": [{"Source": str(data), "Destination": "/opt/data", "RW": True},
+                         {"Source": "/x/people", "Destination": "/opt/people", "RW": True}],
+              "HostConfig": {}, "Config": {"Env": ["OPS_REPORT_BOT_TOKEN=x", "AWS_ACCESS_KEY_ID=x"]}}
+        bad = [m for ok, m in cb.judge_container(rw, data) if not ok]
+        self.assertTrue(any("읽기 전용" in m for m in bad))
+        self.assertTrue(any("남의 키" in m for m in bad))
+        old = {"Mounts": [{"Source": str(data), "Destination": "/opt/data", "RW": True}], "HostConfig": {}}
+        self.assertTrue(any("둘뿐" in m for ok, m in cb.judge_container(old, data) if not ok), "대응표 연결이 없으면 실패")
 
     def test_listen(self):
         net = ("  sl  local_address rem_address   st\n"

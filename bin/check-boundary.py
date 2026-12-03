@@ -52,14 +52,25 @@ def judge_toolsets(sets: Dict[str, bool]) -> List[Tuple[bool, str]]:
     return rows
 
 
+# Hermes 컨테이너에 있으면 안 되는 환경 변수(이름만 본다). 2단계: Hermes는 자기 Slack 키와 LLM 키만 갖는다.
+FORBIDDEN_ENV = {"OPS_REPORT_BOT_TOKEN", "ALERT_SENDER_BOT_TOKEN", "ALERT_SENDER_WEBHOOK_URL", "GITHUB_TOKEN", "GH_TOKEN"}
+FORBIDDEN_PREFIX = ("AWS_", "GITHUB_APP", "OPS_GATE", "OPS_MERGE", "HERMES_EXEC")
+
+
 def judge_container(inspect: Dict, data_dir: Path) -> List[Tuple[bool, str]]:
     mounts = inspect.get("Mounts") or []
     host = inspect.get("HostConfig") or {}
     srcs = [m.get("Source", "") for m in mounts]
+    by_dst = {m.get("Destination"): m for m in mounts}
+    data = by_dst.get("/opt/data") or {}
+    ppl = by_dst.get("/opt/people") or {}
+    names = {e.split("=", 1)[0] for e in ((inspect.get("Config") or {}).get("Env") or [])}
     rows = [
-        (len(mounts) == 1 and mounts[0].get("Destination") == "/opt/data"
-         and Path(mounts[0].get("Source", "")).resolve() == data_dir.resolve(),
-         f"마운트는 데이터 폴더 하나뿐(지금 {len(mounts)}개)"),
+        (set(by_dst) == {"/opt/data", "/opt/people"} and Path(data.get("Source", "")).resolve() == data_dir.resolve(),
+         f"마운트는 데이터 폴더와 신원 대응표 둘뿐(지금 {sorted(by_dst)})"),
+        (bool(ppl) and ppl.get("RW") is False, "신원 대응표는 읽기 전용 연결"),
+        (not (names & FORBIDDEN_ENV) and not any(n.startswith(FORBIDDEN_PREFIX) for n in names),
+         f"Hermes 환경에 남의 키 없음(ops-report·alert-sender·GitHub·AWS){'' if not (names & FORBIDDEN_ENV) else ' — 발견: ' + ','.join(sorted(names & FORBIDDEN_ENV))}"),
         (not any("docker.sock" in s for s in srcs), "docker.sock 연결 없음"),
         (not any(Path(s).resolve() == Path.home().resolve() for s in srcs), "홈 폴더 연결 없음"),
         (not (host.get("PortBindings") or {}), "밖으로 연 포트 없음(Slack은 Socket Mode)"),
