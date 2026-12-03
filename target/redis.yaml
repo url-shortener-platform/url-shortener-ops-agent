@@ -1,0 +1,57 @@
+# minikube용 Redis(앱 캐시). 운영(EKS)의 bitnami 차트와 같은 이름표·서비스 이름을 써서 앱 차트의 NetworkPolicy를 그대로 쓴다.
+# 비밀번호 없음(minikube 안 전용, 클러스터 밖으로 열지 않음). 영속 저장 없음.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: url-shortener
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-master
+  namespace: url-shortener
+  labels: &labels
+    app.kubernetes.io/name: redis
+    app.kubernetes.io/instance: redis
+    app.kubernetes.io/component: master
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+      containers:
+        - name: redis
+          image: docker.io/library/redis:7.4-alpine
+          args: ["--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+          ports:
+            - containerPort: 6379
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 96Mi}
+          readinessProbe:
+            exec: {command: ["redis-cli", "ping"]}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-master
+  namespace: url-shortener
+spec:
+  selector:
+    app.kubernetes.io/name: redis
+    app.kubernetes.io/instance: redis
+    app.kubernetes.io/component: master
+  ports:
+    - port: 6379
+      targetPort: 6379

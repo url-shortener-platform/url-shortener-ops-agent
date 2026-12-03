@@ -1,0 +1,28 @@
+# URL 단축 앱(플랫폼 원격 main 3782899)을 minikube ops-lab에 올리는 값. 비밀값은 저장소 밖
+# ~/.local/share/ops-agent/target/app-secret-values.yaml(권한 600, bin 없이 수동 생성)에 둔다.
+api:
+  replicas: 1
+  image:
+    repository: url-shortener-api
+    tag: main-3782899          # minikube 안에서 빌드(minikube image build)
+    pullPolicy: Never
+  env:
+    appEnv: development
+    debug: 'false'             # 디버그 로그에 요청 값이 남지 않게
+    enableFaultInjection: true # 원인 분석 시험용 읽기 지연 헤더 허용(최대 2초)
+    maxFaultDelayMs: 2000
+postgres:
+  enabled: true
+  version: "16-alpine"         # 로컬에 있던 이미지를 minikube로 옮겨 씀(새로 받지 않음)
+  database: tempdb
+  storage: 1Gi
+  storageClass: standard
+redis:
+  enabled: true                # target/redis.yaml의 redis-master
+serviceMonitor:
+  enabled: true                # Prometheus가 /metrics 수집, 앱 알람 규칙(PrometheusRule)도 함께 켜짐
+  interval: 15s
+ingress:
+  enabled: false               # minikube에는 Traefik이 없다. 접속은 port-forward
+networkPolicy:
+  enabled: false               # minikube bridge CNI는 NetworkPolicy를 강제하지 않는다

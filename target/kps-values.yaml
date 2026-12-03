@@ -1,0 +1,38 @@
+# kube-prometheus-stack 83.7.0(플랫폼 EKS와 같은 버전)을 minikube에 최소 구성으로 올린다(1단계 관측 대상).
+# 끄는 것: Grafana(사람용 화면, 에이전트는 API로 읽음), node-exporter, 인증서 생성 작업,
+#          minikube에서 늘 실패해 거짓 알람을 내는 제어부 수집 대상(etcd·scheduler·controller-manager·kube-proxy).
+grafana:
+  enabled: false
+nodeExporter:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeProxy:
+  enabled: false
+prometheusOperator:
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+prometheus:
+  prometheusSpec:
+    # 차트 밖(앱 차트)의 ServiceMonitor·PrometheusRule도 읽는다
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 2d
+    resources:
+      requests: {cpu: 100m, memory: 300Mi}
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+kube-state-metrics:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
