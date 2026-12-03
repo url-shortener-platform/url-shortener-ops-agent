@@ -56,6 +56,14 @@ platforms:
 security:
   redact_secrets: true
 
+# 봇 반복 방지(v0.23.5 gateway/bot_loop_guard.py). 기본값은 "봇이 에이전트 답 뒤에 또 쓰면 답에 대한 답"으로 보고 끊고,
+# 사람 글 없이 봇 글 4개면 끊는다. 그러면 잇단 알람(alert-sender)의 두 번째부터 무시된다(12-03 원인 분석 평가에서 발견).
+# alert-sender는 에이전트 답에 다시 답하지 않는 봇이라 반복 위험이 작다. 폭주 상한(5분 20개, 넘으면 10분 차단)은 그대로 둔다.
+gateway:
+  bot_loop_guard:
+    bot_replies_expect_reply: true
+    max_hops: 200   # 사람 글 없이 이어지는 봇 글 상한. 12면 밤새 알람 12개 뒤로는 무시된다(12-03 평가에서 발견). 폭주는 max_events가 막는다
+
 # Hermes의 "처음 한 번" 안내(영어 고정 문구, /busy·/stop 명령 소개)를 팀원에게 보이지 않는다(12-03 시연 발견).
 # 한 번 보여 준 뒤 Hermes가 여기에 true를 적지만, setup-data.sh가 재시작 때마다 설정을 덮어써 다시 나오므로 미리 적어 둔다.
 onboarding:

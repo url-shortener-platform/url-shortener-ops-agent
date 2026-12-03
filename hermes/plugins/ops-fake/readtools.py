@@ -257,17 +257,22 @@ def alerts(args: Dict[str, Any], **_kw: Any) -> str:
     def go():
         prom = _get(f"{PROM}/api/v1/alerts")["data"]["alerts"]
         am = _get(f"{AM}/api/v2/alerts")
-        rows = []
+        rows, others = [], {}
         for a in prom:
             lab, ann = a.get("labels", {}), a.get("annotations", {})
-            if lab.get("alertname") == "Watchdog":
+            name = lab.get("alertname")
+            if name == "Watchdog":
                 continue
-            rows.append({"alertname": lab.get("alertname"), "state": a.get("state"), "severity": lab.get("severity"),
+            if lab.get("ai_ops") != "enabled":  # 클러스터 기본 알람은 이름·상태별 개수만(목록이 길어 잘리던 문제, 12-03)
+                key = f"{name}:{a.get('state')}"
+                others[key] = others.get(key, 0) + 1
+                continue
+            rows.append({"alertname": name, "state": a.get("state"), "severity": lab.get("severity"),
                          "namespace": lab.get("namespace"), "since_kst": _kst_from_iso(a.get("activeAt")),
                          "summary": (ann.get("summary") or ann.get("description") or "")[:200]})
         sent = sorted({x["labels"].get("alertname") for x in am if x["labels"].get("alertname") != "Watchdog"})
         return _ok("Prometheus GET /api/v1/alerts, Alertmanager GET /api/v2/alerts", count=len(rows), alerts=rows,
-                   alertmanager_received=sent, untrusted=UNTRUSTED)
+                   other_alerts=others, alertmanager_received=sent, untrusted=UNTRUSTED)
     return _run(go)
 
 

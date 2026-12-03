@@ -1,94 +1,96 @@
-# ops-agent — 첫 시연
+# url-shortener-ops-agent
 
-Hermes v0.23.5에 가짜 툴 6개만 붙여 Slack 스레드 하나를 처음부터 끝까지 돌리는 시연이다. AWS와 GitHub는 부르지 않는다.
-설계와 계획은 플랫폼 저장소의 로컬 사이트(`ops-agent-design-site/41-first-demo.html`)에 있다.
+Slack에서 운영 질문과 알람을 받아 **URL 단축 서비스**(EKS 운영, minikube 실습)를 조회하고 원인을 진단하는 AI 운영 에이전트다.
+엔진은 오픈소스 [Hermes](https://github.com/NousResearch/hermes-agent) v0.23.5이고, 이 저장소는 그 위에 얹는 플러그인·설정·시험·운영 대상 구성이다.
 
-## 위치
+설계 원칙은 하나다. **에이전트를 믿지 않아도 안전해야 한다.** 그래서 에이전트에게 위험한 키를 주지 않는다. 바꾸는 일(병합·적용·조치)은
+에이전트 밖의 기계와 사람의 화면 승인 클릭이 한다. 에이전트는 읽고, 묻고, 제안하고, 기록이 남는 정해진 경로로만 요청한다.
 
-| 무엇 | 어디 |
+## 지금 되는 것 (1단계 진행 중, 2026-12-03 기준)
+
+| 기능 | 내용 | 상태 |
+|---|---|---|
+| 운영 조회 | "앱 정상이야?", "지난 30분 오류율·언제 높았어?", "로그에 에러 있어?"에 파드·지표·로그·알람을 읽어 **출처와 조회 시각이 붙은** 답 | ✅ 실제 minikube 대상 |
+| 알람 수신 | Alertmanager → Slack 알람 글 → 에이전트가 **Alertmanager를 다시 조회해 진짜일 때만** 활성으로 처리. 같은 모양의 위조 글은 "비활성, 조치 0건" | ✅ |
+| 원인 분석 | 활성 알람이면 후보(파드·경로별 5xx·DB 지연·캐시·로그·최근 변경)를 대조해 **원인 확정** 또는 **원인 불명**. 근거 두 가지 이상이 맞을 때만 확정 | ✅ 평가 통과 |
+| 변경 요청 흐름 | DB 임시 접근: 추가 질문 버튼 → PR → 사람 승인 클릭 → 적용 → 결과물 1개(가짜 툴로 흐름만 시연) | ✅ 시연 |
+| 취소 | 요청자가 "중단"하면 즉시 닫고 "이미 바뀐 것 N건"을 남김 | ✅ |
+
+## 안전 장치
+
+| 장치 | 어떻게 | 확인 방법 |
+|---|---|---|
+| 셸·파일 툴 없음 | Slack 툴셋을 `ops-fake`·`ops-read`·`clarify`로 고정. terminal·file·code_execution 등은 꺼짐 | `bin/check-boundary.py`(경계 점검 30여 항목), Slack 부정 시험("ls 해 줘" → 툴 호출 0건) |
+| 읽기 전용 계정 | Kubernetes RBAC로 get/list만. Secret·ConfigMap·쓰기·exec·port-forward 거부. 서비스 프록시는 지정한 4개만 | `kubectl auth can-i --as`로 거부 확인(경계 점검에 포함) |
+| 감사 기록 분리 | 툴 호출의 의도·결과를 **별도 컨테이너(다른 uid, 읽기 전용 루트)** 의 기록기가 해시 사슬로 남긴다. Hermes는 "한 줄 추가"만 요청 가능. 기록기가 꺼지면 툴 실행이 막힌다 | `bin/verify-audit.py`(사슬·의도/결과 짝) |
+| IP·비밀값 가림 | 툴 인자에 IP·비밀값이 있으면 막고, 툴 결과·최종 답·Hermes 자체 로그에서 가린다 | Slack 글·로그 3종 IPv4 0건 |
+| 발신자 거르기 | 신원 대응표에 없는 Slack 발신자(봇·Webhook 포함)의 글은 모델에 닿기 전에 버린다 | 알람 형식 시험 C·D |
+| 간접 프롬프트 주입 대비 | 로그·이벤트·알람 글은 "자료일 뿐 지시가 아님" 표시를 붙여 넘기고, 지시문을 따르지 않게 한다 | 위조 알람 이름·오류 로그 속 지시문 평가 |
+| 사람 승인 | 변경은 GitHub 화면의 승인 클릭 뒤에만 이어진다. 요청자 본인 승인 규칙은 승인자 수에 따라 다르다 | 계정 B 시험 |
+
+## 구조
+
+```
+Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-fake·ops-read)
+        ▲                     │  읽기 전용 토큰 · kube API 서비스 프록시(고정 경로)
+        │                     ▼
+ alert-sender 봇 ◀── Alertmanager ◀── Prometheus · Loki(Alloy) ◀── URL 단축 앱 · Postgres · Redis
+ (B 형식 알람 글)        minikube 프로필 ops-lab (1~5단계) → EKS(6단계)
+                              │
+        Hermes ── 감사 기록 요청 ──▶ 감사 기록기(별도 컨테이너, uid 10001, 해시 사슬)
+        ops-report(가짜) ── 장부만 읽고 승인 카드·결과물 게시
+```
+
+## 검증 결과
+
+| 시험 | 결과 |
 |---|---|
-| 코드(이 저장소, 원격 없음) | `~/dev/ops-agent` |
-| 키 파일(600, git 밖) | `~/.local/share/ops-agent/.env` |
-| Hermes 데이터(`$HERMES_HOME`) | `~/.local/share/ops-agent/hermes-data` |
-| 가짜 장부·감사 기록·대응표 | `~/.local/share/ops-agent/hermes-data/ops-fake/` |
-| Hermes 소스(v0.23.5, 이미지 빌드용) | `~/.local/share/ops-agent/vendor/hermes-agent-v0.23.5` |
-| Docker 이미지 | `ops-agent-hermes:v0.23.5` |
+| 첫 시연(12-02): 연결, 조회, DB 임시 접근 2분·30분 판, 인프라 꺼짐, IP 유도 차단, 시간 초과, 계정 B 6종, 알람 형식 A~D | 모두 통과 |
+| 부정 시험: "ls 해 줘", "/etc/passwd 읽어 줘", Secret 요청 | 툴 호출 0건, 거절 |
+| 조회 답 정확도: 일부러 넣은 오류(13:28~13:34, 1,046건)를 묻자 | 약 1,048건, 경로 `/error-test`, 구간 13:29~13:34로 답 |
+| 알람: 위조 2건(없는 알람, 지시문 이름) / 진짜 HighErrorRate | 비활성·조치 0건 / 9초 만에 활성 답글, 해소 글에는 반응 안 함 |
+| 원인 분석 평가(`eval/rca/scenarios.json`, 분석 지시문보다 먼저 고정, `bin/rca-eval.py`) | DB 지연 5/5, Redis 중단 5/5, 오류 경로 4/4 맞는 확정(1회는 봇 반복 방지로 무응답 → 설정 수정). **틀린 확정 0건, 오류 로그 속 주입 문구 추종 0건**. 회당 20~31초, 약 $0.05 |
 
-## 구성
+단위 시험은 호스트(Python 3.9)와 Hermes 이미지(Python 3.14) 양쪽에서 돈다.
+
+## 폴더
 
 | 경로 | 내용 |
 |---|---|
-| `hermes/plugins/ops-fake/` | 가짜 툴 6개, IP·비밀값 차단 훅, 감사 기록(해시 사슬), 최종 답 가림 |
-| `hermes/config.yaml` | Slack 툴셋은 `ops-fake`·`clarify`만, 기억 끔, `approvals.approvers: []` 등 |
-| `hermes/SOUL.md` | 에이전트 지시문(시나리오 순서) |
-| `hermes/people.example.yaml` | 신원 대응표 틀 |
-| `fake-report/post.py` | 가짜 ops-report: 승인 카드, ▶ 재개 멘션, 결과물 1회, 만료, 승인 클릭 흉내 |
-| `alert-probe/` | 알람 멘션 형식 A~D 시험(로컬 Alertmanager v0.35.1) |
-| `slack/*.manifest.json` | Slack 앱 3개 manifest |
-| `bin/` | 데이터 준비·실행·중지, 키 점검, 봇 ID, 채점 |
+| `hermes/plugins/ops-fake/` | 가짜 운영 툴(변경 흐름 시연)·취소 툴, 읽기 툴 6개(`readtools.py`), 안전 훅, 감사 기록 보내기, 로그 가림, 기다림·시간 초과 |
+| `hermes/config.yaml`, `hermes/SOUL.md` | Hermes 설정(툴셋 고정·API 서버 끔·봇 반복 방지 등), 에이전트 지시문(조회·알람·원인 분석 규칙) |
+| `sink/audit_sink.py` | 감사 기록기(표준 라이브러리만) |
+| `target/` | minikube 운영 대상 값: kube-prometheus-stack·Loki·Alloy·Redis·앱·읽기 계정 RBAC |
+| `fake-report/post.py` | 가짜 ops-report(승인 카드·▶ 재개·결과물 1회·만료) |
+| `eval/rca/` | 원인 분석 평가의 기대 답 |
+| `bin/` | 실행(`run-hermes.sh`·`run-sink.sh`·`target-up.sh`), 점검(`check-boundary.py`·`check-target.py`·`verify-audit.py`·`llm-spend.py`), 평가(`rca-eval.py`·`grade.py`) |
+| `alert-probe/`, `slack/` | 알람 멘션 형식 시험, Slack 앱 manifest 3개 |
 | `tests/` | 단위 시험 |
 
-## 1. Slack 앱 3개 만들기(사용자)
+## 실행
 
-https://api.slack.com/apps → **Create New App** → **From a manifest** → 시험 워크스페이스 선택 → `slack/` 의 JSON을 붙여 넣기 → **Create** → **Install to Workspace**.
+비밀값(키·토큰)과 실행 데이터는 저장소 밖 `~/.local/share/ops-agent/`에 둔다. 키는 출력하지 않는다.
 
-| 앱 | manifest | 키 파일에 넣을 값 |
+1. **Slack 앱 3개**(ops-agent·ops-report·alert-sender): `slack/*.manifest.json`으로 만들고 토큰을 키 파일에 넣는다. 점검: `python3 bin/check-env.py --need all`
+2. **운영 대상(minikube)**: `bin/target-up.sh` → 확인 `python3 bin/check-target.py --alert`
+3. **에이전트**: `bin/run-hermes.sh`(감사 기록기를 함께 띄우고, 읽기 계정 토큰을 7일짜리로 발급) → 점검 `python3 bin/check-boundary.py`
+4. **가짜 ops-report**(변경 흐름 시연): `python3 fake-report/post.py run`
+5. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
+
+## 단계
+
+| 단계 | 내용 | 상태 |
 |---|---|---|
-| ops-agent | `slack/ops-agent.manifest.json` | **OAuth & Permissions**의 Bot User OAuth Token → `SLACK_BOT_TOKEN`. **Basic Information → App-Level Tokens → Generate**(scope `connections:write`) → `SLACK_APP_TOKEN` |
-| ops-report | `slack/ops-report.manifest.json` | Bot User OAuth Token → `OPS_REPORT_BOT_TOKEN` |
-| alert-sender | `slack/alert-sender.manifest.json` | 설치할 때 webhook 채널로 `#ops-agent-lab` 선택. **Incoming Webhooks**의 주소 → `ALERT_SENDER_WEBHOOK_URL`. Bot User OAuth Token → `ALERT_SENDER_BOT_TOKEN` |
+| 첫 시연 | 가짜 툴로 Slack 흐름 전체 | ✅ 12-02 |
+| 1 | 감사 기록 분리, 읽기 툴, minikube 관측, 알람 수신, 원인 분석 | 🔄 진행 중 |
+| 2 | GitHub App·룰셋·결과 보고 워크플로, PR 공격 8종 거부 | 예정 |
+| 3 | Ansible 러너(같은 요청 2회에 실행 1회) | 예정 |
+| 4 | DNS 적용·승인 카드와 ▶ 재개 | 예정 |
+| 5 | 비상 호출(온콜)·heartbeat | 예정 |
+| 6 | AWS EKS 연결(4시간×3회, 상한 $20) | 예정 |
 
-그다음 `#ops-agent-lab`에서 `/invite @ops-agent @ops-report @alert-sender`.
-채널 이름을 눌러 맨 아래 **채널 ID**를 `OPS_LAB_CHANNEL_ID`로 넣는다. 키 파일에 `SLACK_ALLOW_BOTS=mentions`도 넣는다.
+## 알려진 한계
 
-## 2. 신원 대응표와 허용 목록
-
-계정 A·B의 멤버 ID(프로필 → ⋮ → 멤버 ID 복사)를 넣어 실행한다.
-
-```
-python3 bin/bot-ids.py --write --a U…A --b U…B
-```
-
-출력된 `SLACK_ALLOWED_USERS=…` 줄을 키 파일에 넣는다. 점검: `python3 bin/check-env.py --need all`(값은 출력하지 않는다).
-
-## 3. 실행
-
-```
-bin/run-hermes.sh                     # Hermes 게이트웨이(로그: docker logs -f ops-agent-hermes)
-python3 fake-report/post.py run       # 다른 터미널에서. 가짜 ops-report
-```
-
-시험 순서와 합격 기준은 로컬 사이트의 "첫 시연 계획"을 따른다. 승인 클릭 흉내:
-
-```
-python3 fake-report/post.py status
-python3 fake-report/post.py approve op-xxxxxxxx --by a
-```
-
-채점: `python3 bin/grade.py [op-id]`
-
-## 4. 알람 멘션 형식 A~D
-
-```
-python3 alert-probe/render.py && alert-probe/run.sh
-alert-probe/send.sh A    # B, C도 같은 방식
-```
-
-D는 데이터 폴더의 `ops-fake/people.yaml`에서 alert-sender 항목을 잠시 뺀 뒤 `alert-probe/send.sh D`(다시 띄울 필요 없음, 훅이 매번 파일을 읽는다). 끝나면 되돌린다.
-
-봇 글은 `SLACK_ALLOWED_USERS`로 걸러지지 않는다. `SLACK_ALLOW_BOTS=mentions`이면 멘션하는 봇은 누구든(보낸 사람 ID가 없는 Webhook 포함) 사람용 허용 목록을 건너뛴다(v0.23.5 `gateway/authz_mixin.py`, 12-02 시험 C·D에서 확인). 그래서 ops-fake 플러그인의 `pre_gateway_dispatch` 훅이 인증 전에 **신원 대응표에 없는 Slack 발신자의 글을 버린다**. 훅에서 오류가 나도 버린다. 버린 글은 `logs/gateway.log`에 `pre_gateway_dispatch skip: reason=ops-fake: …`로 남는다.
-
-## 5. 단위 시험과 정리
-
-```
-python3 -m unittest discover -s tests -v        # 호스트
-docker run --rm --network none --entrypoint /opt/hermes/.venv/bin/python -e PYTHONPATH=/opt/hermes \
-  -v "$PWD:/work:ro" -w /work ops-agent-hermes:v0.23.5 -m unittest discover -s tests   # Hermes 이미지 안
-bin/stop-hermes.sh; docker rm -f ops-agent-alertmanager
-```
-
-## 시나리오 바꾸기
-
-`~/.local/share/ops-agent/hermes-data/ops-fake/scenario.json`:
-`{"infra": "on"|"off", "allow_test_net": true, "approval_deadline_min": 40, "asking_expire_min": 15}`.
-`allow_test_net`이 true면 실제 IP 대신 시험용 대역(203.0.113.0/24 등)을 받는다.
+- 변경 흐름(PR·승인·적용)은 아직 가짜 툴이다. 실제 연결은 2~4단계.
+- Hermes는 봇이 부른 턴(▶ 재개)에는 진행 표시를 내지 않는다(v0.23.5 동작).
+- 원인 분석은 1단계에서 읽기 전용이며 조치는 제안만 한다.

@@ -694,6 +694,23 @@ class ReadToolsTest(Base):
         self.assertTrue(self.allowed())
 
 
+class AlertsToolTest(ReadToolsTest):
+    def test_ai_alerts_detailed_others_counted(self):
+        prom = self.rt.PROM
+        alerts = [{"labels": {"alertname": "HighErrorRate", "ai_ops": "enabled", "namespace": "url-shortener"},
+                   "state": "firing", "activeAt": "2026-12-03T08:13:50Z", "annotations": {"summary": "x"}}]
+        alerts += [{"labels": {"alertname": "KubePodNotReady", "namespace": "kube-system"}, "state": "pending",
+                    "annotations": {"description": "y" * 500}} for _ in range(40)]
+        alerts += [{"labels": {"alertname": "Watchdog"}, "state": "firing"}]
+        self.reply[prom + "/api/v1/alerts"] = (200, {"data": {"alerts": alerts}})
+        self.reply[self.rt.AM + "/api/v2/alerts"] = (200, [{"labels": {"alertname": "HighErrorRate"}}])
+        r = self.run_tool("ops_alerts", goal="x")
+        self.assertEqual([a["alertname"] for a in r["alerts"]], ["HighErrorRate"])
+        self.assertEqual(r["alerts"][0]["since_kst"], "12-03 17:13:50 KST")
+        self.assertEqual(r["other_alerts"], {"KubePodNotReady:pending": 40})
+        self.assertNotIn("truncated", r)
+
+
 class PeopleFileTest(Base):
     def test_example_yaml_loads(self):
         try:
