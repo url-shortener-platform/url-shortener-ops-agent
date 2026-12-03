@@ -366,7 +366,9 @@ def revise_pr(args: Dict[str, Any], **_kw: Any) -> str:
             return _rejected(rid, found, goal, "ops_github_revise_pr")
         if new == current:
             return _err("no_change", "main 값과 같아 바꿀 것이 없음. 요청을 취소하려면 ops_cancel_request")
-        _, blob = ghapp.get_file(file, ch["branch"])
+        cur_text, blob = ghapp.get_file(file, ch["branch"])
+        if cur_text is not None and _parse(cat, file, cur_text) == new:
+            return _err("same_as_pr", "지금 PR에 낸 값과 같아 다시 낼 의미가 없음(횟수 차감 안 함). 다른 값이 필요하면 요청자에게 묻는다")
         n = int(ch.get("revisions", 0)) + 1
         st, _ = ghapp.put_file(file, ch["branch"], _render(cat, file, new), f"ops: {rid} 고쳐 다시 내기 {n}/{MAX_REVISIONS}", blob)
         if st not in (200, 201):

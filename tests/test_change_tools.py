@@ -301,6 +301,13 @@ class ChangeToolsTest(base.Base):
         self.assertIn("검사 거절 3회", st["summary"])
         self.assertEqual(self.call(self.ct.revise_pr, pr=pr, changes={"rds_allocated_storage": 60})["error"], "settled")
 
+    def test_resubmitting_same_value_does_not_count(self):
+        r = self.open_ok(rds_instance_class="db.t4g.small")
+        self.gh.set_checks(self.head_sha(r["pr"]), dict(ALL_PASS, **{"ops-check": "failure"}))
+        same = self.call(self.ct.revise_pr, pr=r["pr"], changes={"rds_instance_class": "db.t4g.small"})
+        self.assertEqual(same["error"], "same_as_pr")
+        self.assertEqual(self.ledger.load(r["request_id"])["change"]["revisions"], 0)
+
     def test_cancelled_check_settles_failed(self):
         r = self.open_ok()
         self.gh.set_checks(self.head_sha(r["pr"]), dict(ALL_PASS, **{"ops-check": "cancelled"}))
