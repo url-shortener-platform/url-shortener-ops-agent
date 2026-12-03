@@ -45,14 +45,14 @@ ROLES: Dict[str, Dict] = {
         "purpose": "검사를 통과한 AI PR 병합(결정 5). 키는 platform 환경 automerge의 비밀값으로만 둔다",
         "permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"},
         "repos": [PLATFORM],
-        "holder": "GitHub 환경 automerge 비밀값(Hermes·Mac에는 두지 않음)",
+        "holder": "GitHub 환경 automerge 비밀값(등록 뒤 Mac 사본 삭제, Hermes에는 두지 않음)",
     },
     "ops-gate": {
         "name": "url-shortener-ops-gate",
         "purpose": "승인된 실행 호출과 요청 상태 Issue 기록. 코드는 못 쓴다",
         "permissions": {"actions": "write", "issues": "write", "metadata": "read"},
         "repos": [OPS_EXEC, PLATFORM],
-        "holder": "GitHub 환경 access-revoke·dispatch·exec-prod, ops-exec 비밀값",
+        "holder": "GitHub 환경 access-revoke·dispatch·exec-prod, ops-exec 비밀값(등록 뒤 Mac 사본 삭제)",
     },
 }
 WRITE_FORBIDDEN_ON_OPS_EXEC = ("contents", "workflows", "administration", "secrets", "environments")
