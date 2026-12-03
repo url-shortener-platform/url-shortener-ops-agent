@@ -29,7 +29,7 @@ SINK = os.environ.get("OPS_SINK_NAME", "ops-agent-sink")
 AUDIT = BASE / "audit" / "audit.jsonl"
 APPS = BASE / "github-apps"
 
-ALLOWED_SLACK_TOOLSETS = {"clarify", "ops-fake", "ops-read"}  # hermes/config.yaml platform_toolsets.slack
+ALLOWED_SLACK_TOOLSETS = {"clarify", "ops-fake", "ops-read", "ops-change"}  # hermes/config.yaml platform_toolsets.slack
 MUST_BE_OFF = ("terminal", "file", "code_execution", "browser", "computer_use", "delegation", "memory", "skills")
 TOOLSET_LINE = re.compile(r"^\s*(?:✓|✗)\s+(enabled|disabled)\s+(\S+)")
 

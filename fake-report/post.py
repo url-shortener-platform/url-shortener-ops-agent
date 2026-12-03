@@ -186,6 +186,24 @@ def result_text(d: Dict[str, Any], rep: Dict[str, Any]) -> str:
                   "*남아 있는 것:* 없음",
                   f"👉 *할 일:* {'확인' if success or outcome == 'cancelled' else '필요하면 화면 승인 흐름으로 다시 요청'}"]
         return "\n".join(lines)
+    if d.get("kind") in ("value-pr", "revert-pr"):  # 값 변경 PR(2단계-4). 5단계 결과 보고 워크플로가 대체한다
+        ch = d.get("change") or {}
+        last = ch.get("last") or {}
+        merged = bool(last.get("merged"))
+        if not ch.get("pr"):
+            lines.append("*진행:* PR을 열기 전에 끝남(카탈로그 거절 또는 응답 없음)")
+        else:
+            lines += ["*진행*",
+                      f"• ① PR ✅ #{ch['pr']} → ② 검사 {_mark(last.get('overall') == 'passed' or merged)}"
+                      f"{' (고쳐 다시 내기 ' + str(ch.get('revisions')) + '회)' if ch.get('revisions') else ''} → ③ 병합 {_mark(merged)}"]
+            rows = [f"• `{k}` {ch.get('before', {}).get(k)} → {v}" for k, v in (ch.get("after") or {}).items()
+                    if (ch.get("before") or {}).get(k) != v]
+            if rows:
+                lines += ["", "*변경*"] + rows
+        lines += ["",
+                  f"*남아 있는 것:* {'main의 값 변경(적용은 사용자 터미널 terraform apply)' if merged else '없음'}",
+                  f"👉 *할 일:* {'terraform apply로 적용' if merged else '필요하면 채널에 새 메시지로 다시 요청'}"]
+        return "\n".join(lines)
     pr, appr = d.get("pr") or {}, d.get("approval") or {}
     merged = bool(pr.get("merged"))
     approved = f" {appr.get('accepted_kst', '')[6:11]} {mention(appr.get('by'))}" if appr.get("accepted") else ""

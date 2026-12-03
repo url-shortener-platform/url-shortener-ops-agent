@@ -1,7 +1,7 @@
 """ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
 from __future__ import annotations
 
-from . import hooks, logmask, readtools, tools, waits
+from . import changetools, hooks, logmask, readtools, tools, waits
 
 
 def register(ctx) -> None:
@@ -16,6 +16,10 @@ def register(ctx) -> None:
     # 읽기 툴(설계 P1): minikube 운영 대상의 실제 상태를 읽기 전용 계정으로 읽는다
     for name, schema, handler, emoji in readtools.TOOLS:
         ctx.register_tool(name=name, toolset="ops-read", schema=schema, handler=handler,
+                          description=schema["description"], emoji=emoji)
+    # 값 변경 PR 툴(설계 P2·R2·R4·G5, 2단계-4): hermes-pr App으로 실제 플랫폼 저장소에 PR을 연다. 병합은 사람이 한다
+    for name, schema, handler, emoji in changetools.TOOLS:
+        ctx.register_tool(name=name, toolset="ops-change", schema=schema, handler=handler,
                           description=schema["description"], emoji=emoji)
     ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
     ctx.register_hook("post_tool_call", hooks.post_tool_call)

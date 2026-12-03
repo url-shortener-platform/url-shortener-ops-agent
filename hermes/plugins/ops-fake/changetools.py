@@ -1,0 +1,491 @@
+"""값 변경 PR 툴(툴셋 ops-change, 2단계-4). 실제 플랫폼 저장소에 hermes-pr App으로 PR을 연다.
+
+설계 근거
+  P2  카탈로그 밖 경로·키·범위는 PR을 열기 전에 {rule, field, reason, allowed}로 거절. IP·비밀값은 pre_tool_call 훅이 막는다.
+      요청 번호(request_id)는 채널+스레드로 서버가 계산하고 PR 본문에 넣는다. 요청 원문·사유 문장은 PR에 넣지 않는다.
+  R2  PR 본문에 값 없는 변경 요약(파일·키·지금→바꿀 값·동작·되돌리기·승인·적용). 비밀·IP 값은 카탈로그 키에 없다.
+  G5  CI 거절 이유는 검사가 남긴 annotation(ops-finding·ops-cost)으로 읽고, 고쳐 다시 내기는 2회까지. 3회째 거절과
+      취소된 검사는 요청을 최종 종료로 기록한다(결과물은 결과 보고 쪽이 낸다).
+  R4  되돌리기 PR은 병합된 AI 값 PR의 이전 값으로 연다. 카탈로그 reversible:false(디스크 증설)는 거절.
+병합은 이 툴에 없다(App 권한에도 없음). base는 main이고 main은 소유자 승인(CODEOWNERS·보호 규칙) 뒤 사람이 병합한다.
+"""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import ghapp, ledger, opscatalog as oc, tools, waits
+
+KIND_VALUE, KIND_REVERT = "value-pr", "revert-pr"
+BASE = "main"
+MAX_REVISIONS = 2
+REQUIRED = ("ops-scope", "ops-check", "C03 Main PR Gate")           # dev·main 룰셋의 필수 검사와 같은 이름
+FINDING_RUNS = ("ops-scope", "값 검사(스키마·늘리기만·terraform)", "비용 검사(Infracost)")
+CHECKS_WAIT_MIN = 30      # 검사 결과를 기다리는 한도
+MERGE_WAIT_MIN = 24 * 60  # 소유자 승인·병합을 기다리는 한도
+
+
+def _ok(**kw: Any) -> str:
+    return tools._ok(**kw)
+
+
+def _err(code: str, message: str, **kw: Any) -> str:
+    return tools._err(code, message, **kw)
+
+
+def _f(rule: str, field: str, reason: str, allowed: Any = None) -> Dict[str, Any]:
+    return {"rule": rule, "field": field, "reason": reason, "allowed": allowed}
+
+
+# ---------- 카탈로그 ----------
+def load_catalog() -> Dict[str, Any]:
+    text, _ = ghapp.get_file("ops/catalog.yaml", BASE)
+    if text is None:
+        raise RuntimeError("플랫폼 main에서 ops/catalog.yaml을 읽지 못함")
+    cat = oc.parse_yaml(text)
+    if cat.get("version") != 1:
+        raise RuntimeError(f"카탈로그 version {cat.get('version')}은 이 툴이 모름")
+    return cat
+
+
+def path_findings(cat: Dict[str, Any], file: str) -> List[Dict[str, Any]]:
+    """열기 전에 경로를 판정한다(ops-scope S3·S4와 같은 규칙, base main)."""
+    scope = cat.get("scope") or {}
+    if not isinstance(file, str) or not file or file.startswith("/") or ".." in file.split("/"):
+        return [_f("P2", "file", "경로 형식이 아님", sorted(cat["surfaces"]))]
+    if oc.any_match(file, scope.get("forbidden") or []):
+        return [_f("S4", file, "AI가 바꿀 수 없는 경로", sorted(cat["surfaces"]))]
+    if file not in cat["surfaces"]:
+        return [_f("V1", file, "카탈로그에 없는 값 파일", sorted(cat["surfaces"]))]
+    if not oc.any_match(file, (scope.get("allowed") or {}).get(BASE) or []):
+        return [_f("S3", file, f"base {BASE}에서 허용되지 않은 경로", sorted(cat["surfaces"]))]
+    return []
+
+
+def value_findings(cat: Dict[str, Any], file: str, current: Dict[str, Any], new: Dict[str, Any]) -> List[Dict[str, Any]]:
+    out = oc.validate(oc.schema_for(cat, file), new) + oc.grow_only(cat, file, current, new)
+    return out
+
+
+def _parse(cat: Dict[str, Any], file: str, text: str) -> Dict[str, Any]:
+    if cat["surfaces"][file].get("format") == "json":
+        return json.loads(text)
+    return oc.parse_yaml(text)
+
+
+def _render(cat: Dict[str, Any], file: str, data: Dict[str, Any]) -> str:
+    if cat["surfaces"][file].get("format") != "json":
+        raise RuntimeError("지금은 JSON 값 파일만 쓴다")
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def summary_rows(cat: Dict[str, Any], file: str, before: Dict[str, Any], after: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """값 없는 변경 요약(R2). 지금 카탈로그 키는 비밀·IP가 아니라 값을 그대로 보인다. 키가 없어진 경우도 적는다."""
+    keys = cat["surfaces"][file]["keys"]
+    rows = []
+    for k in sorted(set(before) | set(after)):
+        if before.get(k) == after.get(k):
+            continue
+        spec = keys.get(k) or {}
+        b, a = before.get(k), after.get(k)
+        grow = isinstance(b, (int, float)) and isinstance(a, (int, float)) and not isinstance(a, bool) and a > b
+        rows.append({"key": k, "description": spec.get("description", ""), "before": b, "after": a,
+                     "action": "늘리기" if grow else "변경",
+                     "reversible": spec.get("reversible", True) is not False})
+    return rows
+
+
+def _surface_meta(cat: Dict[str, Any], file: str) -> Dict[str, str]:
+    s = cat["surfaces"][file]
+    return {"approval": "소유자 승인 필요(CODEOWNERS)" if s.get("approval") == "owner" else "승인 불필요(검사 통과 시 자동 병합 대상)",
+            "apply": "병합 뒤 사용자 터미널에서 terraform apply" if s.get("apply") == "terminal" else str(s.get("apply") or "-")}
+
+
+def pr_body(rid: str, file: str, rows: List[Dict[str, Any]], meta: Dict[str, str], revert_of: Optional[int] = None) -> str:
+    lines = [f"## 변경 요청 `{rid}`", "",
+             "요청 번호는 Slack 채널·스레드로 계산한 값이다. 요청 원문·사유는 PR에 넣지 않는다.", ""]
+    if revert_of:
+        lines += [f"되돌리기 대상: #{revert_of}(병합된 AI 값 PR)의 이전 값으로 돌린다.", ""]
+    lines += ["| 파일 | 키 | 지금 | 바꿀 값 | 동작 | 되돌리기 |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        lines.append(f"| `{file}` | `{r['key']}` ({r['description']}) | `{json.dumps(r['before'])}` | `{json.dumps(r['after'])}` | "
+                     f"{r['action']} | {'가능' if r['reversible'] else '불가(줄일 수 없음)'} |")
+    lines += ["", f"- 승인: {meta['approval']}", f"- 적용: {meta['apply']}",
+              "- 검사: ops-scope · ops-check(값·terraform plan·비용) · C03 — 이 PR의 Checks",
+              f"- 거절되면 에이전트가 이유(annotation)를 읽고 {MAX_REVISIONS}회까지 고쳐 다시 낸다", "",
+              "🤖 ops-agent(hermes-pr App)가 열었다. 병합은 사람이 한다."]
+    return "\n".join(lines) + "\n"
+
+
+def _title(file: str, rows: List[Dict[str, Any]], revert_of: Optional[int]) -> str:
+    what = ", ".join(f"{r['key']} {json.dumps(r['before'])}→{json.dumps(r['after'])}" for r in rows)
+    return (f"[ops] 되돌리기 #{revert_of}: " if revert_of else "[ops] ") + f"{file.split('/')[0]} {what}"[:200]
+
+
+# ---------- 요청 ----------
+def _request(args: Dict[str, Any], kind: str) -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[str]]:
+    rid, ctx, err = tools._rid(args)
+    if err:
+        return None, None, err
+    data, err = tools._open(rid, ctx, kind)
+    if err:
+        return rid, None, err
+    if tools._closed(data):
+        return rid, None, _err("settled", "이미 끝난 요청. 채널에 새 메시지로 다시 요청해야 함")
+    if data.get("kind") not in (KIND_VALUE, KIND_REVERT):
+        return rid, None, _err("other_request", f"이 스레드는 다른 종류의 요청({data.get('kind')})을 진행 중")
+    if (data.get("change") or {}).get("pr"):
+        return rid, None, _err("already_open", "이 요청의 PR이 이미 있음. 상태는 ops_github_pr_status, 고치기는 ops_github_revise_pr",
+                               pr=data["change"]["pr"])
+    return rid, data, None
+
+
+def _mine(args: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[str]]:
+    rid, ctx, err = tools._rid(args)
+    if err:
+        return None, None, err
+    data = ledger.load(rid)
+    ch = (data or {}).get("change") or {}
+    try:
+        pr = int(args.get("pr", -1))
+    except (TypeError, ValueError):
+        pr = -1
+    if not ch.get("pr") or pr != ch["pr"]:
+        return rid, None, _err("not_this_request", "이 스레드 요청의 PR이 아님", pr=ch.get("pr"))
+    return rid, data, None
+
+
+def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[str, Any], new: Dict[str, Any],
+             goal: str, revert_of: Optional[int] = None) -> str:
+    rows = summary_rows(cat, file, current, new)
+    meta = _surface_meta(cat, file)
+    main_sha = ghapp.branch_sha(BASE)
+    branch = f"ops/{rid}-{int(time.time())}"
+    st, _ = ghapp.api("POST", "/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": main_sha})
+    if st != 201:
+        return _err("github", f"브랜치를 만들지 못함(HTTP {st})")
+    _, blob = ghapp.get_file(file, branch)
+    st, _ = ghapp.put_file(file, branch, _render(cat, file, new), f"ops: {rid} {file} 값 변경", blob)
+    if st not in (200, 201):
+        ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
+        return _err("github", f"값 파일을 쓰지 못함(HTTP {st})")
+    st, pr = ghapp.api("POST", "/repos/{repo}/pulls", {"title": _title(file, rows, revert_of), "head": branch, "base": BASE,
+                                                        "body": pr_body(rid, file, rows, meta, revert_of)})
+    if st != 201:
+        ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
+        return _err("github", f"PR을 열지 못함(HTTP {st})")
+
+    def fn(d):
+        d["kind"] = kind
+        d["state"] = "running"
+        d["change"] = {"pr": pr["number"], "url": pr["html_url"], "branch": branch, "file": file, "revisions": 0,
+                       "before": current, "after": new, "revert_of": revert_of, "opened_kst": ledger.kst()}
+        waits.start(d, "checks", CHECKS_WAIT_MIN)
+        tools._step(d, "ops_github_open_revert_pr" if revert_of else "ops_github_open_value_pr", goal, f"PR #{pr['number']} 열림")
+    ledger.update(rid, fn)
+    return _ok(request_id=rid, pr=pr["number"], url=pr["html_url"], status="checks_pending", summary=rows,
+               approval=meta["approval"], apply=meta["apply"],
+               next="ops_github_pr_status로 검사 결과를 확인(검사는 보통 1~3분). 기다릴 때는 ops_wait")
+
+
+def _rejected(rid: Optional[str], findings: List[Dict[str, Any]], goal: str, tool: str) -> str:
+    if rid and ledger.load(rid):
+        ledger.update(rid, lambda d: tools._step(d, tool, goal, f"열기 전 거절 {len(findings)}건"))
+    return _err("rejected", "PR을 열기 전에 거절. 이유를 요청자에게 그대로 알리고, 고칠 수 있으면 고친 값으로 다시 부른다",
+                findings=findings, pr_opened=False)
+
+
+# ---------- 1. ops_github_open_value_pr ----------
+def open_value_pr(args: Dict[str, Any], **_kw: Any) -> str:
+    goal, file, changes = args.get("goal", ""), args.get("file"), args.get("changes")
+    rid, data, err = _request(args, KIND_VALUE)
+    if err:
+        return err
+    try:
+        cat = load_catalog()
+        found = path_findings(cat, file)
+        if found:
+            return _rejected(rid, found, goal, "ops_github_open_value_pr")
+        if not isinstance(changes, dict) or not changes:
+            return _rejected(rid, [_f("P2", "changes", "바꿀 키와 값이 없음", sorted(cat["surfaces"][file]["keys"]))], goal,
+                             "ops_github_open_value_pr")
+        text, _ = ghapp.get_file(file, BASE)
+        if text is None:
+            return _rejected(rid, [_f("V1", file, "main에 값 파일이 없음", None)], goal, "ops_github_open_value_pr")
+        current = _parse(cat, file, text)
+        new = dict(current)
+        new.update(changes)
+        found = value_findings(cat, file, current, new)
+        if found:
+            return _rejected(rid, found, goal, "ops_github_open_value_pr")
+        if new == current:
+            return _err("no_change", "지금 값과 같아 바꿀 것이 없음", current={k: current.get(k) for k in changes})
+        return _open_pr(rid, KIND_VALUE, cat, file, current, new, goal)
+    except Exception as e:  # GitHub·카탈로그 오류. 메시지에 토큰은 없다
+        return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
+
+
+# ---------- 2. ops_github_pr_status ----------
+def _latest_runs(sha: str) -> Dict[str, Dict[str, Any]]:
+    st, d = ghapp.api("GET", f"/repos/{{repo}}/commits/{sha}/check-runs?per_page=100")
+    runs: Dict[str, Dict[str, Any]] = {}
+    for r in (((d or {}).get("check_runs") or []) if st == 200 and isinstance(d, dict) else []):
+        if r["name"] not in runs or r["id"] > runs[r["name"]]["id"]:
+            runs[r["name"]] = r
+    return runs
+
+
+def _annotations(run_id: int) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    st, anns = ghapp.api("GET", f"/repos/{{repo}}/check-runs/{run_id}/annotations?per_page=50")
+    findings, cost = [], None
+    for a in ((anns or []) if st == 200 and isinstance(anns, list) else []):
+        try:
+            body = json.loads(a.get("message") or "")
+        except ValueError:
+            continue
+        if a.get("title") == "ops-finding" and isinstance(body, dict):
+            findings.append({k: body.get(k) for k in ("rule", "field", "reason", "allowed", "check")})
+        elif a.get("title") == "ops-cost" and isinstance(body, dict):
+            cost = {k: body.get(k) for k in ("level", "delta_usd", "reason")}
+    return findings, cost
+
+
+def checks_view(sha: str) -> Dict[str, Any]:
+    runs = _latest_runs(sha)
+    req = {n: ((runs.get(n) or {}).get("status"), (runs.get(n) or {}).get("conclusion")) for n in REQUIRED}
+    findings: List[Dict[str, Any]] = []
+    cost = None
+    for n in FINDING_RUNS:
+        r = runs.get(n)
+        if r and r.get("status") == "completed" and r.get("conclusion") in ("failure", "success"):
+            f, c = _annotations(r["id"])
+            findings += f if r.get("conclusion") == "failure" else []
+            cost = c or cost
+    if any(c == "cancelled" for _, c in req.values()):
+        overall = "cancelled"
+    elif any(s != "completed" for s, _ in req.values()):
+        overall = "pending"
+    elif all(c in ("success", "neutral", "skipped") for _, c in req.values()):
+        overall = "passed"
+    else:
+        overall = "failed"
+    if overall == "failed" and req["C03 Main PR Gate"][1] == "failure":
+        findings.append(_f("C03", "(코드 검사)", "C03 Main PR Gate 실패. 값 파일만 바꾼 PR이면 플랫폼 쪽 문제일 수 있음", None))
+    return {"overall": overall, "required": {n: (c or s or "missing") for n, (s, c) in req.items()},
+            "findings": findings, "cost": cost}
+
+
+def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
+    rid, data, err = _mine(args)
+    if err:
+        return err
+    ch = data["change"]
+    try:
+        st, pr = ghapp.api("GET", f"/repos/{{repo}}/pulls/{ch['pr']}")
+        if st != 200:
+            return _err("github", f"PR을 읽지 못함(HTTP {st})")
+        view = checks_view(pr["head"]["sha"])
+    except Exception as e:
+        return _err("unavailable", f"GitHub 조회 실패({type(e).__name__})")
+    merged, closed = bool(pr.get("merged")), pr.get("state") == "closed"
+    left = MAX_REVISIONS - int(ch.get("revisions", 0))
+    final = None
+    if merged:
+        final = ("success", f"✅ PR #{ch['pr']} 병합 — 값 변경이 main에 들어갔습니다. 적용: {_surface_apply_text(ch)}")
+    elif closed:
+        final = ("rejected", f"🚫 PR #{ch['pr']}이 병합되지 않고 닫혔습니다. 변경 0건")
+    elif view["overall"] == "cancelled":
+        final = ("failed", f"❌ PR #{ch['pr']} 검사 run이 취소되어 요청을 닫았습니다. 변경 0건")
+    elif view["overall"] == "failed" and left <= 0:
+        final = ("failed", f"❌ 검사 거절 {MAX_REVISIONS + 1}회 — {MAX_REVISIONS}회 고친 뒤에도 통과하지 못해 요청을 닫았습니다. "
+                           f"변경 0건(PR #{ch['pr']}는 사람이 확인)")
+
+    def fn(d):
+        if d.get("state") == "settled":
+            return
+        c = d["change"]
+        c["last"] = {"overall": view["overall"], "kst": ledger.kst(), "merged": merged}
+        if final:
+            waits.clear(d)
+            tools._step(d, "ops_github_pr_status", args.get("goal", ""), final[1][:60])
+            ledger.settle(d, final[0], final[1])
+        elif view["overall"] == "passed" and (d.get("asking") or {}).get("what") != "merge":
+            waits.start(d, "merge", MERGE_WAIT_MIN)
+            tools._step(d, "ops_github_pr_status", args.get("goal", ""), "검사 통과, 병합 대기")
+        elif view["overall"] == "failed" and (d.get("asking") or {}).get("what") != "revise":
+            waits.start(d, "revise", CHECKS_WAIT_MIN)
+            tools._step(d, "ops_github_pr_status", args.get("goal", ""), f"검사 거절 {len(view['findings'])}건")
+    ledger.update(rid, fn)
+    out = dict(request_id=rid, pr=ch["pr"], url=ch.get("url"), checks=view["overall"], required=view["required"],
+               findings=view["findings"], cost=view["cost"], merged=merged, closed=closed,
+               revisions_used=int(ch.get("revisions", 0)), revisions_left=max(0, left))
+    if final:
+        out.update(final=final[0], summary=final[1], note="요청이 닫혔다. 결과물은 결과 보고 쪽이 낸다. summary 한 줄과 🏁 로그 끝만 쓸 것")
+    elif view["overall"] == "passed":
+        out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
+                   deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
+    elif view["overall"] == "failed":
+        out.update(note=f"거절. findings를 요청자에게 알리고, 고칠 수 있으면 ops_github_revise_pr로 {max(0, left)}회까지 다시 낸다")
+    return _ok(**out)
+
+
+def _surface_apply_text(ch: Dict[str, Any]) -> str:
+    return "사용자 터미널에서 terraform apply" if ch.get("file", "").startswith("terraform/") else "배포 경로"
+
+
+# ---------- 3. ops_github_revise_pr ----------
+def revise_pr(args: Dict[str, Any], **_kw: Any) -> str:
+    goal, changes = args.get("goal", ""), args.get("changes")
+    rid, data, err = _mine(args)
+    if err:
+        return err
+    if tools._closed(data):
+        return _err("settled", "이미 끝난 요청")
+    ch = data["change"]
+    if int(ch.get("revisions", 0)) >= MAX_REVISIONS:
+        return _err("revision_limit", f"고쳐 다시 내기는 {MAX_REVISIONS}회까지. ops_github_pr_status로 최종 상태를 확인")
+    try:
+        st, pr = ghapp.api("GET", f"/repos/{{repo}}/pulls/{ch['pr']}")
+        if st != 200 or pr.get("state") != "open":
+            return _err("not_open", "열린 PR이 아님")
+        view = checks_view(pr["head"]["sha"])
+        if view["overall"] != "failed":
+            return _err("not_rejected", f"검사가 거절한 뒤에만 고친다(지금 {view['overall']})", checks=view["overall"])
+        cat = load_catalog()
+        file = ch["file"]
+        if not isinstance(changes, dict) or not changes:
+            return _rejected(rid, [_f("P2", "changes", "바꿀 키와 값이 없음", sorted(cat["surfaces"][file]["keys"]))], goal,
+                             "ops_github_revise_pr")
+        text, _ = ghapp.get_file(file, BASE)
+        current = _parse(cat, file, text or "{}")
+        new = dict(current)
+        new.update(changes)
+        found = value_findings(cat, file, current, new)
+        if found:
+            return _rejected(rid, found, goal, "ops_github_revise_pr")
+        if new == current:
+            return _err("no_change", "main 값과 같아 바꿀 것이 없음. 요청을 취소하려면 ops_cancel_request")
+        _, blob = ghapp.get_file(file, ch["branch"])
+        n = int(ch.get("revisions", 0)) + 1
+        st, _ = ghapp.put_file(file, ch["branch"], _render(cat, file, new), f"ops: {rid} 고쳐 다시 내기 {n}/{MAX_REVISIONS}", blob)
+        if st not in (200, 201):
+            return _err("github", f"값 파일을 고치지 못함(HTTP {st})")
+        rows = summary_rows(cat, file, current, new)
+        ghapp.api("PATCH", f"/repos/{{repo}}/pulls/{ch['pr']}",
+                  {"title": _title(file, rows, ch.get("revert_of")),
+                   "body": pr_body(rid, file, rows, _surface_meta(cat, file), ch.get("revert_of")) +
+                   f"\n고쳐 다시 내기 {n}/{MAX_REVISIONS}(검사 거절 이유를 반영).\n"})
+    except Exception as e:
+        return _err("unavailable", f"GitHub 작업 실패({type(e).__name__})")
+
+    def fn(d):
+        d["change"]["revisions"] = n
+        d["change"]["after"] = new
+        waits.start(d, "checks", CHECKS_WAIT_MIN)
+        tools._step(d, "ops_github_revise_pr", goal, f"PR #{ch['pr']} 고쳐 다시 내기 {n}/{MAX_REVISIONS}")
+    ledger.update(rid, fn)
+    return _ok(request_id=rid, pr=ch["pr"], revision=n, revisions_left=MAX_REVISIONS - n, summary=rows,
+               status="checks_pending", next="ops_github_pr_status로 다시 확인")
+
+
+# ---------- 4. ops_github_open_revert_pr ----------
+def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
+    goal = args.get("goal", "")
+    try:
+        src = int(args.get("source_pr", -1))
+    except (TypeError, ValueError):
+        src = -1
+    rid, data, err = _request(args, KIND_REVERT)
+    if err:
+        return err
+    try:
+        st, pr = ghapp.api("GET", f"/repos/{{repo}}/pulls/{src}")
+        if st != 200:
+            return _rejected(rid, [_f("R4", "source_pr", "PR을 찾지 못함", None)], goal, "ops_github_open_revert_pr")
+        if not pr.get("merged") or (pr.get("base") or {}).get("ref") != BASE:
+            return _rejected(rid, [_f("R4", "source_pr", f"{BASE}에 병합된 PR만 되돌린다", None)], goal, "ops_github_open_revert_pr")
+        if (pr.get("user") or {}).get("login") != ghapp.bot_login():
+            return _rejected(rid, [_f("R4", "source_pr", "AI가 연 값 PR만 되돌린다. 사람이 연 PR은 사람이 되돌린다", None)], goal,
+                             "ops_github_open_revert_pr")
+        cat = load_catalog()
+        st, files = ghapp.api("GET", f"/repos/{{repo}}/pulls/{src}/files?per_page=100")
+        names = [f["filename"] for f in files or []]
+        if len(names) != 1 or path_findings(cat, names[0]):
+            return _rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다", names)], goal,
+                             "ops_github_open_revert_pr")
+        file, merge_sha = names[0], pr["merge_commit_sha"]
+        st, commit = ghapp.api("GET", f"/repos/{{repo}}/commits/{merge_sha}")
+        parent = commit["parents"][0]["sha"]
+        before = _parse(cat, file, ghapp.get_file(file, parent)[0] or "{}")
+        after = _parse(cat, file, ghapp.get_file(file, merge_sha)[0] or "{}")
+        current = _parse(cat, file, ghapp.get_file(file, BASE)[0] or "{}")
+        keys = cat["surfaces"][file]["keys"]
+        found = []
+        for k in sorted(set(before) | set(after)):
+            if before.get(k) == after.get(k):
+                continue
+            if (keys.get(k) or {}).get("reversible", True) is False:
+                found.append(_f("R4", k, "되돌릴 수 없는 값(줄일 수 없음). 되돌리기 대신 그대로 두거나 사람이 판단", None))
+            elif current.get(k) != after.get(k):
+                found.append(_f("R4", k, f"#{src} 병합 뒤 값이 다시 바뀜. 되돌리기 대신 새 값 변경 요청으로", None))
+        if found:
+            return _rejected(rid, found, goal, "ops_github_open_revert_pr")
+        new = dict(current)
+        for k in set(before) | set(after):
+            if before.get(k) != after.get(k):
+                if k in before:
+                    new[k] = before[k]
+                else:
+                    new.pop(k, None)
+        found = value_findings(cat, file, current, new)
+        if found:
+            return _rejected(rid, found, goal, "ops_github_open_revert_pr")
+        if new == current:
+            return _err("no_change", "이미 이전 값과 같음")
+        return _open_pr(rid, KIND_REVERT, cat, file, current, new, goal, revert_of=src)
+    except Exception as e:
+        return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
+
+
+def close_for_cancel(d: Dict[str, Any]) -> Optional[int]:
+    """요청 취소 때 이 요청이 연 PR이 아직 열려 있으면 닫는다(병합된 것은 그대로). 닫은 PR 번호."""
+    ch = d.get("change") or {}
+    if not ch.get("pr"):
+        return None
+    try:
+        st, pr = ghapp.api("GET", f"/repos/{{repo}}/pulls/{ch['pr']}")
+        if st == 200 and pr.get("state") == "open":
+            st, _ = ghapp.api("PATCH", f"/repos/{{repo}}/pulls/{ch['pr']}", {"state": "closed"})
+            return ch["pr"] if st == 200 else None
+    except Exception:
+        return None
+    return None
+
+
+# ---------- 스키마 ----------
+_CHANGES = {"type": "object", "description": "바꿀 키와 새 값(카탈로그에 있는 키만). 예: {\"rds_allocated_storage\": 30}",
+            "additionalProperties": {"type": ["string", "integer", "number", "boolean"]}}
+
+TOOLS = [
+    ("ops_github_open_value_pr", tools._schema(
+        "ops_github_open_value_pr",
+        "카탈로그(ops/catalog.yaml)에 있는 값 파일의 값을 바꾸는 PR을 플랫폼 main에 연다. 카탈로그 밖 경로·키·범위는 열기 전에 "
+        "거절하고 findings(rule·field·reason·allowed)를 돌려준다. 병합은 사람이 한다.",
+        {"file": {"type": "string", "description": "값 파일 경로. 지금은 terraform/surface.auto.tfvars.json(RDS 인스턴스 종류·저장공간)"},
+         "changes": _CHANGES},
+        required=("file", "changes", "goal")), open_value_pr, "🔧"),
+    ("ops_github_pr_status", tools._schema(
+        "ops_github_pr_status",
+        "이 요청 PR의 필수 검사(ops-scope·ops-check·C03)·비용 등급·거절 이유·병합 여부를 조회한다. 병합·닫힘·3회째 거절이면 요청을 닫는다.",
+        {"pr": {"type": "integer"}}, required=("pr", "goal")), pr_status, "🔧"),
+    ("ops_github_revise_pr", tools._schema(
+        "ops_github_revise_pr",
+        f"검사가 거절한 PR의 값을 고쳐 다시 낸다({MAX_REVISIONS}회까지). changes는 main 대비 이 요청에서 바꿀 키 전체.",
+        {"pr": {"type": "integer"}, "changes": _CHANGES}, required=("pr", "changes", "goal")), revise_pr, "🔧"),
+    ("ops_github_open_revert_pr", tools._schema(
+        "ops_github_open_revert_pr",
+        "AI가 연 값 PR 중 main에 병합된 것을 이전 값으로 되돌리는 PR을 연다. 줄일 수 없는 값(reversible:false)은 거절.",
+        {"source_pr": {"type": "integer", "description": "되돌릴 병합된 PR 번호"}}, required=("source_pr", "goal")),
+     open_revert_pr, "🔧"),
+]

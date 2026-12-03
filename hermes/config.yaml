@@ -6,13 +6,13 @@ model:
 
 # Slack에서 켜는 툴셋은 이 목록뿐이다(명시 목록이면 terminal·file·memory·skills 등은 꺼진다).
 platform_toolsets:
-  slack: [ops-fake, ops-read, clarify]   # ops-read: 읽기 툴(설계 P1, 12-03)
+  slack: [ops-fake, ops-read, ops-change, clarify]   # ops-read: 읽기 툴(설계 P1, 12-03), ops-change: 값 변경 PR(2단계-4, 12-04)
 
 plugins:
   enabled: [ops-fake]
 
 # 플러그인 툴은 기본(auto)이면 tool_search/tool_describe/tool_call 뒤로 숨겨져
-# 한 번 더 왕복하고 진행 표시에 tool_describe가 뜬다(12-02 시연에서 확인). 툴이 7개뿐이라 끈다.
+# 한 번 더 왕복하고 진행 표시에 tool_describe가 뜬다(12-02 시연에서 확인). 툴 수가 적어 끈다.
 tools:
   tool_search:
     enabled: "off"

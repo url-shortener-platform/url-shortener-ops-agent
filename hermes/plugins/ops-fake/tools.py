@@ -391,6 +391,9 @@ def _changes(d: Dict[str, Any]) -> list:
     out = []
     if (d.get("ip") or {}).get("registered"):
         out.append("접속 IP 등록 1건(SSM 값)")
+    ch = d.get("change") or {}
+    if ch.get("pr") and (ch.get("last") or {}).get("merged"):
+        out.append(f"값 PR #{ch['pr']} 병합됨(되돌리려면 새 요청으로 되돌리기 PR)")
     pr = d.get("pr") or {}
     if pr.get("merged"):
         out.append(f"PR #{pr['number']} 병합(설정 값 변경)")
@@ -417,8 +420,15 @@ def cancel_request(args: Dict[str, Any], **_kw: Any) -> str:
     if actor != data.get("requester") and not people.has_role(actor, "admin"):
         return _err("not_requester", "요청자 본인이나 관리자만 취소할 수 있다")
 
+    closed_pr = None
+    if data.get("change"):  # 값 변경 PR 요청(2단계-4): 이 요청이 연 PR이 열려 있으면 닫는다
+        from . import changetools
+        closed_pr = changetools.close_for_cancel(data)
+
     def fn(d):
         changes = _changes(d)
+        if closed_pr:
+            changes.append(f"PR #{closed_pr} 닫음(병합 안 됨)")
         d["cancel"] = {"by": actor, "kst": ledger.kst(), "changes": changes}
         waits.clear(d)
         _step(d, "ops_cancel_request", args.get("goal", ""), "취소")

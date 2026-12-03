@@ -758,12 +758,13 @@ class RegisterTest(Base):
         self.assertEqual(lang, "ko")
         self.assertEqual(sorted(msgs), ["gateway.clarify.expired", "gateway.clarify.skip_hint",
                                         "platform.slack.clarify.expired"])
-        self.assertEqual(len(calls["tools"]), 13)
+        self.assertEqual(len(calls["tools"]), 17)
         from collections import Counter
-        self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 7, "ops-read": 6}))
+        self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 7, "ops-read": 6, "ops-change": 4}))
         self.assertEqual(sorted(calls["hooks"]),
                          ["post_tool_call", "pre_gateway_dispatch", "pre_tool_call", "transform_llm_output"])
-        for _n, schema, _h, _e in self.tools.TOOLS + sys.modules["ops_fake_under_test.readtools"].TOOLS:
+        for _n, schema, _h, _e in (self.tools.TOOLS + sys.modules["ops_fake_under_test.readtools"].TOOLS
+                                    + sys.modules["ops_fake_under_test.changetools"].TOOLS):
             props = schema["parameters"]["properties"]
             for bad in ("query", "text", "command", "path", "name", "prompt", "code"):
                 self.assertNotIn(bad, props, "미리보기가 goal보다 먼저 이 인자를 보여 줌")

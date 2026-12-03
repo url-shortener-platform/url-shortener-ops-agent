@@ -1,9 +1,10 @@
 """요청자를 기다리는 것과 그 제한 시간. 안내 문구와 시간 초과 문구를 한곳에서 만든다(12-02 시연 뒤 추가).
 
-기다리는 것은 셋이다.
+기다리는 것은 아래와 같다.
   ip_reply  IP 답글        제한: 시나리오 asking_expire_min(기본 15분). 시작은 요청을 연 때(1/7)
   clarify   추가 질문 버튼  제한: Hermes agent.clarify_timeout(시연 540초 = 9분). 시작은 clarify 호출 때
   approval  승인 클릭      제한: 시나리오 approval_deadline_min(기본 40분). 시작은 승인 요청 때
+  checks·revise·merge  값 변경 PR의 검사 판정(30분)·거절 뒤 고친 PR 제출(30분)·소유자 병합(24시간). changetools가 적는다
 
 장부의 asking 칸에 {"what", "since", "limit_min"}을 적는다(쓰는 쪽은 플러그인뿐).
 가짜 ops-report는 이 값으로 마감을 판정하고 결과물 첫 줄을 만든다. 모델이 시각을 지어내지 않게 툴 결과에 마감 시각을 넣는다.
@@ -15,7 +16,8 @@ from typing import Any, Dict, Optional
 
 from . import ledger
 
-LABEL = {"ip_reply": "IP 답글", "clarify": "추가 질문 답", "approval": "승인 클릭"}
+LABEL = {"ip_reply": "IP 답글", "clarify": "추가 질문 답", "approval": "승인 클릭",
+         "checks": "PR 검사 판정", "revise": "고친 PR 제출", "merge": "PR 병합"}  # 뒤 셋: 값 변경 PR(2단계-4)
 CLARIFY_TIMEOUT_FALLBACK_S = 540  # hermes/config.yaml agent.clarify_timeout과 같아야 한다(단위 시험으로 확인)
 IDLE_MIN = 15                      # 기다리는 것이 없는데 진행이 멈춘 요청을 닫는 시간
 REQUEST_AGAIN = "채널에 새 메시지로 다시 요청해 주세요"  # 같은 스레드는 같은 요청 번호라 새 메시지가 필요하다

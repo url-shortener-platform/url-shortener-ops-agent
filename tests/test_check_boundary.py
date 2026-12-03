@@ -27,13 +27,14 @@ Built-in toolsets (slack):
 Plugin toolsets (slack):
   ✓ enabled  ops-fake  🔌 Ops-Fake
   ✓ enabled  ops-read  🔌 Ops-Read
+  ✓ enabled  ops-change  🔌 Ops-Change
 """
 
 
 class ToolsetTest(unittest.TestCase):
     def test_ok(self):
         sets = cb.parse_toolsets(LIST_OK)
-        self.assertEqual({k for k, v in sets.items() if v}, {"clarify", "ops-fake", "ops-read"})
+        self.assertEqual({k for k, v in sets.items() if v}, {"clarify", "ops-fake", "ops-read", "ops-change"})
         self.assertTrue(all(ok for ok, _ in cb.judge_toolsets(sets)))
 
     def test_terminal_on_fails(self):
