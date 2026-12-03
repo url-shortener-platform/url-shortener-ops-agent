@@ -36,12 +36,18 @@ cd "$T/charts"
 
 echo "3/6 관측 스택(monitoring)"
 "${K[@]}" create namespace monitoring --dry-run=client -o yaml | "${K[@]}" apply -f - >/dev/null
+# 알람 수신(I1): Alertmanager 설정·alert-sender 토큰 Secret. Alertmanager가 이 Secret을 읽어야 뜨므로 설치 전에 넣고,
+# 설치 뒤에 amtool 문법 검사와 함께 다시 넣는다
+python3 "$REPO/bin/target-alerts.py"
 "${H[@]}" upgrade --install kps "$T/charts/kube-prometheus-stack-$KPS_VERSION.tgz" -n monitoring \
   -f "$REPO/target/kps-values.yaml" --wait --timeout 10m >/dev/null
 "${H[@]}" upgrade --install loki "$T/charts/loki-$LOKI_VERSION.tgz" -n monitoring \
   -f "$REPO/target/loki-values.yaml" --wait --timeout 8m >/dev/null
 "${H[@]}" upgrade --install alloy "$T/charts/alloy-$ALLOY_VERSION.tgz" -n monitoring \
   -f "$REPO/target/alloy-values.yaml" --wait --timeout 8m >/dev/null
+
+python3 "$REPO/bin/target-alerts.py"
+"${K[@]}" apply -f "$REPO/target/ops-read-rbac.yaml" >/dev/null   # 읽기 툴(P1) 읽기 전용 계정
 
 echo "4/6 Redis"
 "${K[@]}" apply -f "$REPO/target/redis.yaml" >/dev/null

@@ -26,3 +26,8 @@ ingress:
   enabled: false               # minikube에는 Traefik이 없다. 접속은 port-forward
 networkPolicy:
   enabled: false               # minikube bridge CNI는 NetworkPolicy를 강제하지 않는다
+monitoring:
+  aiOps:
+    enabled: true              # 앱 알람에 ai_ops·cluster_id·environment 이름표 → Alertmanager가 이것만 Slack으로 보낸다
+    clusterId: ops-lab
+    environment: practice

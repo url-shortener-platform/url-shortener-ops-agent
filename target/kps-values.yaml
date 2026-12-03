@@ -31,6 +31,10 @@ prometheus:
       requests: {cpu: 100m, memory: 300Mi}
 alertmanager:
   alertmanagerSpec:
+    # 알람 수신(I1): 설정과 alert-sender 토큰은 bin/target-alerts.py가 만드는 Secret에서 읽는다.
+    # 채널·에이전트 ID와 토큰은 저장소에 두지 않는다.
+    configSecret: alertmanager-ops
+    secrets: [alert-sender]
     resources:
       requests: {cpu: 10m, memory: 32Mi}
 kube-state-metrics:
