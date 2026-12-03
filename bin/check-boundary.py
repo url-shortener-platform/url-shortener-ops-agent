@@ -27,6 +27,7 @@ DATA = BASE / "hermes-data"
 NAME = os.environ.get("OPS_AGENT_NAME", "ops-agent-hermes")
 SINK = os.environ.get("OPS_SINK_NAME", "ops-agent-sink")
 AUDIT = BASE / "audit" / "audit.jsonl"
+APPS = BASE / "github-apps"
 
 ALLOWED_SLACK_TOOLSETS = {"clarify", "ops-fake", "ops-read"}  # hermes/config.yaml platform_toolsets.slack
 MUST_BE_OFF = ("terminal", "file", "code_execution", "browser", "computer_use", "delegation", "memory", "skills")
@@ -57,17 +58,31 @@ FORBIDDEN_ENV = {"OPS_REPORT_BOT_TOKEN", "ALERT_SENDER_BOT_TOKEN", "ALERT_SENDER
 FORBIDDEN_PREFIX = ("AWS_", "GITHUB_APP", "OPS_GATE", "OPS_MERGE", "HERMES_EXEC")
 
 
-def judge_container(inspect: Dict, data_dir: Path) -> List[Tuple[bool, str]]:
+APP_DST = "/opt/github-app"  # hermes-pr App 키(2단계-2). 다른 App 키는 Hermes에 두지 않는다
+
+
+def _under(p: str, root: Path) -> bool:
+    try:
+        Path(p).resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def judge_container(inspect: Dict, data_dir: Path, apps_dir: Optional[Path] = None) -> List[Tuple[bool, str]]:
     mounts = inspect.get("Mounts") or []
     host = inspect.get("HostConfig") or {}
     srcs = [m.get("Source", "") for m in mounts]
     by_dst = {m.get("Destination"): m for m in mounts}
     data = by_dst.get("/opt/data") or {}
     ppl = by_dst.get("/opt/people") or {}
+    gh = by_dst.get(APP_DST)
+    need_app = bool(apps_dir) and (apps_dir / "hermes-pr" / "key.pem").exists()
+    allowed = {"/opt/data", "/opt/people"} | ({APP_DST} if (gh or need_app) else set())
     names = {e.split("=", 1)[0] for e in ((inspect.get("Config") or {}).get("Env") or [])}
     rows = [
-        (set(by_dst) == {"/opt/data", "/opt/people"} and Path(data.get("Source", "")).resolve() == data_dir.resolve(),
-         f"마운트는 데이터 폴더와 신원 대응표 둘뿐(지금 {sorted(by_dst)})"),
+        (set(by_dst) == allowed and Path(data.get("Source", "")).resolve() == data_dir.resolve(),
+         f"마운트는 데이터 폴더·신원 대응표{'·hermes-pr 키' if APP_DST in allowed else ''}뿐(지금 {sorted(by_dst)})"),
         (bool(ppl) and ppl.get("RW") is False, "신원 대응표는 읽기 전용 연결"),
         (not (names & FORBIDDEN_ENV) and not any(n.startswith(FORBIDDEN_PREFIX) for n in names),
          f"Hermes 환경에 남의 키 없음(ops-report·alert-sender·GitHub·AWS){'' if not (names & FORBIDDEN_ENV) else ' — 발견: ' + ','.join(sorted(names & FORBIDDEN_ENV))}"),
@@ -77,7 +92,48 @@ def judge_container(inspect: Dict, data_dir: Path) -> List[Tuple[bool, str]]:
         (not host.get("Privileged"), "특권 모드 아님"),
         (not host.get("CapAdd"), "추가 권한(CapAdd) 없음"),
     ]
+    if gh or need_app:
+        src_ok = bool(gh) and bool(apps_dir) and Path(gh.get("Source", "")).resolve() == (apps_dir / "hermes-pr").resolve()
+        rows.append((bool(gh) and gh.get("RW") is False and src_ok,
+                     "hermes-pr App 키는 그 폴더만 읽기 전용 연결" + ("" if gh else "(키는 있는데 연결 안 됨: bin/run-hermes.sh 재시작)")))
+    if apps_dir:
+        others = [s for s in srcs if _under(s, apps_dir) and Path(s).resolve() != (apps_dir / "hermes-pr").resolve()]
+        rows.append((not others, "다른 App(hermes-exec·ops-merge·ops-gate) 키 연결 없음"))
     return rows
+
+
+PEM_KEY = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{64,}")
+
+
+def stray_keys(dirs: List[Path], limit: int = 2_000_000) -> List[str]:
+    """Hermes가 쓰거나 읽는 폴더에 개인 키(PEM 본문까지 있는 것)가 든 파일이 있는지 본다(경로만 돌려줌).
+    가리기 규칙처럼 머리줄 모양만 적힌 코드는 키가 아니므로 잡지 않는다."""
+    out = []
+    for d in dirs:
+        if not d.exists():
+            continue
+        for p in d.rglob("*"):
+            try:
+                if p.is_file() and p.stat().st_size <= limit and PEM_KEY.search(p.read_bytes()):
+                    out.append(str(p))
+            except OSError:
+                continue
+    return out
+
+
+def app_key_inside(apps_dir: Path) -> List[Tuple[bool, str]]:
+    """컨테이너 안에서 보이는 App 키가 hermes-pr 하나이고 고칠 수 없는지 본다."""
+    if not (apps_dir / "hermes-pr" / "key.pem").exists():
+        return []
+    code, out = sh(["docker", "exec", NAME, "sh", "-c",
+                    f"ls -A {APP_DST}; test -w {APP_DST}/key.pem && echo WRITABLE || echo READONLY"])
+    seen = set(out.split())
+    meta = json.loads((apps_dir / "hermes-pr" / "app.json").read_text(encoding="utf-8"))
+    return [
+        (code == 0 and seen == {"app.json", "key.pem", "READONLY"},
+         f"컨테이너 안 App 키는 key.pem·app.json 둘뿐이고 고칠 수 없음(지금 {sorted(seen)})"),
+        (str(meta.get("slug", "")).startswith("url-shortener-hermes-pr"), f"연결된 키는 hermes-pr App({meta.get('slug')})"),
+    ]
 
 
 HERMES_MANAGED = ("_config_version", "onboarding")  # Hermes가 실행 중 스스로 적는 최상위 키(v0.23.5에서 확인)
@@ -241,7 +297,10 @@ def main() -> int:
     code, out = sh(["docker", "exec", NAME, "sh", "-c",
                     "HERMES_HOME=/opt/data /opt/hermes/.venv/bin/hermes tools list --platform slack"])
     rows += judge_toolsets(parse_toolsets(out) if code == 0 else {})
-    rows += judge_container(inspect, DATA)
+    rows += judge_container(inspect, DATA, APPS)
+    stray = stray_keys([DATA, BASE / "people"])
+    rows.append((not stray, f"Hermes 데이터·신원 폴더에 개인 키 파일 없음{'' if not stray else ' — ' + ','.join(stray)}"))
+    rows += app_key_inside(APPS)
     code, net = sh(["docker", "exec", NAME, "sh", "-c", "cat /proc/net/tcp; cat /proc/net/tcp6 2>/dev/null | tail -n +2"])
     rows += judge_listen(parse_listen(net)) if code == 0 else [(False, "듣는 포트를 읽지 못함")]
     rows += sink_checks(inspect)

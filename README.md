@@ -64,7 +64,7 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 | `target/` | minikube 운영 대상 값: kube-prometheus-stack·Loki·Alloy·Redis·앱·읽기 계정 RBAC |
 | `fake-report/post.py` | 가짜 ops-report(승인 카드·▶ 재개·결과물 1회·만료) |
 | `eval/rca/` | 원인 분석 평가의 기대 답 |
-| `bin/` | 실행(`run-hermes.sh`·`run-sink.sh`·`target-up.sh`), 점검(`check-boundary.py`·`check-target.py`·`verify-audit.py`·`llm-spend.py`), 평가(`rca-eval.py`·`grade.py`) |
+| `bin/` | 실행(`run-hermes.sh`·`run-sink.sh`·`target-up.sh`), 점검(`check-boundary.py`·`check-target.py`·`check-apps.py`·`check-people.py`·`verify-audit.py`·`llm-spend.py`), 평가(`rca-eval.py`·`grade.py`), GitHub App 정의·생성 도우미(`github_apps.py`·`app-manifests.py`) |
 | `alert-probe/`, `slack/` | 알람 멘션 형식 시험, Slack 앱 manifest 3개 |
 | `tests/` | 단위 시험 |
 
@@ -76,7 +76,8 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 2. **운영 대상(minikube)**: `bin/target-up.sh` → 확인 `python3 bin/check-target.py --alert`
 3. **에이전트**: `bin/run-hermes.sh`(감사 기록기를 함께 띄우고, 읽기 계정 토큰을 7일짜리로 발급) → 점검 `python3 bin/check-boundary.py`
 4. **가짜 ops-report**(변경 흐름 시연): `python3 fake-report/post.py run`
-5. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
+5. **GitHub App 4개**(2단계): `python3 bin/app-manifests.py serve`로 연 로컬 페이지에서 하나씩 만들고 설치한다. 키는 `github-apps/<역할>/key.pem`(0600)에 바로 저장되고, Hermes에는 hermes-pr 키만 읽기 전용으로 연결된다. 점검: `python3 bin/check-apps.py`
+6. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
 
 ## 단계
 

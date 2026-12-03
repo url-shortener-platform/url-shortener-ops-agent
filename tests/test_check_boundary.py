@@ -1,6 +1,7 @@
 """경계 점검(bin/check-boundary.py)의 판정 함수 시험. Docker 없이 돈다."""
 from __future__ import annotations
 
+import copy
 import importlib.util
 import tempfile
 import unittest
@@ -67,7 +68,42 @@ class ContainerTest(unittest.TestCase):
         self.assertTrue(any("읽기 전용" in m for m in bad))
         self.assertTrue(any("남의 키" in m for m in bad))
         old = {"Mounts": [{"Source": str(data), "Destination": "/opt/data", "RW": True}], "HostConfig": {}}
-        self.assertTrue(any("둘뿐" in m for ok, m in cb.judge_container(old, data) if not ok), "대응표 연결이 없으면 실패")
+        self.assertTrue(any("마운트는" in m for ok, m in cb.judge_container(old, data) if not ok), "대응표 연결이 없으면 실패")
+
+    def test_app_key_only_hermes_pr_read_only(self):
+        data, apps = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        for role in ("hermes-pr", "ops-merge"):
+            (apps / role).mkdir()
+            (apps / role / "key.pem").write_text("x")
+        base = [{"Source": str(data), "Destination": "/opt/data", "RW": True},
+                {"Source": "/x/people", "Destination": "/opt/people", "RW": False}]
+        ok_app = {"Mounts": base + [{"Source": str(apps / "hermes-pr"), "Destination": "/opt/github-app", "RW": False}],
+                  "HostConfig": {}, "Config": {"Env": ["OPS_GITHUB_APP_DIR=/opt/github-app"]}}
+        self.assertEqual([m for ok, m in cb.judge_container(ok_app, data, apps) if not ok], [])
+        missing = {"Mounts": base, "HostConfig": {}}
+        self.assertTrue(any("연결 안 됨" in m for ok, m in cb.judge_container(missing, data, apps) if not ok),
+                        "키가 있는데 연결 안 하면 실패")
+        rw = copy.deepcopy(ok_app)
+        rw["Mounts"][2]["RW"] = True
+        self.assertTrue(any("hermes-pr App 키" in m for ok, m in cb.judge_container(rw, data, apps) if not ok))
+        wrong = copy.deepcopy(ok_app)
+        wrong["Mounts"][2]["Source"] = str(apps / "ops-merge")
+        bad = [m for ok, m in cb.judge_container(wrong, data, apps) if not ok]
+        self.assertTrue(any("다른 App" in m for m in bad))
+        self.assertTrue(any("hermes-pr App 키" in m for m in bad))
+        extra = copy.deepcopy(ok_app)
+        extra["Mounts"].append({"Source": str(apps), "Destination": "/opt/all-apps", "RW": False})
+        self.assertTrue(any("다른 App" in m for ok, m in cb.judge_container(extra, data, apps) if not ok))
+
+    def test_stray_keys(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "notes.txt").write_text("평범한 글")
+        self.assertEqual(cb.stray_keys([d]), [])
+        (d / "rule.py").write_text('PAT = r"-----BEGIN [A-Z ]*PRIVATE KEY-----"\n')  # 가리기 규칙 코드는 키가 아님
+        self.assertEqual(cb.stray_keys([d]), [])
+        (d / "sub").mkdir()
+        (d / "sub" / "x.txt").write_text("-----BEGIN RSA " + "PRIVATE KEY-----\n" + "QUJD" * 40 + "\n")
+        self.assertEqual(len(cb.stray_keys([d])), 1)
 
     def test_listen(self):
         net = ("  sl  local_address rem_address   st\n"

@@ -4,3 +4,6 @@
 __pycache__/
 *.py[cod]
 .DS_Store
+# GitHub App 개인 키는 저장소 밖(~/.local/share/ops-agent/github-apps/)에만 둔다
+*.pem
+github-apps/
