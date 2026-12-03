@@ -57,10 +57,10 @@ class FakeReportText(unittest.TestCase):
 
     def test_failure_and_expired_text(self):
         t = self.m.result_text(self.sample("failed"), {})
-        self.assertTrue(t.startswith("❌"))
-        self.assertIn("미실행", t)
+        self.assertTrue(t.startswith("*❌"))
+        self.assertIn("④ 화면 승인 – → ⑤ apply – → ⑥ 반영 확인 –", t)
         t = self.m.result_text(self.sample("failed"), {"expired": {"summary": "⌛ 제한 시간 초과 — 변경 0건, 다시 요청하세요."}})
-        self.assertTrue(t.startswith("⌛"))
+        self.assertTrue(t.startswith("*⌛"))
 
     def test_approval_card(self):
         d = self.sample()
@@ -103,10 +103,44 @@ class FakeReportText(unittest.TestCase):
         d["settled"] = {"outcome": "cancelled", "summary": "🛑 취소됨 — 요청자가 멈추라고 해서 닫았습니다. 이미 바뀐 것 1건(접속 IP 등록 1건(SSM 값))."}
         d["cancel"] = {"changes": ["접속 IP 등록 1건(SSM 값)"]}
         t = self.m.result_text(d, {})
-        self.assertTrue(t.startswith("🛑 취소됨"))
-        self.assertIn("남아 있는 것: 접속 IP 등록 1건(SSM 값). 할 일: 관리자에게 회수 요청", t)
+        self.assertTrue(t.startswith("*🛑 취소됨"))
+        self.assertIn("*남아 있는 것:* 접속 IP 등록 1건(SSM 값)", t)
+        self.assertIn("👉 *할 일:* 관리자에게 회수 요청", t)
         d["cancel"] = {"changes": []}
-        self.assertIn("남아 있는 것: 없음. 할 일: 다시 필요하면", self.m.result_text(d, {}))
+        self.assertIn("*남아 있는 것:* 없음\n👉 *할 일:* 다시 필요하면", self.m.result_text(d, {}))
+    def test_layout_12_03(self):
+        """12-03 서식: 굵은 첫 줄, 요청 번호 줄, 빈 줄로 나뉜 덩어리, 진행은 두 줄 목록, 할 일은 마지막 줄."""
+        d = self.sample()
+        d["created_kst"] = "12-02 16:58:10 KST"
+        d["settled"]["kst"] = "12-02 17:04:30 KST"
+        lines = self.m.result_text(d, {}).split("\n")
+        self.assertEqual(lines[0], "*✅ 완료*")
+        self.assertEqual(lines[1], "`op-1a2b3c4d` · 요청 <@UAAAA0001> · 16:58~17:04 KST")
+        self.assertEqual(lines[2], "")
+        self.assertEqual(lines[3], "*진행*")
+        self.assertTrue(lines[4].startswith("• ① PR ✅ #171 → ② plan 검증 ✅ → ③ 병합 ✅"))
+        self.assertTrue(lines[5].startswith("• ④ 화면 승인 ✅ 12:05 <@UAAAA0001> → ⑤ apply ✅"))
+        self.assertTrue(lines[-1].startswith("👉 *할 일:*"))
+        card = self.m.approval_card({**d, "state": "waiting"}).split("\n")
+        self.assertEqual(card[0], "*🔔 승인 요청: prod RDS 임시 접근* `op-1a2b3c4d`")
+        self.assertTrue(any(l.startswith("*마감:*") for l in card))
+        self.assertTrue(any(l.startswith("• 시연: `python3 fake-report/post.py approve op-1a2b3c4d --by a`") for l in card))
+    def test_emoji_budget(self):
+        """이모지는 첫 줄 상태 하나와 👉만(12-03 사용자 결정). 안 된 단계에는 이모지가 없고, 전부 안 됐으면 한 줄."""
+        import re
+        d = self.sample("failed")
+        d.update(pr=None, approval={}, sg_applied=False)
+        t = self.m.result_text(d, {})
+        self.assertIn("*진행:* 시작 전에 끝남(0/6단계)", t)
+        body = t.split("\n", 1)[1]
+        emojis = re.findall(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]", body)
+        self.assertEqual(emojis, ["👉"], body)
+        r = dict(self.sample("failed"), kind="restart", run=None, reject={"holders": "A"},
+                 settled={"outcome": "rejected", "summary": "🚫 거절: api 재시작 — 자동 실행 권한 없음"})
+        t = self.m.result_text(r, {})
+        self.assertTrue(t.startswith("*🚫 거절: api 재시작 — 자동 실행 권한 없음*"))
+        self.assertIn("*권한 보유:* A", t)
+        self.assertIn("*진행:* 시작 전에 끝남(0/3단계)", t)
 
 if __name__ == "__main__":
     unittest.main()

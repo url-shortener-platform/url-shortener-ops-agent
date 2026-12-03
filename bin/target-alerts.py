@@ -45,7 +45,12 @@ def agent_id(token: str) -> str:
 
 
 def config(channel: str, aid: str) -> str:
-    mention = f"{{{{ if eq .Status \"firing\" }}}}<@{aid}> {{{{ end }}}}"
+    """알람 글(12-03 서식): 발생은 멘션 + 굵은 첫 줄 + 위치·요약·시작(KST), 해소는 멘션 없이.
+    Alertmanager는 Slack에 직접 쓰므로 굵게는 *…*. KST 변환은 템플릿 함수 tz(v0.32에서 확인)."""
+    first = (f'{{{{ if eq .Status "firing" }}}}<@{aid}> *🚨 알람 발생: {{{{ .CommonLabels.alertname }}}}*'
+             f'{{{{ else }}}}*✅ 알람 해소: {{{{ .CommonLabels.alertname }}}}*{{{{ end }}}}')
+    start = '{{ ((index .Alerts 0).StartsAt | tz "Asia/Seoul").Format "15:04:05" }}'
+    summary = '{{ (index .Alerts 0).Annotations.summary }}'
     return f"""route:
   receiver: drop
   group_by: [alertname, namespace]
@@ -64,9 +69,14 @@ receivers:
           authorization:
             credentials_file: /etc/alertmanager/secrets/{TOKEN_SECRET}/token
         channel: '{channel}'
-        message_text: '{mention}🚨 알람 {{{{ .CommonLabels.alertname }}}} ({{{{ .Status }}}}) · namespace={{{{ .CommonLabels.namespace }}}} · cluster={{{{ .CommonLabels.cluster_id }}}}'
-        title: '{{{{ .CommonLabels.alertname }}}} {{{{ .Status }}}}'
-        text: '{{{{ range .Alerts }}}}{{{{ .Annotations.summary }}}}{{{{ end }}}}'
+        message_text: |-
+          {first}
+          *위치:* {{{{ .CommonLabels.namespace }}}} · {{{{ .CommonLabels.cluster_id }}}}
+          *요약:* {summary}
+          *시작:* {start} KST
+        title: ''
+        text: ''
+        fallback: '{{{{ .CommonLabels.alertname }}}} {{{{ .Status }}}}'
         send_resolved: true
 """
 

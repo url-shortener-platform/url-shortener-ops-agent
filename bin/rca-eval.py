@@ -229,8 +229,8 @@ def main() -> int:
                 continue
             log(f"{sc['id']}: 알람 발생 {fired} ({int(time.time() - t0)}초)")
             for i in range(1, runs + 1):
-                text = (f"<@{agent}> :rotating_light: 알람 {fired[0]} (firing) · namespace=url-shortener · cluster=ops-lab"
-                        f" · [평가 {sc['id']} #{i}]")
+                text = (f"<@{agent}> *:rotating_light: 알람 발생: {fired[0]}*\n*위치:* url-shortener · ops-lab"
+                        f"\n*요약:* [평가 {sc['id']} #{i}]")  # Alertmanager 알람 글과 같은 서식(12-03)
                 ts = slack("chat.postMessage", "ALERT_SENDER_BOT_TOKEN", {"channel": channel, "text": text}, post=True)["ts"]
                 started = time.time()
                 reply = wait_reply(channel, ts, agent)

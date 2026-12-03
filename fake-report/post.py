@@ -133,59 +133,90 @@ def mention(slack_id: Optional[str]) -> str:
 
 
 def approval_card(d: Dict[str, Any]) -> str:
+    """승인 카드(12-03 서식: 굵은 첫 줄, 이모지 이름표 한 줄씩, 누르는 법 목록). Slack에 직접 쓰므로 굵게는 *…*."""
     appr = d["approval"]
     deadline = ledger.parse(appr["requested_at"]) + dt.timedelta(minutes=int(appr.get("deadline_min", 40)))
     approvers = [p for p in people.holders("approver") if p.get("kind") == "human"]
     rule = "요청자 본인 승인 가능(승인자 1명)" if len(approvers) < 2 else "요청자 본인 승인 불가(승인자 2명 이상)"
-    return (f"🔔 승인 1건 {d['id']}, 마감 {hhmm(deadline)} KST\n"
-            f"할 일: (시연) Mac 터미널에서 `python3 fake-report/post.py approve {d['id']} --by a` 실행. "
-            f"실제 설계에서는 GitHub 실행 화면 → Review deployments → access-apply 체크 → Approve\n"
-            f"바뀌는 것: prod-bastion SG 규칙 +1 (home-mac/32, tcp 22)\n"
-            f"이어지는 일: 읽기 전용 계정 생성(승인 겸함)\n"
-            f"승인 가능: {', '.join(mention(p.get('slack_id')) for p in approvers) or '없음'} · {rule}")
+    who = ", ".join(mention(p.get("slack_id")) for p in approvers) or "없음"
+    return "\n".join([
+        f"*🔔 승인 요청: prod RDS 임시 접근* `{d['id']}`",
+        "",
+        f"*마감:* {hhmm(deadline)} KST",
+        "*바뀌는 것:* prod-bastion SG 규칙 +1(home-mac/32, tcp 22)",
+        "*이어지는 일:* 읽기 전용 계정 생성(승인 겸함)",
+        f"*승인 가능:* {who} · {rule}",
+        "",
+        "👉 *누르는 법*",
+        f"• 시연: `python3 fake-report/post.py approve {d['id']} --by a`",
+        "• 실제: GitHub 실행 화면 → Review deployments → access-apply → Approve",
+    ])
 
 
 def _mark(ok: bool) -> str:
-    return "✅" if ok else "미실행"
+    """진행 단계 표시(12-03 사용자 결정): 끝난 단계만 ✅, 안 된 단계는 이모지 없이 –."""
+    return "✅" if ok else "–"
+
+
+def _span(d: Dict[str, Any], rep: Dict[str, Any]) -> str:
+    start = (d.get("created_kst") or "")[6:11]
+    end = ((rep.get("expired") or {}).get("kst") or (d.get("settled") or {}).get("kst") or "")[6:11]
+    return f"{start}~{end} KST" if start and end else (f"{start} KST" if start else "")
 
 
 def result_text(d: Dict[str, Any], rep: Dict[str, Any]) -> str:
+    """결과물(12-03 서식): 굵은 상태 줄 → 요청 번호·요청자·시간 → 📋 진행 → (성공 시) 🔑 계정·💻 명령 → 📦 남아 있는 것 → 👉 할 일."""
     st = d.get("settled") or {}
     expired = rep.get("expired")
     head = expired["summary"] if expired else st.get("summary", "결과 없음")
-    success = not expired and st.get("outcome") == "success"
-    lines = [head]
+    outcome = "expired" if expired else st.get("outcome")
+    success = outcome == "success"
+    span = _span(d, rep)
+    lines = [f"*{head}*", f"`{d['id']}` · 요청 {mention(d.get('requester'))}" + (f" · {span}" if span else ""), ""]
     if d.get("kind") == "restart":
         run = (d.get("run") or {}).get("id")
-        cancelled = st.get("outcome") == "cancelled"
-        lines += [f"남아 있는 것: 없음. 할 일: {'확인' if success or cancelled else '필요하면 화면 승인으로 다시 요청'}",
-                  "*api 재시작*",
-                  f"① 대상 api  ② 실행 {_mark(bool(run))} {run or ''}  ③ 검증 {_mark(success)} 합성 요청(가짜)"]
+        holders = (d.get("reject") or {}).get("holders")
+        if holders:
+            lines.append(f"*권한 보유:* {holders}")
+        lines += ([f"*진행:* 시작 전에 끝남(0/3단계)"] if not run else
+                  ["*진행*", f"• ① 대상 api → ② 실행 ✅ {run} → ③ 검증 {_mark(success)} 합성 요청(가짜)"])
+        lines += ["",
+                  "*남아 있는 것:* 없음",
+                  f"👉 *할 일:* {'확인' if success or outcome == 'cancelled' else '필요하면 화면 승인 흐름으로 다시 요청'}"]
         return "\n".join(lines)
     pr, appr = d.get("pr") or {}, d.get("approval") or {}
-    if st.get("outcome") == "cancelled":
-        changes = (d.get("cancel") or {}).get("changes") or []
-        lines.append(f"남아 있는 것: {', '.join(changes) if changes else '없음'}. 할 일: "
-                     + ("관리자에게 회수 요청(시연에서는 회수하지 않음)" if changes else "다시 필요하면 채널에 새 메시지로 요청"))
-    elif success:
-        lines.append("남아 있는 것: SG 규칙 1, DB 계정 1. 할 일: 접속이 안 되면 답글")
+    merged = bool(pr.get("merged"))
+    approved = f" {appr.get('accepted_kst', '')[6:11]} {mention(appr.get('by'))}" if appr.get("accepted") else ""
+    steps = [bool(pr), merged, merged, bool(appr.get("accepted")), bool(d.get("sg_applied")), bool(d.get("sg_applied"))]
+    if not any(steps):
+        lines.append("*진행:* 시작 전에 끝남(0/6단계)")
     else:
-        lines.append("남아 있는 것: 없음(변경 0건이거나 되돌림 대상 없음). 할 일: 채널에 새 메시지로 다시 요청")
-    lines += ["*prod RDS 접근*",
-              f"① PR {_mark(bool(pr))} {('#' + str(pr['number'])) if pr else ''}  ② plan 검증 {_mark(bool(pr.get('merged')))}  "
-              f"③ 병합 {_mark(bool(pr.get('merged')))}  ④ 화면 승인 클릭 {_mark(bool(appr.get('accepted')))} "
-              f"{(appr.get('accepted_kst', '')[6:11] + ' ' + mention(appr.get('by'))) if appr.get('accepted') else ''}  "
-              f"⑤ apply {_mark(bool(d.get('sg_applied')))}  ⑥ 반영 확인 "
-              f"{'✅ prod-bastion SG에 home-mac/32:22' if d.get('sg_applied') else '미실행'}"]
+        lines += ["*진행*",
+                  f"• ① PR {_mark(bool(pr))}{(' #' + str(pr['number'])) if pr else ''} → ② plan 검증 {_mark(merged)} → ③ 병합 {_mark(merged)}",
+                  f"• ④ 화면 승인 {_mark(bool(appr.get('accepted')))}{approved} → ⑤ apply {_mark(bool(d.get('sg_applied')))} → "
+                  f"⑥ 반영 확인 {'✅ SG home-mac/32:22' if d.get('sg_applied') else '–'}"]
     acct = d.get("account")
     if success and acct:
-        lines += ["*임시 DB 계정*",
-                  f"사용자명 {acct['name']}, 읽기 전용, DB appdb. 비밀번호는 SSM에만 있음(가짜)",
-                  "*접속 명령* (시연용. 실제 AWS가 없어 실행되지 않음)",
+        lines += ["",
+                  "*임시 DB 계정*",
+                  f"• 사용자명 `{acct['name']}` · 읽기 전용 · DB `appdb`",
+                  "• 비밀번호는 SSM에만 있음(가짜)",
+                  "",
+                  "*접속 명령*(시연용, 실제 AWS 없음)",
                   "```p(){ aws ssm get-parameter --with-decryption --name \"/ops/prod/$1\" --query Parameter.Value --output text; }\n"
                   "r=\"$(p rds)\" && b=\"$(p bastion)\" && ssh -i ~/.ssh/ops_access -N -L \"15432:$r:5432\" \"tunnel@$b\"\n"
-                  f"w=\"$(p db/{d['id']})\" && PGPASSWORD=\"$w\" psql \"host=localhost port=15432 dbname=appdb user={acct['name']} sslmode=require\"```",
-                  "만료 2시간 뒤 로그인 차단. 세션과 계정은 5분 주기, SG 규칙은 15분 주기로 회수(시연에서는 하지 않음)."]
+                  f"w=\"$(p db/{d['id']})\" && PGPASSWORD=\"$w\" psql \"host=localhost port=15432 dbname=appdb user={acct['name']} sslmode=require\"```"]
+    lines.append("")
+    if outcome == "cancelled":
+        changes = (d.get("cancel") or {}).get("changes") or []
+        lines += [f"*남아 있는 것:* {', '.join(changes) if changes else '없음'}",
+                  "👉 *할 일:* " + ("관리자에게 회수 요청(시연에서는 회수하지 않음)" if changes else "다시 필요하면 채널에 새 메시지로 요청")]
+    elif success:
+        lines += ["*남아 있는 것:* SG 규칙 1, DB 계정 1 · 2시간 뒤 로그인 차단, 계정 5분·SG 15분 주기로 회수(시연에서는 하지 않음)",
+                  "👉 *할 일:* 접속이 안 되면 이 스레드에 답글"]
+    else:
+        lines += ["*남아 있는 것:* 없음(변경 0건이거나 되돌림 대상 없음)",
+                  "👉 *할 일:* 채널에 새 메시지로 다시 요청"]
     return "\n".join(lines)
 
 

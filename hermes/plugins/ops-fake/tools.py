@@ -124,7 +124,7 @@ def aws_get_service(args: Dict[str, Any], **_kw: Any) -> str:
         if target == "infra" and not infra_on:
             def off(d):
                 _step(d, "ops_aws_get_service", goal, "인프라 꺼짐")
-                ledger.settle(d, "failed", "❌ 실패 — 인프라가 꺼져 있음, 변경 0건.")
+                ledger.settle(d, "failed", "❌ 실패: prod RDS 임시 접근 — 인프라가 꺼져 있음")
             ledger.update(rid, off)
             return _ok(request_id=rid, target="infra", status="off", checked_kst=ledger.kst(),
                        note="인프라가 꺼져 있어 변경 0건으로 끝냈다. 결과물은 ops-report가 게시한다.")
@@ -177,7 +177,8 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
 
         def deny(d):
             _step(d, "ops_run_ansible_playbook", goal, f"{pb} 거절: 자동 실행 권한 없음")
-            ledger.settle(d, "rejected", msg)
+            d["reject"] = {"reason": "no_auto_exec_permission", "holders": names}
+            ledger.settle(d, "rejected", f"🚫 거절: {'api 재시작' if pb == 'rolling-restart' else pb} — 자동 실행 권한 없음")
         ledger.update(rid, deny)
         return _err("no_auto_exec_permission", msg)
 
@@ -240,7 +241,7 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
         if not _counter("restart:api", bump):
             msg = "⚠️ 같은 대상 60분 2회 상한을 넘어 자동 실행하지 않음. 화면 승인이 필요함. 실행 0건."
             ledger.update(rid, lambda d: (_step(d, "ops_run_ansible_playbook", goal, "상한 초과"),
-                                          ledger.settle(d, "rejected", msg)))
+                                          ledger.settle(d, "rejected", "🚫 거절: api 재시작 — 같은 대상 60분 2회 상한 초과")))
             return _err("rate_limited", msg)
         run = "run-" + str(_counter("run", lambda v: ((v or 4100) + 1, (v or 4100) + 1)))
 
