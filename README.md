@@ -79,6 +79,23 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 5. **GitHub App 4개**(2단계): `python3 bin/app-manifests.py serve`로 연 로컬 페이지에서 하나씩 만들고 설치한다. 키는 `github-apps/<역할>/key.pem`(0600)에 바로 저장되고, Hermes에는 hermes-pr 키만 읽기 전용으로 연결된다. 점검: `python3 bin/check-apps.py`
 6. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
 
+### LLM 공급자 바꾸기(Claude ↔ GPT)
+
+키 파일의 `OPS_LLM` 한 줄로 고른다(없으면 `anthropic`). 저장소 `hermes/config.yaml`은 바꾸지 않는다.
+
+| `OPS_LLM` | Hermes 공급자 | 모델 | 키 |
+|---|---|---|---|
+| `anthropic`(기본) | `anthropic` | `claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
+| `openai` | `openai-api`(api.openai.com, Responses API) | `gpt-6.2-sol`(입력 $2·출력 $10 / 100만 토큰, 12-04 OpenAI 문서) | `OPENAI_API_KEY` |
+
+GPT로 바꾸는 순서:
+1. OpenAI 대시보드에서 이 용도 전용 프로젝트를 만들고 예산 상한을 건 뒤 키를 만든다(사람이 한다).
+2. 키 파일에 `OPENAI_API_KEY=…`와 `OPS_LLM=openai`를 넣는다. 확인: `python3 bin/check-env.py --need hermes`(값은 출력하지 않음)
+3. `bin/setup-data.sh && bin/stop-hermes.sh && bin/run-hermes.sh` → `python3 bin/check-boundary.py`(LLM 키가 고른 공급자 것 하나만인지, 실행 설정이 저장소+프로필과 같은지 확인)
+4. 회귀 시험: 1단계 시나리오와 2단계-4 Slack 시험(정상 PR·거절 6건·교정·3회째 실패)을 다시 돌린다. 지시문(SOUL)은 Claude로만 시험했다.
+
+되돌리기는 `OPS_LLM=anthropic`으로 바꾸고 3번을 다시 한다. 공급자 값은 `bin/llm_profile.py`에 있다.
+
 ## 단계
 
 | 단계 | 내용 | 상태 |

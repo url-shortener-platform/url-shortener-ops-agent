@@ -21,6 +21,9 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import llm_profile  # noqa: E402  OPS_LLM(anthropic|openai) 규칙을 setup-data·run-hermes와 같이 쓴다
+
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path(os.environ.get("OPS_AGENT_HOME") or Path.home() / ".local/share/ops-agent")
 DATA = BASE / "hermes-data"
@@ -149,17 +152,26 @@ def _drop_managed(lines: List[str]) -> List[str]:
     return out
 
 
-def same_config(repo: Path, data: Path) -> bool:
+def same_config(repo: Path, data: Path, profile: Optional[str] = None) -> bool:
     """Hermes는 불러온 설정에 `_config_version: N`, `onboarding.seen.*`(한 번 보여 준 안내)을 스스로 적는다.
-    그 최상위 블록만 빼고 비교한다."""
-    def body(p: Path) -> List[str]:
+    그 최상위 블록만 빼고 비교한다. profile을 주면 저장소 설정의 model 블록을 그 공급자로 바꾼 뒤 비교한다."""
+    def body(p: Path, prof: Optional[str] = None) -> List[str]:
         if not p.exists():
             return ["(없음)"]
-        lines = _drop_managed(p.read_text(encoding="utf-8").splitlines())
+        text = p.read_text(encoding="utf-8")
+        lines = _drop_managed((llm_profile.render(text, prof) if prof else text).splitlines())
         while lines and not lines[-1].strip():
             lines.pop()
         return lines
-    return body(repo) == body(data)
+    return body(repo, profile) == body(data)
+
+
+def judge_llm_key(inspect: Dict, profile: str) -> Tuple[bool, str]:
+    """LLM 키는 고른 공급자 것 하나만(전환 뒤 예전 키가 남지 않게)."""
+    names = {e.split("=", 1)[0] for e in ((inspect.get("Config") or {}).get("Env") or [])}
+    want = llm_profile.PROFILES[profile]["key"]
+    have = sorted(names & llm_profile.LLM_KEYS)
+    return have == [want], f"LLM 키는 {want} 하나만(OPS_LLM={profile}, 지금 {have or '없음'})"
 
 
 def sh(cmd: List[str]) -> Tuple[int, str]:
@@ -298,6 +310,8 @@ def main() -> int:
                     "HERMES_HOME=/opt/data /opt/hermes/.venv/bin/hermes tools list --platform slack"])
     rows += judge_toolsets(parse_toolsets(out) if code == 0 else {})
     rows += judge_container(inspect, DATA, APPS)
+    profile = llm_profile.active()
+    rows.append(judge_llm_key(inspect, profile))
     stray = stray_keys([DATA, BASE / "people"])
     rows.append((not stray, f"Hermes 데이터·신원 폴더에 개인 키 파일 없음{'' if not stray else ' — ' + ','.join(stray)}"))
     rows += app_key_inside(APPS)
@@ -307,8 +321,8 @@ def main() -> int:
     rows += read_account_checks(inspect)
     user = gateway_user()
     rows.append((bool(user) and user != "root", f"gateway 실행 계정 {user or '알 수 없음'}(root 아님)"))
-    rows.append((same_config(ROOT / "hermes" / "config.yaml", DATA / "config.yaml"),
-                 "실행 중 설정이 저장소 hermes/config.yaml과 같음(다르면 bin/setup-data.sh 뒤 재시작)"))
+    rows.append((same_config(ROOT / "hermes" / "config.yaml", DATA / "config.yaml", profile),
+                 f"실행 중 설정이 저장소 hermes/config.yaml(+OPS_LLM={profile} 모델)과 같음(다르면 bin/setup-data.sh 뒤 재시작)"))
     if a.thread:
         rows += thread_checks(a.thread)
 

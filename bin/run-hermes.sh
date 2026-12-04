@@ -24,7 +24,9 @@ if docker network inspect "$LAB" >/dev/null 2>&1 && \
   K8S_API="https://$LAB:8443"
 fi
 # Hermes에는 자기 키만 넘긴다(허용 목록). ops-report·alert-sender 토큰과 GitHub 키는 넘기지 않는다(2단계 1단계, 키 분리).
-HERMES_KEYS="ANTHROPIC_API_KEY SLACK_APP_TOKEN SLACK_BOT_TOKEN SLACK_ALLOW_BOTS SLACK_ALLOWED_USERS SLACK_HOME_CHANNEL"
+# LLM 키는 고른 공급자(.env의 OPS_LLM) 것 하나만 넘긴다(bin/llm_profile.py).
+LLM_KEY="$(python3 "$(dirname "$0")/llm_profile.py" key)"
+HERMES_KEYS="$LLM_KEY SLACK_APP_TOKEN SLACK_BOT_TOKEN SLACK_ALLOW_BOTS SLACK_ALLOWED_USERS SLACK_HOME_CHANNEL"
 ENVF="$BASE/hermes.env"
 ( umask 077; : > "$ENVF.tmp"
   for k in $HERMES_KEYS; do grep -E "^$k=" "$BASE/.env" >> "$ENVF.tmp" || true; done

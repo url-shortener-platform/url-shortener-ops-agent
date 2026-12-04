@@ -8,7 +8,8 @@ DATA="$BASE/hermes-data"
 umask 077
 mkdir -p "$DATA/plugins" "$DATA/ops-fake/ledger" "$DATA/ops-fake/ssm"
 mkdir -p "$BASE/audit"   # 감사 기록기 전용(Hermes 컨테이너에는 연결하지 않음)
-cp "$REPO/hermes/config.yaml" "$DATA/config.yaml"
+# LLM 공급자는 .env의 OPS_LLM(anthropic|openai)으로 고르고 model 블록만 바꿔 쓴다(bin/llm_profile.py)
+python3 "$REPO/bin/llm_profile.py" render > "$DATA/config.yaml.tmp" && mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"
 cp "$REPO/hermes/SOUL.md" "$DATA/SOUL.md"
 # 빈 .env를 두어 컨테이너가 기본 .env(.env.example)를 복사하지 않게 한다. Hermes는 이 파일을 덮어쓰기로 읽는다.
 [ -f "$DATA/.env" ] || : > "$DATA/.env"
@@ -16,4 +17,4 @@ rsync -a --delete --exclude __pycache__ "$REPO/hermes/plugins/ops-fake/" "$DATA/
 [ -f "$DATA/ops-fake/people.yaml" ] || cp "$REPO/hermes/people.example.yaml" "$DATA/ops-fake/people.yaml"
 [ -f "$DATA/ops-fake/scenario.json" ] || \
   printf '{"infra": "on", "allow_test_net": true, "approval_deadline_min": 40}\n' > "$DATA/ops-fake/scenario.json"
-echo "데이터 폴더 준비: $DATA"
+echo "데이터 폴더 준비: $DATA · $(python3 "$REPO/bin/llm_profile.py" show)"

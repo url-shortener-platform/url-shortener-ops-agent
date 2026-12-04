@@ -5,7 +5,7 @@
   python3 bin/llm-spend.py                       # 기본: 12-03 KST부터, 상한 $15(사용자 결정 12-03)
   python3 bin/llm-spend.py --since 2026-12-03 --cap 15
 종료 코드: 0 상한의 50% 미만, 1 50% 이상(경고), 2 상한 이상(중단)
-추정치는 Hermes가 모델 가격표로 계산한 값이다. 실제 청구액은 Anthropic 콘솔에서만 보이므로 단계를 마칠 때 대조한다.
+추정치는 Hermes가 모델 가격표로 계산한 값이다. 실제 청구액은 공급자 화면(Anthropic 콘솔·OpenAI 대시보드, bin/llm_profile.py show)에서만 보이므로 단계를 마칠 때 대조한다.
 대화 내용은 읽지 않는다(sessions 표의 숫자 칸만 읽음).
 """
 from __future__ import annotations
