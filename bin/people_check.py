@@ -8,6 +8,13 @@ KINDS = {"human", "bot", "ai"}
 ROLES = {"requester", "approver", "admin", "auto_exec", "reporter", "alert"}
 # 역할 → GitHub 팀(2단계 결정 1: 팀 단위 권한). 봇 역할은 팀이 없다.
 TEAMS = {"admin": "ops-admins", "approver": "ops-approvers", "requester": "ops-requesters"}
+# 팀별 저장소 권한(2단계-7). 승인자 팀은 플랫폼 쓰기(값 파일 공동 담당 + ops-lock 우회),
+# 요청자 팀은 triage(승인이 인정되지 않고 병합 불가). 다른 저장소 권한이 붙으면 실패다.
+TEAM_REPOS = {
+    "ops-admins": {"url-shortener-eks-platform": "admin", "url-shortener-ops-agent": "admin", "ops-exec": "admin"},
+    "ops-approvers": {"url-shortener-eks-platform": "write"},
+    "ops-requesters": {"url-shortener-eks-platform": "triage"},
+}
 SLACK_ID = re.compile(r"^[UBW][A-Z0-9]{6,}$")
 LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 

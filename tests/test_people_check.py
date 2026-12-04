@@ -66,6 +66,18 @@ class TeamCompareTest(unittest.TestCase):
         self.assertFalse(all(ok for ok, _ in cp.compare(ok_table(), extra)))
         self.assertFalse(all(ok for ok, _ in cp.compare(ok_table(), dict(good, **{"ops-admins": None}))))
 
+    def test_compare_repos(self):
+        spec = importlib.util.spec_from_file_location("check_people_t2", ROOT / "bin" / "check-people.py")
+        cp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cp)
+        good = {t: dict(v) for t, v in pc.TEAM_REPOS.items()}
+        self.assertTrue(all(ok for ok, _ in cp.compare_repos(good)))
+        wider = dict(good, **{"ops-requesters": {"url-shortener-eks-platform": "write"}})  # 요청자 팀이 쓰기
+        self.assertFalse(all(ok for ok, _ in cp.compare_repos(wider)))
+        extra = dict(good, **{"ops-approvers": dict(good["ops-approvers"], **{"ops-exec": "write"})})
+        self.assertFalse(all(ok for ok, _ in cp.compare_repos(extra)))
+        self.assertFalse(all(ok for ok, _ in cp.compare_repos(dict(good, **{"ops-admins": None}))))
+
 
 if __name__ == "__main__":
     unittest.main()
