@@ -46,5 +46,14 @@ docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   ${APP_ARGS[@]+"${APP_ARGS[@]}"} \
   --memory 3g --cpus 2 \
   "$IMG" gateway run >/dev/null
-[ -n "$K8S_API" ] && docker network connect "$LAB" "$NAME"
+# minikube는 자기 네트워크의 첫 주소(.2)를 고정으로 쓴다. ops-lab이 꺼진 사이 Hermes가 먼저 붙으면 .2를 가져가
+# minikube가 "Address already in use"로 못 켜진다(12-04 발견). 그래서 Hermes는 같은 /24의 .250에 고정으로 붙인다.
+if [ -n "$K8S_API" ]; then
+  SUBNET="$(docker network inspect "$LAB" -f '{{(index .IPAM.Config 0).Subnet}}' 2>/dev/null || true)"
+  if [[ "$SUBNET" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0/24$ ]]; then
+    docker network connect --ip "${BASH_REMATCH[1]}.250" "$LAB" "$NAME"
+  else
+    docker network connect "$LAB" "$NAME"
+  fi
+fi
 echo "실행: $NAME (로그: docker logs -f $NAME)${K8S_API:+ · 읽기 툴 대상 $K8S_API}"
