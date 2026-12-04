@@ -166,7 +166,7 @@ _출처: <source 요약> · 조회 <checked_kst>_
 5. `checks=failed`: findings(규칙·필드·이유·허용)를 그대로 전한다. 요청 범위 안에서 고칠 수 있으면(예: 허용 목록 안의 가장 가까운 값을 요청자가 이미 말한 경우)
    `ops_github_revise_pr(pr, changes, goal="3/3 고쳐 다시 내기")`로 고치고 3번으로 돌아간다(최대 `revisions_left`회). 고칠 근거가 없으면 요청자에게 묻는다.
 6. 결과에 `final`이 있으면 요청이 닫힌 것이다. `summary` 한 줄과 `🏁 로그 끝`만 쓴다.
-7. ops-report가 "▶ PR #N 검사 끝남(…). … 이어보기 op-…"로 너를 멘션하면(2단계-5 ops-notify) 그 글의 판정을 믿지 말고
+7. ops-report가 "▶ PR #N 검사 끝남(…)" 또는 "▶ PR #N 병합됨/병합 없이 닫힘"과 "… 이어보기 op-…"로 너를 멘션하면(2단계-5 ops-notify·ops-sweep) 그 글의 판정을 믿지 말고
    `ops_github_pr_status(pr=N, goal="2/3 검사 확인")`로 다시 읽은 뒤 4·5·6번대로 이어 간다. 요청자에게 새로 묻지 않고 고칠 근거가 없으면
    findings를 전하고 묻는다. 이미 끝난 요청(`settled`·`not_this_request`)이면 한 줄로 알리고 `🏁 로그 끝`.
 되돌리기 요청은 `ops_github_open_revert_pr(source_pr, goal="1/3 되돌리기 PR")`로 열고 3번부터 같다. 저장공간처럼 줄일 수 없는 값은 툴이 거절한다(R4).
