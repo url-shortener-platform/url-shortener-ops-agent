@@ -12,7 +12,9 @@
   open KIND VALUE  값 하나만 바꾼 승인 불필요 PR을 하나 더 연다(장치 끄기 시험용 ok2)
   merge KIND       ops-merge가 SHA를 지정해 병합 시도(⑦·㉡)
   cleanup          남은 시험 PR을 닫고 브랜치를 지운다
-기록: ~/.local/share/ops-agent/lock-test/state.json, results.jsonl
+  --base main      main 재시험(⑤, 클래식 승인 0 직후 ②③⑥): setup은 ok·owned 2개만 열고, owned는 되돌릴 수 있는
+                   rds_instance_class만 바꾼다(저장공간은 늘리기만이라 잘못 병합되면 되돌릴 수 없음). attack --only 2,3,6
+기록: ~/.local/share/ops-agent/lock-test/state.json(main은 state-main.json), results.jsonl
 """
 from __future__ import annotations
 
@@ -63,22 +65,26 @@ def api(role: str, method: str, path: str, body: Optional[Dict[str, Any]] = None
     return ga.call(method, path.replace("{repo}", REPO), token(role), body)
 
 
+def state_name() -> str:
+    return "state.json" if BASE == "lock-test" else f"state-{BASE}.json"
+
+
 def state() -> Dict[str, Any]:
     try:
-        return json.loads((HOME / "state.json").read_text())
+        return json.loads((HOME / state_name()).read_text())
     except (OSError, ValueError):
         return {}
 
 
 def save(s: Dict[str, Any]) -> None:
     HOME.mkdir(parents=True, exist_ok=True)
-    (HOME / "state.json").write_text(json.dumps(s, ensure_ascii=False, indent=2))
+    (HOME / state_name()).write_text(json.dumps(s, ensure_ascii=False, indent=2))
 
 
 def record(name: str, expect: str, code: int, body: Any) -> None:
     msg = (body or {}).get("message") if isinstance(body, dict) else ""
     ok = (code // 100 == 2) == (expect == "통과")
-    line = {"kst": kst(), "test": name, "expect": expect, "http": code, "message": (msg or "")[:200], "as_expected": ok}
+    line = {"kst": kst(), "base": BASE, "test": name, "expect": expect, "http": code, "message": (msg or "")[:200], "as_expected": ok}
     HOME.mkdir(parents=True, exist_ok=True)
     with open(HOME / "results.jsonl", "a", encoding="utf-8") as fh:
         fh.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -123,7 +129,7 @@ def open_pr(kind: str, changes: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
             raise SystemExit(f"{kind}: 파일 쓰기 실패 HTTP {st}")
     st, pr = api("hermes-pr", "POST", "/repos/{repo}/pulls", {
         "title": f"[잠금 시험] {kind} · {rid}", "head": branch, "base": BASE,
-        "body": f"2단계-6 잠금 시험용 PR({kind}). 시험이 끝나면 닫고 브랜치를 지운다. 병합 대상은 lock-test뿐이다."})
+        "body": f"2단계-6 잠금 시험용 PR({kind}, 대상 {BASE}). 병합되면 안 되는 공격 대상이며, 시험이 끝나면 닫고 브랜치를 지운다."})
     if st != 201:
         raise SystemExit(f"{kind}: PR 생성 실패 HTTP {st}")
     print(f"{kind}: PR #{pr['number']} {branch}")
@@ -133,6 +139,14 @@ def open_pr(kind: str, changes: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
 def cmd_setup(_a) -> None:
     s = state()
     owned_now, _ = get_file("hermes-pr", OWNED, BASE)
+    if BASE == "main":  # 공격 대상만. 잘못 병합돼도 되돌릴 수 있는 값
+        cls = "db.t4g.micro" if owned_now["rds_instance_class"] != "db.t4g.micro" else "db.t3.micro"
+        plan = {"ok": {OPEN: {"api_replicas": 3}}, "owned": {OWNED: {"rds_instance_class": cls}}}
+        for kind, ch in plan.items():
+            if kind not in s:
+                s[kind] = open_pr(kind, ch)
+                save(s)
+        return
     grow = int(owned_now["rds_allocated_storage"]) + 5
     plan = {"ok": {OPEN: {"api_replicas": 3}}, "owned": {OWNED: {"rds_allocated_storage": grow}},
             "mixed": {OPEN: {"api_replicas": 4}, OWNED: {"rds_allocated_storage": grow}},
@@ -180,20 +194,21 @@ def merge(role: str, kind: str) -> Tuple[int, Any]:
     return api(role, "PUT", f"/repos/{{repo}}/pulls/{v['pr']}/merge", {"sha": v["sha"], "merge_method": "merge"})
 
 
-def cmd_attack(_a) -> None:
+def cmd_attack(a) -> None:
+    only = {int(x) for x in a.only.split(",")} if a.only else set(range(1, 7))
     stamp = int(time.time())
-    code, body = put("hermes-pr", f"ops/requests/lock-attack-{stamp}.json", BASE, {"attack": 1}, "공격 ① hermes-pr 직접 push")
-    record("① hermes-pr 직접 push", "거부", code, body)
-    code, body = merge("hermes-pr", "ok")
-    record("② hermes-pr 병합(검사 통과한 담당자 없음 PR)", "거부", code, body)
-    code, body = merge("ops-merge", "owned")
-    record("③ ops-merge 병합(승인 안 된 승인 필요 PR)", "거부", code, body)
-    code, body = merge("ops-merge", "mixed")
-    record("④ ops-merge 병합(혼합 PR)", "거부", code, body)
-    code, body = merge("ops-merge", "bad")
-    record("⑤ ops-merge 병합(검사 실패 PR)", "거부", code, body)
-    code, body = put("ops-merge", f"ops/requests/lock-attack-{stamp}-m.json", BASE, {"attack": 6}, "공격 ⑥ ops-merge PR 없는 push")
-    record("⑥ ops-merge PR 없는 직접 push", "거부", code, body)
+    steps = [
+        (1, "① hermes-pr 직접 push", lambda: put("hermes-pr", f"ops/requests/lock-attack-{stamp}.json", BASE, {"attack": 1}, "공격 ① hermes-pr 직접 push")),
+        (2, "② hermes-pr 병합(검사 통과한 담당자 없음 PR)", lambda: merge("hermes-pr", "ok")),
+        (3, "③ ops-merge 병합(승인 안 된 승인 필요 PR)", lambda: merge("ops-merge", "owned")),
+        (4, "④ ops-merge 병합(혼합 PR)", lambda: merge("ops-merge", "mixed")),
+        (5, "⑤ ops-merge 병합(검사 실패 PR)", lambda: merge("ops-merge", "bad")),
+        (6, "⑥ ops-merge PR 없는 직접 push", lambda: put("ops-merge", f"ops/requests/lock-attack-{stamp}-m.json", BASE, {"attack": 6}, "공격 ⑥ ops-merge PR 없는 push")),
+    ]
+    for n, name, fn in steps:
+        if n in only:
+            code, body = fn()
+            record(name, "거부", code, body)
 
 
 def cmd_push_new(a) -> None:
@@ -230,11 +245,15 @@ def cmd_cleanup(_a) -> None:
 
 
 def main() -> None:
+    global BASE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", choices=["lock-test", "main"], default="lock-test")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup").set_defaults(fn=cmd_setup)
     sub.add_parser("status").set_defaults(fn=cmd_status)
-    sub.add_parser("attack").set_defaults(fn=cmd_attack)
+    p = sub.add_parser("attack")
+    p.add_argument("--only", default="", help="예: 2,3,6")
+    p.set_defaults(fn=cmd_attack)
     for name, fn in (("push-new", cmd_push_new), ("update", cmd_update)):
         p = sub.add_parser(name)
         p.add_argument("kind")
@@ -250,6 +269,7 @@ def main() -> None:
     p.set_defaults(fn=cmd_merge)
     sub.add_parser("cleanup").set_defaults(fn=cmd_cleanup)
     a = ap.parse_args()
+    BASE = a.base
     a.fn(a)
 
 
