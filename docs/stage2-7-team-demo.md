@@ -56,5 +56,26 @@
 | R2 | ① B가 PR 66 승인·병합 | 승인자 팀 이동 뒤 승인이 코드 소유자 승인으로 인정되고 B가 병합. main 값 db.t4g.micro ✅ | 12-04 21:01:04 | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/66 |
 | R2 | ② B가 Slack으로 api 재시작 요청 | 실행됨("api 재시작 완료(가짜)") ✅ | 12-04 21:01:25 | 요청 장부 op-762e1fc6(요청자 B) |
 | R2 | ③ A가 DB 임시 사용자 요청 → 승인 카드를 A 본인이 누름 → B가 누름 | A 본인 승인은 `self_approval_refused`(승인자 2명), B 승인은 받아들여져 임시 계정 발급까지 완료 ✅ | 12-04 21:07:57 / 21:08:11 | 요청 장부 op-20b657e1. 시연 카드의 "누름"은 `fake-report/post.py approve`로 기록 |
-| R2 뒤 | | | | |
-| R3 | | | | |
+| R2 뒤 | A가 Slack으로 되돌리기 요청 | AI가 PR 67(db.t4g.micro→db.t3.micro)을 염. R3 시험 대상으로 같이 씀 ✅ | 12-04 21:09 | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/67 |
+| R3 | 준비 | ops-exec PR 15 병합(B 줄 `[requester]`), 사용자가 B를 승인자 팀에서 뺌. `check-people.py` 통과, B 플랫폼 권한 triage. Hermes 재시작 없이 반영(해시 일치) ✅ | 12-04 21:12 | https://github.com/url-shortener-platform/ops-exec/pull/15 |
+| R3 | ① B가 PR 67 승인·병합 시도 | 승인 불인정, 병합 버튼 없음(R1과 같음) ✅ | 12-04 21:14:43 | PR 67 리뷰 기록, 사용자 화면 |
+| R3 | ② B가 Slack으로 api 재시작 요청 | "자동 실행 권한 없음"으로 거절, 실행 0건 ✅ | 12-04 21:15:04 | 요청 장부 op-f64ab926(요청자 B) |
+| R3 | ③ A가 PR 67 승인·병합(되돌리기 마무리) | A 승인 인정(작성자가 AI), 병합. main 값 db.t3.micro로 시작 상태 복귀 ✅ | 12-04 21:15:37 | PR 67 |
+
+## 판정
+
+**2단계-7 완료(12-04 21:15 KST).** 같은 계정 B가 팀 멤버십과 대응표 한 줄만 바뀌는 동안 아래처럼 움직였다.
+
+| 권한 | R1 요청자 | R2 승인자 | R3 요청자 |
+|---|---|---|---|
+| 값 파일 PR 승인 인정 | ❌ | ✅ | ❌ |
+| 값 파일 PR 병합 | ❌(버튼 없음) | ✅ | ❌(버튼 없음) |
+| Slack 자동 실행(api 재시작) | ❌ 거절 | ✅ 실행 | ❌ 거절 |
+| 승인자 2명일 때 요청자 본인 승인 | 해당 없음 | ❌ 거절(다른 승인자 필요) | 해당 없음 |
+
+끝 상태: B는 요청자 팀·`[requester]`, `check-people.py` 통과, 룰셋 기준 대조 ✅, main 값은 시작과 같음.
+
+### 남은 것
+- 감사 기록기의 결과 없는 호출 3건(12-04 11:34·12:20·16:04의 `clarify`)은 이번 시연과 무관한 기존 건이다. 별도로 조사한다.
+- 시연 승인 카드는 Slack 버튼이 아니라 `fake-report/post.py approve`로 누름을 흉내 낸다. 진짜 승인은 2단계-8의 GitHub 환경 승인이다.
+- 사람(관리자)이 연 코드 PR은 코드 소유자가 관리자 1명뿐이라 승인할 사람이 없다. 이번 PR 65처럼 사용자가 ops-main을 잠깐 끄고 병합한 뒤 바로 켠다(사용자 결정 12-04).
