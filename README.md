@@ -64,7 +64,7 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 | `target/` | minikube 운영 대상 값: kube-prometheus-stack·Loki·Alloy·Redis·앱·읽기 계정 RBAC |
 | `fake-report/post.py` | 가짜 ops-report(승인 카드·▶ 재개·결과물 1회·만료) |
 | `eval/rca/` | 원인 분석 평가의 기대 답 |
-| `bin/` | 실행(`run-hermes.sh`·`run-sink.sh`·`target-up.sh`), 점검(`check-boundary.py`·`check-target.py`·`check-apps.py`·`check-people.py`·`verify-audit.py`·`llm-spend.py`), 평가(`rca-eval.py`·`grade.py`), GitHub App 정의·생성 도우미(`github_apps.py`·`app-manifests.py`) |
+| `bin/` | 실행(`run-hermes.sh`·`run-sink.sh`·`target-up.sh`), 점검(`check-boundary.py`·`check-target.py`·`check-apps.py`·`check-people.py`·`verify-audit.py`·`llm-spend.py`), 평가(`rca-eval.py`·`grade.py`), GitHub App 정의·생성 도우미(`github_apps.py`·`app-manifests.py`), 자동 병합 잠금 시험(`lock-attacks.py`, 2단계-6) |
 | `alert-probe/`, `slack/` | 알람 멘션 형식 시험, Slack 앱 manifest 3개 |
 | `tests/` | 단위 시험 |
 
