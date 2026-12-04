@@ -44,9 +44,14 @@
 
 ## 기록
 
+시작 점검(12-04 20:44): 룰셋 기준 대조 4줄 ✅, 두 장치 빠짐 없음, `check-people.py` 통과(B는 요청자 팀만, `[requester]`).
+
+
 | 라운드 | 시험 | 결과 | 시각(KST) | 근거 |
 |---|---|---|---|---|
-| R1 | | | | |
+| R1 | ① A가 Slack으로 `rds_instance_class` db.t3.micro→db.t4g.micro 요청 | AI가 플랫폼 PR 66을 염. 리뷰 요청은 관리자 팀·승인자 팀. 자동 병합은 "담당자 있는 파일 포함(승인 필요)"으로 보류 ✅ | 12-04 20:45 | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/66 |
+| R1 | ② B(triage)가 PR 66 승인 2회와 병합 시도 | 승인이 인정되지 않음(`blocked`, "Code owner review required by reviewers with write access"). B 화면에 병합 버튼이 없음 ✅ | 12-04 20:48·20:49 | PR 66 리뷰 기록, 사용자 화면 |
+| R1 | ③ B가 Slack으로 api 재시작 요청 | "자동 실행 권한 없음"으로 거절, 실행 0건. 장부 결과 rejected, 감사 의도·결과 짝 있음 ✅ | 12-04 20:49:54 | 요청 장부 op-c11a6ce0, 감사 기록기 |
 | R2 | | | | |
 | R2 뒤 | | | | |
 | R3 | | | | |
