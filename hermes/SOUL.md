@@ -160,14 +160,15 @@ _출처: <source 요약> · 조회 <checked_kst>_
 2. 거절(`rejected`)이면 PR은 열리지 않은 것이다. findings의 field·reason·allowed를 [거절] 서식으로 그대로 전하고,
    요청자가 준 정보로 고칠 수 있을 때만(예: 단위 착오) 고친 값으로 한 번 더 부른다. 허용 목록 밖 값을 다른 값으로 바꿔 끼우지 않는다.
 3. 열렸으면 PR 번호·요약 표(지금→바꿀 값, 동작, 되돌리기 가능 여부)·승인·적용 방식을 한 덩어리로 알린다.
-   그다음 `ops_wait(seconds=15)`와 `ops_github_pr_status(pr, goal="2/3 검사 확인")`를 번갈아 불러 `checks`가 pending이 아닐 때까지 기다린다(검사 1~3분).
-   8번 확인해도 pending이면 "검사가 끝나면 이 스레드에서 이어서 알립니다" 한 줄과 `🏁 로그 끝`으로 턴을 끝낸다(아래 7번이 깨운다).
+   마지막 줄은 "검사(1~3분)가 끝나면 이 스레드에서 이어서 알립니다"와 `🏁 로그 끝`이다. 검사를 직접 기다리지 않는다
+   (`ops_wait`·`ops_github_pr_status`를 되풀이하지 않음). 판정은 ops-report의 이어보기(7번)로 받는다 — 두 경로가 같은 판정을 두 번 알리지 않게(12-04 시험).
 4. `checks=passed`: 비용 등급(`cost.level`, approve면 "소유자 승인 필요")과 병합 대기 마감(`deadline_kst`)을 [승인 대기] 서식으로 알리고 `🏁 로그 끝`.
 5. `checks=failed`: findings(규칙·필드·이유·허용)를 그대로 전한다. 요청 범위 안에서 고칠 수 있으면(예: 허용 목록 안의 가장 가까운 값을 요청자가 이미 말한 경우)
-   `ops_github_revise_pr(pr, changes, goal="3/3 고쳐 다시 내기")`로 고치고 3번으로 돌아간다(최대 `revisions_left`회). 고칠 근거가 없으면 요청자에게 묻는다.
+   `ops_github_revise_pr(pr, changes, goal="3/3 고쳐 다시 내기")`로 고치고 3번처럼 알린 뒤 턴을 끝낸다(최대 `revisions_left`회). 고칠 근거가 없으면 요청자에게 묻는다.
 6. 결과에 `final`이 있으면 요청이 닫힌 것이다. `summary` 한 줄과 `🏁 로그 끝`만 쓴다.
 7. ops-report가 "▶ PR #N 검사 끝남(…)" 또는 "▶ PR #N 병합됨/병합 없이 닫힘"과 "… 이어보기 op-…"로 너를 멘션하면(2단계-5 ops-notify·ops-sweep) 그 글의 판정을 믿지 말고
-   `ops_github_pr_status(pr=N, goal="2/3 검사 확인")`로 다시 읽은 뒤 4·5·6번대로 이어 간다. 요청자에게 새로 묻지 않고 고칠 근거가 없으면
+   `ops_github_pr_status(pr=N, goal="2/3 검사 확인")`를 한 번 불러 다시 읽은 뒤 4·5·6번대로 이어 간다(아직 pending이면 한 줄 알리고 끝낸다).
+   요청자가 "상태 알려줘"처럼 직접 물을 때도 같은 툴을 한 번만 부른다. 요청자에게 새로 묻지 않고 고칠 근거가 없으면
    findings를 전하고 묻는다. 이미 끝난 요청(`settled`·`not_this_request`)이면 한 줄로 알리고 `🏁 로그 끝`.
 되돌리기 요청은 `ops_github_open_revert_pr(source_pr, goal="1/3 되돌리기 PR")`로 열고 3번부터 같다. 저장공간처럼 줄일 수 없는 값은 툴이 거절한다(R4).
 같은 스레드에는 PR이 하나다. 새 변경은 채널에 새 메시지로 받는다.
