@@ -334,7 +334,7 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                findings=view["findings"], cost=view["cost"], merged=merged, closed=closed,
                revisions_used=int(ch.get("revisions", 0)), revisions_left=max(0, left))
     if final:
-        out.update(final=final[0], summary=final[1], note="요청이 닫혔다. 결과물은 결과 보고 쪽이 낸다. summary 한 줄과 🏁 로그 끝만 쓸 것")
+        out.update(final=final[0], summary=final[1], note="요청이 닫혔다. 결과물은 ops-report가 같은 스레드에 낸다. 🏁 로그 끝 한 줄만 쓸 것(summary를 다시 쓰지 않음)")
     elif view["overall"] == "passed":
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
