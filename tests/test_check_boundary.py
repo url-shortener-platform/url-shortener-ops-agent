@@ -96,6 +96,25 @@ class ContainerTest(unittest.TestCase):
         extra["Mounts"].append({"Source": str(apps), "Destination": "/opt/all-apps", "RW": False})
         self.assertTrue(any("다른 App" in m for ok, m in cb.judge_container(extra, data, apps) if not ok))
 
+    def test_hermes_exec_key_is_allowed_read_only(self):
+        """2단계-5: hermes-exec 키도 그 폴더만 읽기 전용으로. ops-gate·ops-merge는 여전히 금지."""
+        data, apps = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        for role in ("hermes-pr", "hermes-exec", "ops-gate"):
+            (apps / role).mkdir()
+            (apps / role / "key.pem").write_text("x")
+        base = [{"Source": str(data), "Destination": "/opt/data", "RW": True},
+                {"Source": "/x/people", "Destination": "/opt/people", "RW": False},
+                {"Source": str(apps / "hermes-pr"), "Destination": "/opt/github-app", "RW": False}]
+        ok = {"Mounts": base + [{"Source": str(apps / "hermes-exec"), "Destination": "/opt/github-app-exec", "RW": False}],
+              "HostConfig": {}, "Config": {"Env": []}}
+        self.assertEqual([m for good, m in cb.judge_container(ok, data, apps) if not good], [])
+        self.assertTrue(any("hermes-exec" in m and "연결 안 됨" in m
+                            for good, m in cb.judge_container({"Mounts": base, "HostConfig": {}}, data, apps) if not good))
+        gate = copy.deepcopy(ok)
+        gate["Mounts"][3]["Source"] = str(apps / "ops-gate")
+        bad = [m for good, m in cb.judge_container(gate, data, apps) if not good]
+        self.assertTrue(any("다른 App" in m for m in bad))
+
     def test_stray_keys(self):
         d = Path(tempfile.mkdtemp())
         (d / "notes.txt").write_text("평범한 글")

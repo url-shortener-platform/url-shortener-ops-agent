@@ -20,16 +20,26 @@ from typing import Any, Dict, Optional, Tuple
 
 API = os.environ.get("OPS_GITHUB_API", "https://api.github.com")
 REPO = os.environ.get("OPS_PLATFORM_REPO", "url-shortener-platform/url-shortener-eks-platform")
+EXEC_REPO = os.environ.get("OPS_EXEC_REPO", "url-shortener-platform/ops-exec")  # hermes-exec App(2단계-5)
 _lock = threading.Lock()
-_cache: Dict[str, Any] = {"token": None, "exp": 0.0}
+_caches: Dict[str, Dict[str, Any]] = {}
 
 
 def app_dir() -> Path:
     return Path(os.environ.get("OPS_GITHUB_APP_DIR", "/opt/github-app"))
 
 
-def meta() -> Dict[str, Any]:
-    return json.loads((app_dir() / "app.json").read_text(encoding="utf-8"))
+def exec_dir() -> Path:
+    """hermes-exec App 키 폴더. ops-exec의 workflow를 부르고(actions 쓰기) Issue를 읽는다(issues 읽기)."""
+    return Path(os.environ.get("OPS_GITHUB_EXEC_DIR", "/opt/github-app-exec"))
+
+
+def exec_available() -> bool:
+    return (exec_dir() / "key.pem").exists() and (exec_dir() / "app.json").exists()
+
+
+def meta(d: Optional[Path] = None) -> Dict[str, Any]:
+    return json.loads(((d or app_dir()) / "app.json").read_text(encoding="utf-8"))
 
 
 def bot_login() -> str:
@@ -41,12 +51,13 @@ def _b64(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
-def _jwt() -> str:
+def _jwt(d: Optional[Path] = None) -> str:
+    d = d or app_dir()
     now = int(time.time())
     head = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-    body = _b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(meta()["client_id"])}).encode())
+    body = _b64(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(meta(d)["client_id"])}).encode())
     signing = f"{head}.{body}".encode()
-    sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(app_dir() / "key.pem")],
+    sig = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(d / "key.pem")],
                          input=signing, capture_output=True, check=True, timeout=10).stdout
     return f"{head}.{body}.{_b64(sig)}"
 
@@ -70,18 +81,21 @@ def _raw(method: str, path: str, bearer: str, body: Optional[Dict[str, Any]] = N
             return e.code, None
 
 
-def _token() -> str:
+def _token(d: Optional[Path] = None, repo: str = REPO) -> str:
+    """설치 토큰. 저장소 하나로 좁혀 만들고 만료 5분 전까지 다시 쓴다(App 폴더·저장소마다 따로)."""
+    d = d or app_dir()
     with _lock:
+        _cache = _caches.setdefault(f"{d}|{repo}", {"token": None, "exp": 0.0})
         if _cache["token"] and time.time() < _cache["exp"] - 300:
             return _cache["token"]
-        jwt = _jwt()
+        jwt = _jwt(d)
         st, insts = _raw("GET", "/app/installations", jwt)
-        owner = REPO.split("/")[0]
+        owner = repo.split("/")[0]
         inst = next((i for i in (insts or []) if (i.get("account") or {}).get("login") == owner), None) if st == 200 else None
         if not inst:
-            raise RuntimeError(f"hermes-pr App 설치를 찾지 못함(HTTP {st})")
+            raise RuntimeError(f"{meta(d).get('slug')} App 설치를 찾지 못함(HTTP {st})")
         st, tok = _raw("POST", f"/app/installations/{inst['id']}/access_tokens", jwt,
-                       {"repositories": [REPO.split("/")[1]]})
+                       {"repositories": [repo.split("/")[1]]})
         if st != 201:
             raise RuntimeError(f"설치 토큰 발급 실패(HTTP {st})")
         _cache["token"] = tok["token"]
@@ -92,6 +106,11 @@ def _token() -> str:
 def api(method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Tuple[int, Any]:
     """플랫폼 저장소 API. path의 {repo}는 REPO로 바꾼다."""
     return _raw(method, path.replace("{repo}", REPO), _token(), body)
+
+
+def exec_api(method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Tuple[int, Any]:
+    """ops-exec API(hermes-exec 키). path의 {repo}는 EXEC_REPO로 바꾼다. 권한은 actions 쓰기·issues 읽기뿐이다."""
+    return _raw(method, path.replace("{repo}", EXEC_REPO), _token(exec_dir(), EXEC_REPO), body)
 
 
 # ---------- 자주 쓰는 묶음 ----------

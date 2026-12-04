@@ -2,6 +2,7 @@
 
 상태: accepted → running ⇄ waiting → settled(success·partial·failed·rejected)
 이 파일은 플러그인만 쓴다. 승인 클릭은 approvals/<id>.json(가짜 승인 명령), 게시·만료는 report/<id>.json(fake-report)이 따로 쓴다.
+2단계-5부터 저장할 때마다 statesync가 사본을 ops-exec의 요청 상태 Issue로 보내고, 결과물·만료는 ops-exec workflow가 낸다.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 KST = dt.timezone(dt.timedelta(hours=9), "KST")
+SAVE_HOOKS: list = []  # 저장 직후 부를 함수(rid, data). Hermes 플러그인만 등록한다(가짜 ops-report는 등록 안 함)
 
 
 def home() -> Path:
@@ -83,6 +85,11 @@ def _save(rid: str, data: Dict[str, Any]) -> None:
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, p)
+    for hook in list(SAVE_HOOKS):  # 요청 상태 Issue로 보내기(statesync, 2단계-5). 실패해도 장부 쓰기는 끝난 것이다
+        try:
+            hook(rid, data)
+        except Exception:
+            pass
 
 
 def update(rid: str, fn: Callable[[Dict[str, Any]], Any]) -> Any:

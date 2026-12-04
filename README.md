@@ -75,8 +75,8 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 1. **Slack 앱 3개**(ops-agent·ops-report·alert-sender): `slack/*.manifest.json`으로 만들고 토큰을 키 파일에 넣는다. 점검: `python3 bin/check-env.py --need all`
 2. **운영 대상(minikube)**: `bin/target-up.sh` → 확인 `python3 bin/check-target.py --alert`
 3. **에이전트**: `bin/run-hermes.sh`(감사 기록기를 함께 띄우고, 읽기 계정 토큰을 7일짜리로 발급) → 점검 `python3 bin/check-boundary.py`
-4. **가짜 ops-report**(변경 흐름 시연): `python3 fake-report/post.py run`
-5. **GitHub App 4개**(2단계): `python3 bin/app-manifests.py serve`로 연 로컬 페이지에서 하나씩 만들고 설치한다. 키는 `github-apps/<역할>/key.pem`(0600)에 바로 저장되고, Hermes에는 hermes-pr 키만 읽기 전용으로 연결된다. 점검: `python3 bin/check-apps.py`
+4. **결과물·만료**: 2단계-5부터 비공개 ops-exec workflow(`ops-state`·`ops-sweep`·`ops-notify`)가 요청 상태 Issue로 낸다. Hermes는 장부가 바뀔 때마다 hermes-exec App으로 사본을 보낸다(`hermes/plugins/ops-fake/statesync.py`). 가짜 DB 접근 흐름의 승인 카드만 `python3 fake-report/post.py run --cards-only`(3단계에서 실제로 바꿈)
+5. **GitHub App 4개**(2단계): `python3 bin/app-manifests.py serve`로 연 로컬 페이지에서 하나씩 만들고 설치한다. 키는 `github-apps/<역할>/key.pem`(0600)에 바로 저장되고, Hermes에는 hermes-pr·hermes-exec 키만 폴더 하나씩 읽기 전용으로 연결된다(2단계-5 결정). 점검: `python3 bin/check-apps.py`
 6. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
 
 ### LLM 공급자 바꾸기(Claude ↔ GPT)

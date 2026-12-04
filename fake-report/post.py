@@ -3,6 +3,7 @@
 
 사용(저장소 루트에서):
   python3 fake-report/post.py run                      # 3초마다 장부를 보고 게시한다(Ctrl+C로 멈춤)
+  python3 fake-report/post.py run --cards-only         # 2단계-5부터: 승인 카드·재개만(결과물·만료는 ops-exec workflow)
   python3 fake-report/post.py approve <op-id> --by a   # 화면 승인 클릭 흉내. a·b는 신원 대응표의 key
   python3 fake-report/post.py status                   # 요청 목록(IP 없음)
 
@@ -268,7 +269,8 @@ def expiry(d: Dict[str, Any], click: Dict[str, Any], now: dt.datetime, sc: Dict[
 
 
 # ---------- 한 바퀴 ----------
-def tick() -> None:
+def tick(cards_only: bool = False) -> None:
+    """cards_only: 승인 카드·▶ 재개만 낸다. 결과물·만료는 ops-exec workflow(ops-state·ops-sweep, 2단계-5)가 맡는다."""
     sc = tools.scenario()
     for d in ledger.all_requests():
         rid = d["id"]
@@ -287,13 +289,15 @@ def tick() -> None:
                                            f"<@{agent_id()}> 이어보기 {rid}")
                 rep["resumed_for"] = click["at"]
                 save_side("report", rid, rep)
+            if cards_only:
+                continue
             summary = expiry(d, click, ledger.now(), sc)
             if summary:
                 rep["expired"] = {"kst": ledger.kst(), "summary": summary}
             if rep.get("expired"):
                 save_side("report", rid, rep)
                 closed = True
-        if closed:
+        if closed and not cards_only:
             ts = find_result(d)
             if not ts:
                 ts = post(d, result_text(d, rep), metadata={"event_type": "ops_result", "event_payload": {"request_id": rid}})
@@ -302,11 +306,12 @@ def tick() -> None:
             print(f"{ledger.kst()} 결과물 게시 {rid}")
 
 
-def cmd_run(_a) -> None:
-    print(f"fake-report 시작. 장부: {ledger.home()} (Ctrl+C로 멈춤)")
+def cmd_run(a) -> None:
+    cards_only = bool(getattr(a, "cards_only", False))
+    print(f"fake-report 시작. 장부: {ledger.home()}{' · 승인 카드만(결과물은 ops-exec)' if cards_only else ''} (Ctrl+C로 멈춤)")
     while True:
         try:
-            tick()
+            tick(cards_only)
         except (RuntimeError, OSError) as e:
             print(f"{ledger.kst()} 오류: {e}")
         time.sleep(3)
@@ -337,7 +342,9 @@ def cmd_status(_a) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="가짜 ops-report")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("run").set_defaults(fn=cmd_run)
+    r = sub.add_parser("run")
+    r.add_argument("--cards-only", action="store_true", help="승인 카드·재개만. 결과물·만료는 ops-exec workflow(2단계-5)")
+    r.set_defaults(fn=cmd_run)
     p = sub.add_parser("approve")
     p.add_argument("request_id")
     p.add_argument("--by", required=True, help="신원 대응표의 key(a, b 등)")

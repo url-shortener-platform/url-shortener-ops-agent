@@ -1,7 +1,7 @@
 """ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
 from __future__ import annotations
 
-from . import changetools, hooks, logmask, readtools, tools, waits
+from . import changetools, hooks, logmask, readtools, statesync, tools, waits
 
 
 def register(ctx) -> None:
@@ -21,6 +21,8 @@ def register(ctx) -> None:
     for name, schema, handler, emoji in changetools.TOOLS:
         ctx.register_tool(name=name, toolset="ops-change", schema=schema, handler=handler,
                           description=schema["description"], emoji=emoji)
+    # 요청 상태 Issue로 장부 사본 보내기(2단계-5). hermes-exec 키가 연결돼 있을 때만 켜진다
+    statesync.start()
     ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
     ctx.register_hook("post_tool_call", hooks.post_tool_call)
     ctx.register_hook("transform_llm_output", hooks.transform_llm_output)

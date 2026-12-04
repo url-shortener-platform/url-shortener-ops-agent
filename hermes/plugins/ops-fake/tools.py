@@ -98,7 +98,11 @@ def side(kind: str, rid: str) -> Optional[Dict[str, Any]]:
 
 
 def _closed(d: Dict[str, Any]) -> bool:
-    return d.get("state") == "settled" or bool((side("report", d.get("id", "")) or {}).get("expired"))
+    """끝난 요청: 장부 settled, 가짜 ops-report의 만료(2단계-5 전), ops-exec 마감 처리(요청 상태 Issue의 expired)."""
+    if d.get("state") == "settled" or bool((side("report", d.get("id", "")) or {}).get("expired")):
+        return True
+    from . import statesync  # 순환 import를 피한다
+    return statesync.closed_remotely(d)
 
 
 def _since(iso_text: Optional[str]) -> float:

@@ -1,0 +1,232 @@
+"""장부 사본을 ops-exec의 요청 상태 Issue로 보낸다(2단계-5, 결정 1·4).
+
+장부가 저장될 때마다(ledger.SAVE_HOOKS) hermes-exec App으로 ops-exec의 `ops-state.yml`을 부른다.
+결과물 게시와 마감 처리는 ops-exec workflow가 Issue 상태로 한다. 이 모듈은 게시하지 않는다.
+
+- 사본은 허용한 칸만 담는다. Slack 사람 ID 대신 신원 대응표 key, IP 등록은 별칭·실행 번호만.
+- 보낸 버전은 synced/<id>.json에 적는다. Hermes가 보내기 전에 죽었으면 다시 뜰 때 덜 보낸 장부를 다시 보낸다.
+- 같은 요청의 사본은 늘 전체 상태다. workflow는 Issue보다 낮은 버전을 무시하므로 순서가 뒤바뀌어도 된다.
+- 마감으로 닫힌 요청(Issue의 expired)은 툴이 확인할 때 장부에도 닫힘으로 적는다(closed_remotely).
+- hermes-exec 키가 없으면(시험·키 연결 전) 아무것도 하지 않는다.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from . import ghapp, ledger, people
+
+WORKFLOW = "ops-state.yml"
+MAX_INPUT = 60_000      # workflow_dispatch 입력 합계 상한(65,535자) 아래로
+RETRY_S = (5, 15, 60)   # 실패하면 이 간격으로 다시, 그 뒤는 주기 훑기(RESCAN_S)가 맡는다
+RESCAN_S = 60
+REMOTE_TTL_S = 20
+IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+_lock = threading.Condition()
+_pending: Dict[str, float] = {}   # 요청 번호 → 보낼 수 있는 가장 이른 시각
+_tries: Dict[str, int] = {}
+_started = False
+_remote: Dict[str, Any] = {"at": 0.0, "items": []}
+
+
+def enabled() -> bool:
+    return os.environ.get("OPS_STATESYNC", "1") != "0" and ghapp.exec_available()
+
+
+# ---------- 사본 ----------
+def _person_key(slack_id: Optional[str]) -> Optional[str]:
+    p = people.find(slack_id or "") if slack_id else None
+    return (p or {}).get("key")
+
+
+def snapshot(d: Dict[str, Any]) -> Dict[str, Any]:
+    """Issue에 둘 칸만 고른다. 값은 장부 그대로이며 IP·비밀값은 장부에도 없다(그래도 IPv4 모양이면 뺀다)."""
+    keep = ("id", "version", "kind", "state", "chat_id", "thread_ts", "created_at", "created_kst", "updated_at",
+            "settled", "asking", "sg_applied", "run")
+    st: Dict[str, Any] = {k: d[k] for k in keep if k in d}
+    st["requester_key"] = _person_key(d.get("requester"))
+    st["steps"] = [{k: s.get(k) for k in ("kst", "tool", "goal", "outcome")} for s in (d.get("steps") or [])[-40:]]
+    ch = d.get("change")
+    if ch:
+        st["change"] = {k: ch.get(k) for k in ("pr", "url", "file", "before", "after", "revisions", "last", "revert_of") if k in ch}
+    if d.get("pr"):
+        st["pr"] = {k: d["pr"].get(k) for k in ("number", "merged")}
+    appr = d.get("approval") or {}
+    if appr:
+        st["approval"] = {"accepted": bool(appr.get("accepted")), "accepted_kst": appr.get("accepted_kst"),
+                          "by_key": _person_key(appr.get("by"))}
+    if d.get("ip"):
+        st["ip"] = {k: d["ip"].get(k) for k in ("registered", "alias", "run", "kst")}
+    if d.get("account"):
+        st["account"] = {"name": d["account"].get("name")}
+    if d.get("cancel"):
+        st["cancel"] = {"changes": (d["cancel"].get("changes") or [])}
+    text = json.dumps(st, ensure_ascii=False)
+    if IPV4.search(text):  # 장부에 IP를 두지 않지만, 혹시 섞이면 단계 글만 비운다
+        st["steps"] = [{"kst": s.get("kst"), "tool": s.get("tool"), "goal": "", "outcome": ""} for s in st["steps"]]
+        for k in ("settled",):
+            if st.get(k) and IPV4.search(json.dumps(st[k], ensure_ascii=False)):
+                st[k] = dict(st[k], summary=IPV4.sub("x.x.x.x", st[k].get("summary", "")))
+    return st
+
+
+def encode(st: Dict[str, Any]) -> str:
+    raw = base64.b64encode(json.dumps(st, ensure_ascii=False, sort_keys=True).encode()).decode()
+    while len(raw) > MAX_INPUT and st.get("steps"):
+        st["steps"] = st["steps"][len(st["steps"]) // 2:] if len(st["steps"]) > 1 else []
+        raw = base64.b64encode(json.dumps(st, ensure_ascii=False, sort_keys=True).encode()).decode()
+    return raw
+
+
+# ---------- 보낸 기록 ----------
+def _synced_path(rid: str) -> Path:
+    p = ledger.home() / "synced"
+    p.mkdir(parents=True, exist_ok=True)
+    return p / f"{rid}.json"
+
+
+def synced_version(rid: str) -> int:
+    try:
+        return int(json.loads(_synced_path(rid).read_text(encoding="utf-8")).get("version") or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _mark_synced(rid: str, version: int) -> None:
+    p = _synced_path(rid)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"version": version, "kst": ledger.kst()}), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _handled_by_fake_report(rid: str) -> bool:
+    """2단계-5 전 요청은 가짜 ops-report가 이미 결과물을 냈다. 다시 보내지 않는다."""
+    try:
+        return bool(json.loads((ledger.home() / "report" / f"{rid}.json").read_text(encoding="utf-8")).get("posted"))
+    except (OSError, ValueError):
+        return False
+
+
+# ---------- 보내기 ----------
+def send(rid: str) -> str:
+    """지금 장부를 한 번 보낸다. 결과: sent | skip | fail:<이유>"""
+    d = ledger.load(rid)
+    if not d:
+        return "skip"
+    version = int(d.get("version") or 0)
+    if version <= synced_version(rid) or _handled_by_fake_report(rid):
+        return "skip"
+    st = snapshot(d)
+    try:
+        code, body = ghapp.exec_api("POST", f"/repos/{{repo}}/actions/workflows/{WORKFLOW}/dispatches",
+                                    {"ref": "main", "inputs": {"request_id": rid, "version": str(version), "snapshot": encode(st)}})
+    except Exception as e:  # 네트워크·키 오류. 메시지에 토큰은 없다
+        return f"fail:{type(e).__name__}"
+    if code in (200, 204):
+        _mark_synced(rid, version)
+        return "sent"
+    return f"fail:HTTP {code}"
+
+
+def enqueue(rid: str, _data: Any = None) -> None:
+    with _lock:
+        _pending.setdefault(rid, 0.0)
+        _lock.notify()
+
+
+def _rescan() -> None:
+    for d in ledger.all_requests():
+        rid = d.get("id", "")
+        if int(d.get("version") or 0) > synced_version(rid) and not _handled_by_fake_report(rid):
+            enqueue(rid)
+
+
+def _worker() -> None:
+    last_scan = time.time()
+    while True:
+        with _lock:
+            now = time.time()
+            due = [r for r, t in _pending.items() if t <= now]
+            for r in due:
+                _pending.pop(r, None)
+            if not due:
+                nxt = min(list(_pending.values()) + [last_scan + RESCAN_S])
+                _lock.wait(timeout=max(0.5, nxt - now))
+        if time.time() - last_scan >= RESCAN_S:
+            last_scan = time.time()
+            try:
+                _rescan()
+            except Exception:
+                pass
+        for rid in due:
+            result = send(rid)
+            with _lock:
+                if result.startswith("fail"):
+                    n = _tries.get(rid, 0)
+                    _tries[rid] = n + 1
+                    if n < len(RETRY_S):
+                        _pending[rid] = max(_pending.get(rid, 0.0), time.time() + RETRY_S[n])
+                    # 그 뒤는 주기 훑기(RESCAN_S)가 다시 잡는다
+                else:
+                    _tries.pop(rid, None)
+
+
+def start() -> bool:
+    """플러그인 등록 때 한 번. 키가 없으면 False."""
+    global _started
+    if _started or not enabled():
+        return False
+    _started = True
+    ledger.SAVE_HOOKS.append(enqueue)
+    threading.Thread(target=_worker, name="ops-statesync", daemon=True).start()
+    _rescan()  # 죽기 전에 못 보낸 장부
+    return True
+
+
+# ---------- 마감으로 닫힌 요청 ----------
+def _closed_issues() -> List[Dict[str, Any]]:
+    now = time.time()
+    if now - _remote["at"] < REMOTE_TTL_S:
+        return _remote["items"]
+    code, items = ghapp.exec_api("GET", "/repos/{repo}/issues?labels=ops-request&state=closed&sort=updated&direction=desc&per_page=50")
+    _remote.update(at=now, items=items if code == 200 and isinstance(items, list) else [])
+    return _remote["items"]
+
+
+def remote_expired(rid: str) -> Optional[str]:
+    """요청 상태 Issue가 마감으로 닫혔으면 그 결과물 첫 줄."""
+    for it in _closed_issues():
+        if it.get("title") != f"[요청] {rid}":
+            continue
+        m = re.search(r"<!-- ops-state:([A-Za-z0-9+/=]+) -->", it.get("body") or "")
+        try:
+            st = json.loads(base64.b64decode(m.group(1)).decode()) if m else {}
+        except ValueError:
+            st = {}
+        return (st.get("expired") or {}).get("summary")
+    return None
+
+
+def closed_remotely(d: Dict[str, Any]) -> bool:
+    """ops-exec가 마감으로 닫은 요청이면 장부도 닫는다(결과물은 이미 게시됨). 키가 없거나 조회 실패면 False."""
+    if not enabled() or d.get("state") == "settled":
+        return False
+    try:
+        summary = remote_expired(d.get("id", ""))
+    except Exception:
+        return False
+    if not summary:
+        return False
+
+    def fn(x: Dict[str, Any]) -> None:
+        x["asking"] = None
+        ledger.settle(x, "expired", summary)
+    ledger.update(d["id"], fn)
+    return True

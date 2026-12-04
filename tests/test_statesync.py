@@ -1,0 +1,130 @@
+"""장부 사본 보내기(statesync, 2단계-5) 시험. 네트워크 없이 hermes-exec 호출을 흉내 낸다."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_ops_fake as base  # noqa: E402
+
+
+class FakeExec:
+    def __init__(self):
+        self.dispatches, self.closed = [], []
+        self.status = 204
+
+    def api(self, method, path, body=None):
+        if method == "POST" and path.endswith("/actions/workflows/ops-state.yml/dispatches"):
+            self.dispatches.append(body)
+            return self.status, None
+        if method == "GET" and "/issues?" in path:
+            return 200, list(self.closed)
+        raise AssertionError(f"모르는 호출 {method} {path}")
+
+
+def decode(dispatch):
+    return json.loads(base64.b64decode(dispatch["inputs"]["snapshot"]).decode())
+
+
+class StateSyncTest(base.Base):
+    def setUp(self):
+        super().setUp()
+        self.ss = sys.modules["ops_fake_under_test.statesync"]
+        self.gh = sys.modules["ops_fake_under_test.ghapp"]
+        self.fake = FakeExec()
+        self._saved = (self.gh.exec_api, os.environ.get("OPS_GITHUB_EXEC_DIR"))
+        self.gh.exec_api = self.fake.api
+        keydir = Path(tempfile.mkdtemp())
+        (keydir / "key.pem").write_text("x")
+        (keydir / "app.json").write_text("{}")
+        os.environ["OPS_GITHUB_EXEC_DIR"] = str(keydir)
+        self.ss._remote.update(at=0.0, items=[])
+        self.rid = self.ledger.request_id(base.CHAN, base.THREAD)
+
+    def tearDown(self):
+        self.gh.exec_api = self._saved[0]
+        if self._saved[1] is None:
+            os.environ.pop("OPS_GITHUB_EXEC_DIR", None)
+        else:
+            os.environ["OPS_GITHUB_EXEC_DIR"] = self._saved[1]
+        super().tearDown()
+
+    def make(self, **fields):
+        return self.ledger.create(self.rid, kind="access", requester=base.A, chat_id=base.CHAN, thread_ts=base.THREAD, **fields)
+
+    def test_snapshot_uses_people_keys_not_slack_ids(self):
+        self.make()
+
+        def fn(d):
+            d["ip"] = {"registered": True, "alias": "home-mac", "run": "r-1", "kst": "x", "source": "203.0.113.10"}
+            d["approval"] = {"accepted": True, "by": base.A, "accepted_kst": "12-04 12:00:00 KST", "requested_at": "x"}
+            d["steps"].append({"kst": "k", "tool": "t", "goal": "g", "outcome": "o", "extra": "버림"})
+        self.ledger.update(self.rid, fn)
+        st = self.ss.snapshot(self.ledger.load(self.rid))
+        text = json.dumps(st, ensure_ascii=False)
+        self.assertNotIn(base.A, text, "사람 Slack ID는 사본에 넣지 않는다(대응표 key로)")
+        self.assertEqual(st["requester_key"], self.people.find(base.A)["key"])
+        self.assertEqual(st["approval"]["by_key"], st["requester_key"])
+        self.assertEqual(st["ip"], {"registered": True, "alias": "home-mac", "run": "r-1", "kst": "x"})
+        self.assertIsNone(re.search(base.IP_RE_TEXT, text))
+        self.assertEqual(set(st["steps"][0]), {"kst", "tool", "goal", "outcome"})
+        self.assertEqual((st["chat_id"], st["thread_ts"]), (base.CHAN, base.THREAD))
+
+    def test_send_once_per_version_and_resend_after_failure(self):
+        self.make()
+        self.assertEqual(self.ss.send(self.rid), "sent")
+        self.assertEqual(self.ss.send(self.rid), "skip", "같은 버전은 다시 보내지 않는다")
+        d = self.fake.dispatches[0]
+        self.assertEqual((d["ref"], d["inputs"]["request_id"]), ("main", self.rid))
+        self.assertEqual(decode(d)["version"], int(d["inputs"]["version"]))
+        self.ledger.update(self.rid, lambda x: self.ledger.settle(x, "cancelled", "취소"))
+        self.fake.status = 500
+        self.assertTrue(self.ss.send(self.rid).startswith("fail"))
+        self.assertEqual(self.ss.synced_version(self.rid), 1, "실패하면 보낸 것으로 적지 않는다(재시작 뒤 다시 보냄)")
+        self.fake.status = 204
+        self.assertEqual(self.ss.send(self.rid), "sent")
+        self.assertEqual(decode(self.fake.dispatches[-1])["settled"]["outcome"], "cancelled")
+
+    def test_old_requests_handled_by_fake_report_are_not_sent(self):
+        self.make()
+        (Path(self.tmp) / "report").mkdir(exist_ok=True)
+        (Path(self.tmp) / "report" / f"{self.rid}.json").write_text(json.dumps({"posted": {"ts": "1"}}))
+        self.assertEqual(self.ss.send(self.rid), "skip")
+        self.assertEqual(self.fake.dispatches, [])
+
+    def test_save_hook_queues_request(self):
+        self.ledger.SAVE_HOOKS.append(self.ss.enqueue)
+        try:
+            self.ss._pending.clear()
+            self.make()
+            self.assertIn(self.rid, self.ss._pending)
+        finally:
+            self.ledger.SAVE_HOOKS.remove(self.ss.enqueue)
+            self.ss._pending.clear()
+
+    def test_expired_by_ops_exec_closes_ledger(self):
+        self.make()
+        st = {"id": self.rid, "expired": {"kst": "k", "summary": "⌛ 응답 시간 초과 — 변경 0건"}}
+        enc = base64.b64encode(json.dumps(st).encode()).decode()
+        self.fake.closed = [{"title": f"[요청] {self.rid}", "body": f"본문\n<!-- ops-state:{enc} -->"}]
+        d = self.ledger.load(self.rid)
+        self.assertTrue(self.tools._closed(d))
+        d = self.ledger.load(self.rid)
+        self.assertEqual((d["state"], d["settled"]["outcome"]), ("settled", "expired"))
+
+    def test_disabled_without_exec_key(self):
+        os.environ["OPS_GITHUB_EXEC_DIR"] = tempfile.mkdtemp()
+        self.make()
+        self.assertFalse(self.ss.enabled())
+        self.fake.closed = [{"title": f"[요청] {self.rid}", "body": ""}]
+        self.assertFalse(self.tools._closed(self.ledger.load(self.rid)))
+
+
+if __name__ == "__main__":
+    unittest.main()

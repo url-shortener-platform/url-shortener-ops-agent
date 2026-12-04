@@ -34,10 +34,14 @@ ENVF="$BASE/hermes.env"
 # 신원 대응표는 비공개 ops-exec에서 bin/sync-people.py로 받아 읽기 전용으로 연결한다(Hermes는 고칠 수 없음).
 PEOPLE_DIR="$BASE/people"
 [ -f "$PEOPLE_DIR/people.yaml" ] || { echo "신원 대응표 없음: python3 bin/sync-people.py 먼저"; exit 1; }
-# GitHub App 키는 hermes-pr 것만 읽기 전용으로 연결한다(2단계-2). hermes-exec·ops-merge·ops-gate 키는 Hermes에 두지 않는다.
+# GitHub App 키는 hermes-pr(플랫폼 PR, 2단계-2)·hermes-exec(ops-exec workflow 부르기·Issue 읽기, 2단계-5) 것만
+# 폴더 하나씩 읽기 전용으로 연결한다. ops-merge·ops-gate 키는 Hermes에 두지 않는다.
 APP_ARGS=()
 if [ -f "$BASE/github-apps/hermes-pr/key.pem" ]; then
-  APP_ARGS=(-v "$BASE/github-apps/hermes-pr:/opt/github-app:ro" -e OPS_GITHUB_APP_DIR=/opt/github-app)
+  APP_ARGS+=(-v "$BASE/github-apps/hermes-pr:/opt/github-app:ro" -e OPS_GITHUB_APP_DIR=/opt/github-app)
+fi
+if [ -f "$BASE/github-apps/hermes-exec/key.pem" ]; then
+  APP_ARGS+=(-v "$BASE/github-apps/hermes-exec:/opt/github-app-exec:ro" -e OPS_GITHUB_EXEC_DIR=/opt/github-app-exec)
 fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
