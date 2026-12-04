@@ -107,7 +107,8 @@ def pr_body(rid: str, file: str, rows: List[Dict[str, Any]], meta: Dict[str, str
              "요청 번호는 Slack 채널·스레드로 계산한 값이다. 요청 원문·사유는 PR에 넣지 않는다.", ""]
     if revert_of:
         lines += [f"되돌리기 대상: #{revert_of}(병합된 AI 값 PR)의 이전 값으로 돌린다.", ""]
-    lines += ["| 파일 | 키 | 지금 | 바꿀 값 | 동작 | 되돌리기 |", "|---|---|---|---|---|---|"]
+    lines += ["처음 낸 값이다. 고쳐 다시 내면 댓글에 새 값을 적는다(제목·본문은 고치지 않는다).", "",
+              "| 파일 | 키 | 지금 | 바꿀 값 | 동작 | 되돌리기 |", "|---|---|---|---|---|---|"]
     for r in rows:
         lines.append(f"| `{file}` | `{r['key']}` ({r['description']}) | `{json.dumps(r['before'])}` | `{json.dumps(r['after'])}` | "
                      f"{r['action']} | {'가능' if r['reversible'] else '불가(줄일 수 없음)'} |")
@@ -118,9 +119,17 @@ def pr_body(rid: str, file: str, rows: List[Dict[str, Any]], meta: Dict[str, str
     return "\n".join(lines) + "\n"
 
 
-def _title(file: str, rows: List[Dict[str, Any]], revert_of: Optional[int]) -> str:
-    what = ", ".join(f"{r['key']} {json.dumps(r['before'])}→{json.dumps(r['after'])}" for r in rows)
-    return (f"[ops] 되돌리기 #{revert_of}: " if revert_of else "[ops] ") + f"{file.split('/')[0]} {what}"[:200]
+def _title(rid: str, file: str, rows: List[Dict[str, Any]], revert_of: Optional[int]) -> str:
+    """값은 넣지 않는다. 고쳐 다시 내면 값이 바뀌는데, 제목을 고치면 검사가 다시 돈다."""
+    keys = ", ".join(r["key"] for r in rows)
+    return ((f"[ops] 되돌리기 #{revert_of}: " if revert_of else "[ops] ") + f"{file.split('/')[0]} {keys} 변경 · {rid}")[:200]
+
+
+def revision_comment(rid: str, file: str, rows: List[Dict[str, Any]], n: int) -> str:
+    lines = [f"### 고쳐 다시 내기 {n}/{MAX_REVISIONS} · `{rid}`", "", "검사 거절 이유를 반영해 값을 다시 냈다. 지금 PR 값은 아래가 기준이다(본문 표는 처음 낸 값).", "",
+             "| 파일 | 키 | main | 다시 낸 값 | 동작 |", "|---|---|---|---|---|"]
+    lines += [f"| `{file}` | `{r['key']}` | `{json.dumps(r['before'])}` | `{json.dumps(r['after'])}` | {r['action']} |" for r in rows]
+    return "\n".join(lines) + "\n"
 
 
 # ---------- 요청 ----------
@@ -170,7 +179,7 @@ def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[
     if st not in (200, 201):
         ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
         return _err("github", f"값 파일을 쓰지 못함(HTTP {st})")
-    st, pr = ghapp.api("POST", "/repos/{repo}/pulls", {"title": _title(file, rows, revert_of), "head": branch, "base": BASE,
+    st, pr = ghapp.api("POST", "/repos/{repo}/pulls", {"title": _title(rid, file, rows, revert_of), "head": branch, "base": BASE,
                                                         "body": pr_body(rid, file, rows, meta, revert_of)})
     if st != 201:
         ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
@@ -229,9 +238,11 @@ def open_value_pr(args: Dict[str, Any], **_kw: Any) -> str:
 # ---------- 2. ops_github_pr_status ----------
 def _latest_runs(sha: str) -> Dict[str, Dict[str, Any]]:
     st, d = ghapp.api("GET", f"/repos/{{repo}}/commits/{sha}/check-runs?per_page=100")
+    """이름마다 가장 최근 run. 같은 커밋에 run이 여럿이면(PR 이벤트가 겹쳐 concurrency가 하나를 취소) 취소되지 않은 것을 먼저 본다."""
     runs: Dict[str, Dict[str, Any]] = {}
+    key = lambda r: (r.get("conclusion") != "cancelled", r["id"])
     for r in (((d or {}).get("check_runs") or []) if st == 200 and isinstance(d, dict) else []):
-        if r["name"] not in runs or r["id"] > runs[r["name"]]["id"]:
+        if r["name"] not in runs or key(r) > key(runs[r["name"]]):
             runs[r["name"]] = r
     return runs
 
@@ -270,6 +281,8 @@ def checks_view(sha: str) -> Dict[str, Any]:
         overall = "passed"
     else:
         overall = "failed"
+    if overall == "failed" and cost and cost.get("level") == "reject":
+        findings.append(_f("G8", "(월 비용)", str(cost.get("reason") or "비용 상한 초과"), None))
     if overall == "failed" and req["C03 Main PR Gate"][1] == "failure":
         findings.append(_f("C03", "(코드 검사)", "C03 Main PR Gate 실패. 값 파일만 바꾼 PR이면 플랫폼 쪽 문제일 수 있음", None))
     return {"overall": overall, "required": {n: (c or s or "missing") for n, (s, c) in req.items()},
@@ -374,10 +387,10 @@ def revise_pr(args: Dict[str, Any], **_kw: Any) -> str:
         if st not in (200, 201):
             return _err("github", f"값 파일을 고치지 못함(HTTP {st})")
         rows = summary_rows(cat, file, current, new)
-        ghapp.api("PATCH", f"/repos/{{repo}}/pulls/{ch['pr']}",
-                  {"title": _title(file, rows, ch.get("revert_of")),
-                   "body": pr_body(rid, file, rows, _surface_meta(cat, file), ch.get("revert_of")) +
-                   f"\n고쳐 다시 내기 {n}/{MAX_REVISIONS}(검사 거절 이유를 반영).\n"})
+        # 제목·본문을 고치면 edited 이벤트로 검사가 한 번 더 돌고 concurrency가 하나를 취소한다(12-04 시험).
+        # 댓글은 pull_request 이벤트를 만들지 않는다. 댓글 실패는 값 변경을 막지 않는다
+        cst, _ = ghapp.api("POST", f"/repos/{{repo}}/issues/{ch['pr']}/comments",
+                           {"body": revision_comment(rid, file, rows, n)})
     except Exception as e:
         return _err("unavailable", f"GitHub 작업 실패({type(e).__name__})")
 
@@ -388,6 +401,7 @@ def revise_pr(args: Dict[str, Any], **_kw: Any) -> str:
         tools._step(d, "ops_github_revise_pr", goal, f"PR #{ch['pr']} 고쳐 다시 내기 {n}/{MAX_REVISIONS}")
     ledger.update(rid, fn)
     return _ok(request_id=rid, pr=ch["pr"], revision=n, revisions_left=MAX_REVISIONS - n, summary=rows,
+               comment="ok" if cst in (200, 201) else f"HTTP {cst}",
                status="checks_pending", next="ops_github_pr_status로 다시 확인")
 
 

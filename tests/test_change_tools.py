@@ -153,6 +153,10 @@ class FakeGitHub:
             out = dict(pr)
             out["head"] = dict(pr["head"], sha=self.branches.get(pr["head"]["ref"]))
             return 200, out
+        m = re.fullmatch(r"issues/(\d+)/comments", p)
+        if m and method == "POST":
+            self.pulls[int(m.group(1))].setdefault("comments", []).append(body["body"])
+            return 201, {}
         m = re.fullmatch(r"pulls/(\d+)/files", p)
         if m:
             pr = self.pulls[int(m.group(1))]
@@ -276,6 +280,44 @@ class ChangeToolsTest(base.Base):
         self.assertEqual(st["final"], "success")
         d = self.ledger.load(rid)
         self.assertEqual((d["state"], d["settled"]["outcome"]), ("settled", "success"))
+
+    def test_revise_comments_instead_of_editing_pr(self):
+        """제목·본문 수정(edited)은 검사를 한 번 더 돌려 run 하나가 취소된다(12-04 시험). 댓글만 단다."""
+        r = self.open_ok(rds_instance_class="db.t4g.small")
+        pr = self.gh.pulls[r["pr"]]
+        title, body = pr["title"], pr["body"]
+        self.assertNotIn("db.t4g.small", title)
+        self.assertIn(r["request_id"], title)
+        self.gh.set_checks(self.head_sha(r["pr"]), dict(ALL_PASS, **{"ops-check": "failure"}))
+        rv = self.call(self.ct.revise_pr, pr=r["pr"], changes={"rds_instance_class": "db.t4g.micro"})
+        self.assertEqual((rv["revision"], rv["comment"]), (1, "ok"))
+        self.assertNotIn("PATCH", [m for m, _ in self.gh.calls])
+        self.assertEqual((pr["title"], pr["body"]), (title, body))
+        self.assertIn("고쳐 다시 내기 1/2", pr["comments"][0])
+        self.assertIn("`\"db.t4g.micro\"`", pr["comments"][0])
+        self.assertIsNone(re.search(base.IP_RE_TEXT, pr["comments"][0]))
+
+    def test_cancelled_duplicate_run_does_not_hide_result(self):
+        """같은 커밋에 run이 둘이고 id가 큰 쪽이 취소면, 취소되지 않은 run의 결론을 본다."""
+        r = self.open_ok()
+        sha = self.head_sha(r["pr"])
+        self.gh.set_checks(sha, dict(ALL_PASS, **{"ops-check": "failure"}))
+        self.gh.checks[sha].append({"id": 99999, "name": "ops-check", "status": "completed", "conclusion": "cancelled"})
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual((st["checks"], st.get("final")), ("failed", None))
+
+    def test_cost_reject_is_a_finding(self):
+        r = self.open_ok(rds_instance_class="db.t4g.small")
+        self.gh.set_checks(self.head_sha(r["pr"]), dict(ALL_PASS, **{"ops-check": "failure", "비용 검사(Infracost)": "failure"}),
+                           cost={"level": "reject", "delta_usd": 50.37, "reason": "월 +$50.37: $50 초과라 거절"})
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual([(f["rule"], f["field"]) for f in st["findings"]], [("G8", "(월 비용)")])
+        self.assertIn("$50.37", st["findings"][0]["reason"])
+
+    def test_merge_deadline_shows_date(self):
+        self.assertRegex(self.ct.waits.deadline_kst({"since": "2026-12-04T02:34:00+00:00", "limit_min": 1440}),
+                         r"^12-05 11:34$")
+        self.assertEqual(self.ct.waits.deadline_kst({"since": "2026-12-04T02:34:00+00:00", "limit_min": 30}), "12:04")
 
     def test_value_findings_come_from_annotations(self):
         r = self.open_ok(rds_allocated_storage=30)

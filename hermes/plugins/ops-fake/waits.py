@@ -61,7 +61,11 @@ def hhmm(t: dt.datetime) -> str:
 
 
 def deadline_kst(asking: Dict[str, Any]) -> str:
-    return hhmm(deadline(asking))
+    """마감 시각. 시작한 날과 날짜가 다르면(예: 병합 대기 24시간) 날짜를 붙인다(12-04 시험: "마감 11:34"가 오늘로 읽혔다)."""
+    end = deadline(asking)
+    if end.astimezone(ledger.KST).date() != ledger.parse(asking["since"]).astimezone(ledger.KST).date():
+        return end.astimezone(ledger.KST).strftime("%m-%d %H:%M")
+    return hhmm(end)
 
 
 def expired_summary(asking: Optional[Dict[str, Any]]) -> str:
