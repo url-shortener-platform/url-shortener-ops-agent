@@ -14,6 +14,7 @@
   cleanup          남은 시험 PR을 닫고 브랜치를 지운다
   --base main      main 재시험(⑤, 클래식 승인 0 직후 ②③⑥): setup은 ok·owned 2개만 열고, owned는 되돌릴 수 있는
                    rds_instance_class만 바꾼다(저장공간은 늘리기만이라 잘못 병합되면 되돌릴 수 없음). attack --only 2,3,6
+2단계-6 뒤로 ops-merge 키는 Actions 환경에만 있다(결정 3). 다시 쓰려면 App에서 새 키를 만들어 시험 동안만 둔다.
 기록: ~/.local/share/ops-agent/lock-test/state.json(main은 state-main.json), results.jsonl
 """
 from __future__ import annotations

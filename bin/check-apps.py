@@ -5,6 +5,8 @@
 
 확인: 키 파일 0600·폴더 0700, App 권한이 설계표와 정확히 같음, 웹후크 이벤트 없음, 조직에 한 번만 설치,
 "선택한 저장소만" 설치, 설치 저장소가 표와 같음(설치 토큰으로 조회 후 즉시 폐기), 저장소 안에 키 파일 없음.
+ops-merge는 키를 GitHub Actions 환경에만 둔다(2단계-6 결정 3). 이 Mac에 키가 없어야 통과이고, App 권한은 사용자 gh 로그인으로 읽은 App 정보로,
+키 보관은 환경 secret 이름(값은 읽을 수 없음)으로 확인한다. 설치 저장소는 키가 없어 여기서 보지 않는다.
 토큰과 키는 출력하지 않는다. 종료 코드: 0 통과, 1 실패
 """
 from __future__ import annotations
@@ -21,19 +23,27 @@ sys.path.insert(0, str(ROOT / "bin"))
 import github_apps as ga  # noqa: E402
 
 Row = Tuple[bool, str]
+PLATFORM = "url-shortener-platform/url-shortener-eks-platform"
+ACTIONS_ONLY = {"ops-merge": (PLATFORM, "ops-merge", "OPS_MERGE_PRIVATE_KEY")}  # 역할: (저장소, 환경, secret)
+
+
+def app_rows(role: str, app: Dict) -> List[Row]:
+    want = ga.ROLES[role]["permissions"]
+    return [
+        (app.get("permissions") == want,
+         f"{role}: App 권한이 설계표와 같음 {'' if app.get('permissions') == want else '— 지금 ' + json.dumps(app.get('permissions'), sort_keys=True)}"),
+        ("workflows" not in (app.get("permissions") or {}), f"{role}: workflows 권한 없음"),
+        (not app.get("events"), f"{role}: 웹후크 이벤트 구독 없음"),
+        ((app.get("owner") or {}).get("login") == ga.ORG, f"{role}: 소유자가 조직 {ga.ORG}"),
+    ]
 
 
 def judge_app(role: str, app: Optional[Dict], installs: Optional[List[Dict]], repos: Optional[List[str]]) -> List[Row]:
     r = ga.ROLES[role]
     want = r["permissions"]
-    rows: List[Row] = []
     if not isinstance(app, dict):
         return [(False, f"{role}: 키로 App 조회 실패")]
-    rows.append((app.get("permissions") == want,
-                 f"{role}: App 권한이 설계표와 같음 {'' if app.get('permissions') == want else '— 지금 ' + json.dumps(app.get('permissions'), sort_keys=True)}"))
-    rows.append(("workflows" not in (app.get("permissions") or {}), f"{role}: workflows 권한 없음"))
-    rows.append((not app.get("events"), f"{role}: 웹후크 이벤트 구독 없음"))
-    rows.append(((app.get("owner") or {}).get("login") == ga.ORG, f"{role}: 소유자가 조직 {ga.ORG}"))
+    rows = app_rows(role, app)
     if installs is None:
         return rows + [(False, f"{role}: 설치 목록 조회 실패")]
     mine = [i for i in installs if (i.get("account") or {}).get("login") == ga.ORG]
@@ -69,7 +79,33 @@ def repo_has_no_keys() -> Row:
     return (not bad and not hits, f"저장소에 키 파일·키 내용 없음{'' if not (bad or hits) else ' — ' + ','.join(bad + hits)}")
 
 
+def check_actions_only(role: str) -> List[Row]:
+    repo, env, secret = ACTIONS_ONLY[role]
+    d = ga.role_dir(role)
+    rows: List[Row] = [
+        (not (d / "key.pem").exists(), f"{role}: 이 Mac에 키 없음(Actions 환경 {env}에만)"),
+        ((d / "app.json").exists(), f"{role}: App 정보(app.json) 있음"),
+    ]
+    if not (d / "app.json").exists():
+        return rows
+    meta = json.loads((d / "app.json").read_text(encoding="utf-8"))
+    got = subprocess.run(["gh", "api", f"apps/{meta.get('slug')}"], capture_output=True, text=True)  # 비공개 App: 사용자 gh 로그인으로 조회
+    try:
+        app = json.loads(got.stdout) if got.returncode == 0 else None
+    except ValueError:
+        app = None
+    if not isinstance(app, dict) or app.get("id") != meta.get("id"):
+        return rows + [(False, f"{role}: App 정보 조회 실패(gh 로그인 확인)")]
+    rows += app_rows(role, app)
+    out = subprocess.run(["gh", "api", f"repos/{repo}/environments/{env}/secrets", "-q", ".secrets[].name"],
+                         capture_output=True, text=True)
+    rows.append((out.returncode == 0 and secret in out.stdout.split(), f"{role}: 환경 {env}에 {secret} 있음(값은 읽지 않음)"))
+    return rows
+
+
 def check_role(role: str) -> List[Row]:
+    if role in ACTIONS_ONLY:
+        return check_actions_only(role)
     rows = key_rows(role)
     d = ga.role_dir(role)
     if not (d / "key.pem").exists() or not (d / "app.json").exists():
