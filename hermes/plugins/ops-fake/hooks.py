@@ -51,9 +51,25 @@ def _open_request() -> Optional[str]:
     return rid if d and d.get("state") != "settled" else None
 
 
+def _open_for_clarify() -> Optional[str]:
+    """요청이 열리기 전의 추가 질문(예: "RDS 저장공간 좀 늘려줘"에 몇 GB인지 묻기)이면 값 변경 요청을 먼저 연다.
+    그래야 답이 없거나 그 사이 Hermes가 다시 떠도 장부·요청 상태 Issue가 남고, ops-sweep이 시간 초과 결과물로 닫는다(12-04 시험 C).
+    이미 끝난 요청이 있는 스레드나 요청 권한이 없는 발신자면 열지 않는다."""
+    rid = _thread_rid()
+    if not rid or ledger.load(rid):
+        return None
+    from . import changetools, tools  # 순환 import를 피한다
+    d, err = tools._open(rid, context.get(), changetools.KIND_VALUE)
+    if err or not d:
+        return None
+    ledger.update(rid, lambda x: x.setdefault("steps", []).append(
+        {"kst": ledger.kst(), "tool": "clarify", "goal": "", "outcome": "추가 질문 전에 요청 열림"}))
+    return rid
+
+
 def _clarify_started() -> None:
     """추가 질문을 띄우기 직전: 이제 버튼 답을 기다린다고 장부에 적는다(제한은 Hermes clarify_timeout)."""
-    rid, limit = _open_request(), waits.clarify_limit_min()
+    rid, limit = _open_request() or _open_for_clarify(), waits.clarify_limit_min()
     if rid and limit > 0:
         ledger.update(rid, lambda d: waits.start(d, "clarify", limit) if d.get("state") != "settled" else None)
 

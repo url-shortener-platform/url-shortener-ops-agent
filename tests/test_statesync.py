@@ -16,12 +16,15 @@ import test_ops_fake as base  # noqa: E402
 
 class FakeExec:
     def __init__(self):
-        self.dispatches, self.closed = [], []
+        self.dispatches, self.closed, self.sweeps = [], [], []
         self.status = 204
 
     def api(self, method, path, body=None):
         if method == "POST" and path.endswith("/actions/workflows/ops-state.yml/dispatches"):
             self.dispatches.append(body)
+            return self.status, None
+        if method == "POST" and path.endswith("/actions/workflows/ops-sweep.yml/dispatches"):
+            self.sweeps.append(body)
             return self.status, None
         if method == "GET" and "/issues?" in path:
             return 200, list(self.closed)
@@ -124,6 +127,26 @@ class StateSyncTest(base.Base):
         self.assertFalse(self.ss.enabled())
         self.fake.closed = [{"title": f"[요청] {self.rid}", "body": ""}]
         self.assertFalse(self.tools._closed(self.ledger.load(self.rid)))
+
+    def test_kick_sweep_only_while_synced_request_open(self):
+        self.assertEqual(self.ss.kick_sweep(), "idle", "요청이 없으면 부르지 않는다(Actions 시간)")
+        self.make()
+        self.assertEqual(self.ss.kick_sweep(), "idle", "Issue로 보내기 전 요청은 아직 대상이 아니다")
+        self.assertEqual(self.ss.send(self.rid), "sent")
+        self.assertEqual(self.ss.kick_sweep(), "sent")
+        self.assertEqual(self.fake.sweeps, [{"ref": "main"}])
+        self.ledger.update(self.rid, lambda x: self.ledger.settle(x, "cancelled", "취소"))
+        self.assertEqual(self.ss.kick_sweep(), "idle")
+
+    def test_kick_sweep_closes_remotely_expired_ledger_without_calling(self):
+        self.make()
+        self.ss.send(self.rid)
+        st = {"id": self.rid, "expired": {"kst": "k", "summary": "⌛ 응답 시간 초과 — 변경 0건"}}
+        enc = base64.b64encode(json.dumps(st).encode()).decode()
+        self.fake.closed = [{"title": f"[요청] {self.rid}", "body": f"<!-- ops-state:{enc} -->"}]
+        self.assertEqual(self.ss.kick_sweep(), "idle")
+        self.assertEqual(self.fake.sweeps, [])
+        self.assertEqual(self.ledger.load(self.rid)["settled"]["outcome"], "expired")
 
 
 if __name__ == "__main__":

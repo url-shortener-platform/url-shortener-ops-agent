@@ -477,12 +477,35 @@ class WaitsTest(Base):
         self.assertIsNone(d.get("asking"))
         self.assertNotEqual(d["state"], "settled")
 
-    def test_clarify_without_request_or_with_bad_result(self):
-        # 열린 요청이 없는 스레드(조회 등)에서는 아무것도 만들지 않는다
+    def test_clarify_before_request_opens_value_request(self):
+        # 요청이 열리기 전의 추가 질문은 값 변경 요청을 먼저 연다(재시작돼도 기록이 남아 마감 처리된다, 12-04 시험 C)
         self.assertIsNone(self.hooks.pre_tool_call(tool_name="clarify", args={}, tool_call_id="c1"))
+        d = self.ledger.load(self.rid())
+        self.assertEqual((d["kind"], d["requester"], d["asking"]["what"]), ("value-pr", A, "clarify"))
+        self.assertEqual(d["steps"][0]["outcome"], "추가 질문 전에 요청 열림")
         self.hooks.post_tool_call(tool_name="clarify", args={}, result=clarify_result("timed_out"), tool_call_id="c1")
+        d = self.ledger.load(self.rid())
+        self.assertEqual((d["state"], d["settled"]["outcome"]), ("settled", "expired"))
+        # 끝난 요청이 있는 스레드에서는 다시 열지 않는다
+        self.hooks.pre_tool_call(tool_name="clarify", args={}, tool_call_id="c2")
+        self.assertEqual(self.ledger.load(self.rid())["state"], "settled")
+
+    def test_clarify_answered_then_value_pr_uses_same_request(self):
+        self.hooks.pre_tool_call(tool_name="clarify", args={}, tool_call_id="c1")
+        self.hooks.post_tool_call(tool_name="clarify", args={}, result=clarify_result("submitted"), tool_call_id="c1")
+        ct = sys.modules["ops_fake_under_test.changetools"]
+        rid, data, err = ct._request({}, ct.KIND_VALUE)
+        self.assertIsNone(err, "질문으로 연 요청에서 값 PR을 이어서 열 수 있다")
+        self.assertEqual((rid, data["kind"]), (self.rid(), "value-pr"))
+        self.assertIsNone(data.get("asking"))
+
+    def test_clarify_by_non_requester_opens_nothing(self):
+        self.actor = "U0NOBODY00"
+        self.assertIsNone(self.hooks.pre_tool_call(tool_name="clarify", args={}, tool_call_id="c1"))
         self.assertIsNone(self.ledger.load(self.rid()))
-        # 결과가 JSON이 아니어도 예외 없이 지나간다(닫기는 가짜 ops-report의 마감 판정에 맡긴다)
+
+    def test_clarify_with_bad_result(self):
+        # 결과가 JSON이 아니어도 예외 없이 지나간다(닫기는 ops-sweep의 마감 판정에 맡긴다)
         self.call("ops_aws_get_service", target="infra", kind="change", goal="1/7")
         self.hooks.pre_tool_call(tool_name="clarify", args={}, tool_call_id="c2")
         self.hooks.post_tool_call(tool_name="clarify", args={}, result="not json", tool_call_id="c2")

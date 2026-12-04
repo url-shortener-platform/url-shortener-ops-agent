@@ -6,7 +6,10 @@
 - 사본은 허용한 칸만 담는다. Slack 사람 ID 대신 신원 대응표 key, IP 등록은 별칭·실행 번호만.
 - 보낸 버전은 synced/<id>.json에 적는다. Hermes가 보내기 전에 죽었으면 다시 뜰 때 덜 보낸 장부를 다시 보낸다.
 - 같은 요청의 사본은 늘 전체 상태다. workflow는 Issue보다 낮은 버전을 무시하므로 순서가 뒤바뀌어도 된다.
-- 마감으로 닫힌 요청(Issue의 expired)은 툴이 확인할 때 장부에도 닫힘으로 적는다(closed_remotely).
+- 마감으로 닫힌 요청(Issue의 expired)은 툴이 확인할 때와 아래 깨우기 때 장부에도 닫힘으로 적는다(closed_remotely).
+- 열린 요청(Issue가 있는 것)이 있는 동안 5분마다 ops-exec의 `ops-sweep.yml`을 부른다(kick_sweep). GitHub 예약 실행은
+  늦거나 빠질 수 있어(12-04: private 저장소에서 4시간 동안 0회) 마감 처리를 cron에만 맡기지 않는다. cron은 1시간 예비다.
+  열린 요청이 없으면 부르지 않아 Actions 시간을 쓰지 않는다.
 - hermes-exec 키가 없으면(시험·키 연결 전) 아무것도 하지 않는다.
 """
 from __future__ import annotations
@@ -23,6 +26,8 @@ from typing import Any, Dict, List, Optional
 from . import ghapp, ledger, people
 
 WORKFLOW = "ops-state.yml"
+SWEEP_WORKFLOW = "ops-sweep.yml"
+SWEEP_S = 300           # 열린 요청이 있을 때 ops-sweep을 부르는 간격(마감 판정 단위와 같다)
 MAX_INPUT = 60_000      # workflow_dispatch 입력 합계 상한(65,535자) 아래로
 RETRY_S = (5, 15, 60)   # 실패하면 이 간격으로 다시, 그 뒤는 주기 훑기(RESCAN_S)가 맡는다
 RESCAN_S = 60
@@ -149,7 +154,7 @@ def _rescan() -> None:
 
 
 def _worker() -> None:
-    last_scan = time.time()
+    last_scan = last_sweep = time.time()
     while True:
         with _lock:
             now = time.time()
@@ -157,12 +162,18 @@ def _worker() -> None:
             for r in due:
                 _pending.pop(r, None)
             if not due:
-                nxt = min(list(_pending.values()) + [last_scan + RESCAN_S])
+                nxt = min(list(_pending.values()) + [last_scan + RESCAN_S, last_sweep + SWEEP_S])
                 _lock.wait(timeout=max(0.5, nxt - now))
         if time.time() - last_scan >= RESCAN_S:
             last_scan = time.time()
             try:
                 _rescan()
+            except Exception:
+                pass
+        if time.time() - last_sweep >= SWEEP_S:
+            last_sweep = time.time()
+            try:
+                kick_sweep()
             except Exception:
                 pass
         for rid in due:
@@ -230,3 +241,25 @@ def closed_remotely(d: Dict[str, Any]) -> bool:
         ledger.settle(x, "expired", summary)
     ledger.update(d["id"], fn)
     return True
+
+
+# ---------- 마감 처리 깨우기 ----------
+def open_synced() -> List[Dict[str, Any]]:
+    """Issue로 보낸 적 있고 장부가 아직 열린 요청(2단계-5 전 요청은 뺀다)."""
+    return [d for d in ledger.all_requests()
+            if d.get("state") != "settled" and synced_version(d.get("id", "")) > 0 and not _handled_by_fake_report(d.get("id", ""))]
+
+
+def kick_sweep() -> str:
+    """열린 요청이 있으면 ops-sweep을 한 번 부른다. 결과: idle | sent | fail:<이유>
+    마감으로 이미 닫힌 요청은 먼저 장부도 닫아(closed_remotely) 다시 부를 이유에서 뺀다."""
+    if not enabled():
+        return "idle"
+    live = [d for d in open_synced() if not closed_remotely(d)]
+    if not live:
+        return "idle"
+    try:
+        code, _ = ghapp.exec_api("POST", f"/repos/{{repo}}/actions/workflows/{SWEEP_WORKFLOW}/dispatches", {"ref": "main"})
+    except Exception as e:
+        return f"fail:{type(e).__name__}"
+    return "sent" if code in (200, 204) else f"fail:HTTP {code}"
