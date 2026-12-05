@@ -41,7 +41,7 @@
 
 | 시험 | 결과 | 시각 | 근거 |
 |---|---|---|---|
-| 플랫폼 PR 72 | `terraform/dns`(레코드)·`terraform/dns/zone`(하위 존·위임)·`terraform/modules/dns_values`(검증), 카탈로그·`catalog.py` 규칙, ops-check 연결 | 01:33 | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/72 |
+| 플랫폼 PR 72 | `terraform/dns`(레코드)·`terraform/dns/zone`(하위 존·위임)·`terraform/modules/dns_values`(검증), 카탈로그·`catalog.py` 규칙, ops-check 연결 | 01:35 | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/72 |
 | 로컬·CI 시험 | Python 49, DNS 검증 모듈 10(정상 2·나쁜 값 8), 레코드 root 3(가짜 provider plan), validate 2 모두 통과 ✅ | 01:37 | PR 72 검사 |
 | PR 72 ops-check | 1회성 V1(base 카탈로그에 DNS 값 파일 없음) 1건. 나머지 검사 통과 | 01:37 | PR 72 |
 | 시험 PR 73~76 | 정상(A 별칭·CNAME·TXT) 통과, NS·IP·존 밖 이름·외부 CNAME 거절 ✅. 닫고 브랜치 삭제 | 01:39 | PR 72 댓글 |
