@@ -449,6 +449,9 @@ class ChangeToolsTest(base.Base):
         self.assertEqual(r["error"], "rejected")
         self.assertIn("되돌릴 수 없는 값", r["findings"][0]["reason"])
         self.assertEqual(len(self.gh.pulls), 1)
+        d = self.ledger.load(self.ledger.request_id(base.CHAN, base.THREAD))
+        self.assertEqual((d["kind"], d["state"], d["settled"]["outcome"]), ("revert-pr", "settled", "rejected"))
+        self.assertIn("되돌릴 수 없는 값", d["settled"]["summary"])
 
     def test_revert_of_human_pr_is_rejected(self):
         src = self._merged_bot_pr({"rds_instance_class": "db.t3.small"})

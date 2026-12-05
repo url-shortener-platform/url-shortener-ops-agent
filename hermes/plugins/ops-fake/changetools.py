@@ -206,6 +206,15 @@ def _rejected(rid: Optional[str], findings: List[Dict[str, Any]], goal: str, too
                 findings=findings, pr_opened=False)
 
 
+def _revert_rejected(rid: Optional[str], findings: List[Dict[str, Any]], goal: str) -> str:
+    """되돌리기 거절은 고쳐 다시 낼 값이 없는 최종 결과다. 15분 뒤 '시간 초과'가 아니라 바로 거절로 닫는다(2단계-8 R4 시연)."""
+    out = _rejected(rid, findings, goal, "ops_github_open_revert_pr")
+    if rid and ledger.load(rid):
+        why = "; ".join(f"{f.get('field')}: {f.get('reason')}" for f in findings)[:200]
+        ledger.update(rid, lambda d: ledger.settle(d, "rejected", f"🚫 거절: 되돌리기 — {why}. 변경 0건"))
+    return out
+
+
 # ---------- 1. ops_github_open_value_pr ----------
 def open_value_pr(args: Dict[str, Any], **_kw: Any) -> str:
     goal, file, changes = args.get("goal", ""), args.get("file"), args.get("changes")
@@ -489,18 +498,16 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
     try:
         st, pr = ghapp.api("GET", f"/repos/{{repo}}/pulls/{src}")
         if st != 200:
-            return _rejected(rid, [_f("R4", "source_pr", "PR을 찾지 못함", None)], goal, "ops_github_open_revert_pr")
+            return _revert_rejected(rid, [_f("R4", "source_pr", "PR을 찾지 못함", None)], goal)
         if not pr.get("merged") or (pr.get("base") or {}).get("ref") != BASE:
-            return _rejected(rid, [_f("R4", "source_pr", f"{BASE}에 병합된 PR만 되돌린다", None)], goal, "ops_github_open_revert_pr")
+            return _revert_rejected(rid, [_f("R4", "source_pr", f"{BASE}에 병합된 PR만 되돌린다", None)], goal)
         if (pr.get("user") or {}).get("login") != ghapp.bot_login():
-            return _rejected(rid, [_f("R4", "source_pr", "AI가 연 값 PR만 되돌린다. 사람이 연 PR은 사람이 되돌린다", None)], goal,
-                             "ops_github_open_revert_pr")
+            return _revert_rejected(rid, [_f("R4", "source_pr", "AI가 연 값 PR만 되돌린다. 사람이 연 PR은 사람이 되돌린다", None)], goal)
         cat = load_catalog()
         st, files = ghapp.api("GET", f"/repos/{{repo}}/pulls/{src}/files?per_page=100")
         names = [f["filename"] for f in files or []]
         if len(names) != 1 or path_findings(cat, names[0]):
-            return _rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다", names)], goal,
-                             "ops_github_open_revert_pr")
+            return _revert_rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다", names)], goal)
         file, merge_sha = names[0], pr["merge_commit_sha"]
         st, commit = ghapp.api("GET", f"/repos/{{repo}}/commits/{merge_sha}")
         parent = commit["parents"][0]["sha"]
@@ -517,7 +524,7 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
             elif current.get(k) != after.get(k):
                 found.append(_f("R4", k, f"#{src} 병합 뒤 값이 다시 바뀜. 되돌리기 대신 새 값 변경 요청으로", None))
         if found:
-            return _rejected(rid, found, goal, "ops_github_open_revert_pr")
+            return _revert_rejected(rid, found, goal)
         new = dict(current)
         for k in set(before) | set(after):
             if before.get(k) != after.get(k):
@@ -527,7 +534,7 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
                     new.pop(k, None)
         found = value_findings(cat, file, current, new)
         if found:
-            return _rejected(rid, found, goal, "ops_github_open_revert_pr")
+            return _revert_rejected(rid, found, goal)
         if new == current:
             return _err("no_change", "이미 이전 값과 같음")
         return _open_pr(rid, KIND_REVERT, cat, file, current, new, goal, revert_of=src)
