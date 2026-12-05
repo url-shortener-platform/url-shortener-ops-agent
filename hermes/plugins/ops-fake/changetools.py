@@ -61,6 +61,9 @@ def path_findings(cat: Dict[str, Any], file: str) -> List[Dict[str, Any]]:
         return [_f("V1", file, "카탈로그에 없는 값 파일", sorted(cat["surfaces"]))]
     if not oc.any_match(file, (scope.get("allowed") or {}).get(BASE) or []):
         return [_f("S3", file, f"base {BASE}에서 허용되지 않은 경로", sorted(cat["surfaces"]))]
+    if any((k or {}).get("type") == "object" for k in (cat["surfaces"][file].get("keys") or {}).values()):
+        # DNS 레코드 묶음은 apply 연결(apply.yml·화면 승인 클릭)과 함께 4단계 DNS 툴로 연다. 값 변경 툴로는 열지 않는다.
+        return [_f("P2", file, "DNS 레코드 값 파일은 아직 에이전트가 바꾸지 않음(4단계 DNS 툴)", None)]
     return []
 
 

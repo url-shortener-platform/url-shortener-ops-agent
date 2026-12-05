@@ -41,6 +41,23 @@ surfaces:
         maximum: 100
         grow_only: true
         reversible: false
+  terraform/dns/surface.auto.tfvars.json:
+    format: json
+    root: dns
+    approval: none
+    apply: none
+    keys:
+      dns_records:
+        action: dns_records
+        description: ops.bidservice.store 하위 존 레코드
+        type: object
+        records: dns
+        max_items: 20
+        record_types: [A, CNAME, TXT]
+        alias_targets: [traefik-nlb]
+        cname_suffix: .bidservice.store
+        ttl_min: 60
+        ttl_max: 86400
 scope:
   app_logins: ['url-shortener-hermes-pr[bot]']
   forbidden:
@@ -50,6 +67,7 @@ scope:
   allowed:
     main:
       - terraform/surface.auto.tfvars.json
+      - terraform/dns/surface.auto.tfvars.json
       - ops/requests/**
 cost:
   approve_over_usd: 10
@@ -301,6 +319,19 @@ class ChangeToolsTest(base.Base):
         self.assertEqual(blocked["action"], "block")
         self.assertEqual(self.gh.pulls, {})
         self.assertEqual([b for b in self.gh.branches if b != "main"], [])
+
+    def test_dns_records_are_not_opened_until_stage4(self):
+        dns = "terraform/dns/surface.auto.tfvars.json"
+        self.gh.commits["c0"]["files"][dns] = json.dumps({"dns_records": {}})
+        r = self.call(self.ct.open_value_pr, file=dns,
+                      changes={"dns_records": {"status": {"type": "A", "value": "traefik-nlb"}}})
+        self.assertEqual(r["error"], "rejected", r)
+        self.assertTrue(any(f["rule"] == "P2" and "4단계" in f["reason"] for f in r["findings"]), r)
+        self.assertEqual(self.gh.pulls, {})
+        # 사본의 DNS 규칙도 플랫폼과 같은 판정(NS 거절)을 낸다
+        cat = self.ct.oc.parse_yaml(CATALOG)
+        bad = self.ct.oc.validate(self.ct.oc.schema_for(cat, dns), {"dns_records": {"x": {"type": "NS", "value": "a.b"}}})
+        self.assertTrue(any("레코드 종류" in f["reason"] for f in bad), bad)
 
     def test_shrink_and_type_are_rejected_before_pr(self):
         self.gh.commits["c0"]["files"][TF] = json.dumps({"rds_instance_class": "db.t3.micro", "rds_allocated_storage": 40})
