@@ -20,6 +20,7 @@ from . import ghapp, ledger, opscatalog as oc, tools, waits
 KIND_VALUE, KIND_REVERT = "value-pr", "revert-pr"
 BASE = "main"
 MAX_REVISIONS = 2
+MAX_REBUILDS = 3          # main과 충돌해 다시 만들기(같은 요청에서 되풀이 방지)
 REQUIRED = ("ops-scope", "ops-check", "C03 Main PR Gate")           # dev·main 룰셋의 필수 검사와 같은 이름
 FINDING_RUNS = ("ops-scope", "값 검사(스키마·늘리기만·terraform)", "비용 검사(Infracost)")
 CHECKS_WAIT_MIN = 30      # 검사 결과를 기다리는 한도
@@ -289,6 +290,54 @@ def checks_view(sha: str) -> Dict[str, Any]:
             "findings": findings, "cost": cost}
 
 
+def rebuild_branch(rid: str, ch: Dict[str, Any]) -> Dict[str, Any]:
+    """AI PR이 main과 충돌하면(같은 값 파일의 다른 PR이 먼저 병합됨) 자기 브랜치를 최신 main 위에 같은 변경으로 다시 만든다.
+
+    바꾸려던 키만 최신 main 값 위에 다시 얹는다. 그 키가 main에서 이미 달라졌으면(누가 같은 키를 바꿈) 다시 만들지 않고
+    사람에게 넘긴다. 커밋은 git data API로 한 번에 만들어 브랜치를 옮긴다(중간에 빈 PR 상태가 생기지 않게).
+    돌려주는 값: {"rebuilt": True, before, after} 또는 {"findings": [...]} 또는 {"error": "..."}."""
+    cat = load_catalog()
+    file, before, after = ch["file"], ch.get("before") or {}, ch.get("after") or {}
+    current = _parse(cat, file, ghapp.get_file(file, BASE)[0] or "{}")
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    moved = [k for k in changed if current.get(k) != before.get(k)]
+    if moved:
+        return {"findings": [_f("P2", k, "PR을 연 뒤 main에서 같은 키가 바뀜. 다시 만들지 않고 사람이 판단", None) for k in moved]}
+    new = dict(current)
+    for k in changed:
+        if k in after:
+            new[k] = after[k]
+        else:
+            new.pop(k, None)
+    found = value_findings(cat, file, current, new)
+    if found:
+        return {"findings": found}
+    if new == current:
+        return {"error": "main에 이미 같은 값이 들어가 바꿀 것이 없음"}
+    main_sha = ghapp.branch_sha(BASE)
+    st, commit = ghapp.api("GET", f"/repos/{{repo}}/git/commits/{main_sha}")
+    if st != 200:
+        return {"error": f"main 커밋을 읽지 못함(HTTP {st})"}
+    st, tree = ghapp.api("POST", "/repos/{repo}/git/trees", {"base_tree": commit["tree"]["sha"], "tree": [
+        {"path": file, "mode": "100644", "type": "blob", "content": _render(cat, file, new)}]})
+    if st != 201:
+        return {"error": f"트리를 만들지 못함(HTTP {st})"}
+    n = int(ch.get("rebuilds", 0)) + 1
+    st, c = ghapp.api("POST", "/repos/{repo}/git/commits", {"message": f"ops: {rid} 최신 main 기준으로 다시 만들기 {n}",
+                                                            "tree": tree["sha"], "parents": [main_sha]})
+    if st != 201:
+        return {"error": f"커밋을 만들지 못함(HTTP {st})"}
+    st, _ = ghapp.api("PATCH", f"/repos/{{repo}}/git/refs/heads/{ch['branch']}", {"sha": c["sha"], "force": True})
+    if st != 200:
+        return {"error": f"브랜치를 옮기지 못함(HTTP {st})"}
+    rows = summary_rows(cat, file, current, new)
+    ghapp.api("POST", f"/repos/{{repo}}/issues/{ch['pr']}/comments", {"body": "\n".join(
+        [f"최신 main 기준으로 다시 만들었다({n}회). 같은 값 파일의 다른 PR이 먼저 병합되어 충돌했기 때문이다.",
+         "바꾸는 키와 값은 그대로이고, 나머지 값은 지금 main을 따른다. 검사가 다시 돌고 이전 승인은 취소된다.", ""]
+        + [f"- `{r['key']}`: {r['before']} → {r['after']}" for r in rows])})
+    return {"rebuilt": True, "n": n, "before": current, "after": new, "rows": rows}
+
+
 def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     rid, data, err = _mine(args)
     if err:
@@ -299,8 +348,30 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
         if st != 200:
             return _err("github", f"PR을 읽지 못함(HTTP {st})")
         view = checks_view(pr["head"]["sha"])
+        conflict = pr.get("state") == "open" and pr.get("mergeable") is False and pr.get("mergeable_state") == "dirty"
+        rb = None
+        if conflict and not tools._closed(data):
+            if int(ch.get("rebuilds", 0)) >= MAX_REBUILDS:
+                rb = {"error": f"다시 만들기 {MAX_REBUILDS}회를 넘김. 사람이 확인"}
+            else:
+                rb = rebuild_branch(rid, ch)
     except Exception as e:
         return _err("unavailable", f"GitHub 조회 실패({type(e).__name__})")
+    if rb is not None:
+        if rb.get("rebuilt"):
+            def rebuilt(d):
+                c = d["change"]
+                c.update(before=rb["before"], after=rb["after"], rebuilds=rb["n"])
+                waits.start(d, "checks", CHECKS_WAIT_MIN)
+                tools._step(d, "ops_github_pr_status", args.get("goal", ""), f"main과 충돌 → 최신 main 기준으로 다시 만듦({rb['n']})")
+            ledger.update(rid, rebuilt)
+            return _ok(request_id=rid, pr=ch["pr"], url=ch.get("url"), checks="pending", rebuilt=True, summary=rb["rows"],
+                       note="같은 값 파일의 다른 PR이 먼저 병합되어 충돌했다. 최신 main 기준으로 다시 만들었고 검사가 다시 돈다"
+                            "(이전 승인은 취소됨). 이 사실을 한 줄로 알리고 끝낸다. 판정은 ops-report 이어보기로 받는다")
+        ledger.update(rid, lambda d: tools._step(d, "ops_github_pr_status", args.get("goal", ""), "main과 충돌, 다시 만들지 못함"))
+        return _ok(request_id=rid, pr=ch["pr"], url=ch.get("url"), checks=view["overall"], conflict=True,
+                   findings=rb.get("findings") or [], error=rb.get("error"),
+                   note="main과 충돌해 병합할 수 없다. 다시 만들지 못한 이유(findings·error)를 [거절] 서식으로 전하고 사람 판단을 기다린다")
     merged, closed = bool(pr.get("merged")), pr.get("state") == "closed"
     left = MAX_REVISIONS - int(ch.get("revisions", 0))
     final = None

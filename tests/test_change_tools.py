@@ -68,6 +68,7 @@ class FakeGitHub:
         self.annotations = {}  # run id → [annotation]
         self.n = 0
         self.calls = []
+        self.trees = {}
 
     def _commit(self, parent, files):
         self.n += 1
@@ -92,6 +93,11 @@ class FakeGitHub:
                 anns.append({"title": "ops-cost", "message": json.dumps(cost)})
             self.annotations[rid] = anns
         self.checks[sha] = runs
+
+    def commit_main(self, path, text):
+        files = dict(self.commits[self.branches["main"]]["files"])
+        files[path] = text
+        self.branches["main"] = self._commit(self.branches["main"], files)
 
     def merge(self, number, by_bot=True):
         pr = self.pulls[number]
@@ -121,6 +127,22 @@ class FakeGitHub:
         if m and method == "DELETE":
             self.branches.pop(m.group(1), None)
             return 204, None
+        if m and method == "PATCH":
+            self.branches[m.group(1)] = body["sha"]
+            return 200, {}
+        m = re.fullmatch(r"git/commits/([^/]+)", p)
+        if m and method == "GET":
+            return 200, {"tree": {"sha": "t-" + m.group(1)}}
+        if p == "git/trees" and method == "POST":
+            files = dict(self.commits[body["base_tree"][2:]]["files"])
+            for e in body["tree"]:
+                files[e["path"]] = e["content"]
+            tid = f"tree{len(self.trees)}"
+            self.trees[tid] = files
+            return 201, {"sha": tid}
+        if p == "git/commits" and method == "POST":
+            sha = self._commit(body["parents"][0], dict(self.trees[body["tree"]]))
+            return 201, {"sha": sha}
         m = re.fullmatch(r"contents/(.+)", p)
         if m and method == "GET":
             ref = dict(x.split("=") for x in q.split("&") if x).get("ref", "main")
@@ -225,6 +247,39 @@ class ChangeToolsTest(base.Base):
         self.assertEqual((d["kind"], d["change"]["pr"], d["asking"]["what"]), ("value-pr", r["pr"], "checks"))
         again = self.call(self.ct.open_value_pr, file=TF, changes={"rds_allocated_storage": 30})
         self.assertEqual(again["error"], "already_open")
+
+    # ---- main과 충돌하면 최신 main 기준으로 다시 만들기(2단계-8 R4 시연에서 발견) ----
+    def _dirty_after_main_change(self, main_values):
+        r = self.open_ok(rds_instance_class="db.t4g.micro")
+        self.gh.commit_main(TF, json.dumps(main_values, indent=2) + "\n")
+        self.gh.pulls[r["pr"]].update(mergeable=False, mergeable_state="dirty")
+        return r
+
+    def test_conflict_rebuilds_branch_on_latest_main_with_same_change(self):
+        r = self._dirty_after_main_change({"rds_instance_class": "db.t3.micro", "rds_allocated_storage": 21})
+        s = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertTrue(s["ok"] and s["rebuilt"], s)
+        head = self.head_sha(r["pr"])
+        self.assertEqual(self.gh.commits[head]["parents"], [self.gh.branches["main"]])
+        self.assertEqual(json.loads(self.gh._files(head)[TF]), {"rds_instance_class": "db.t4g.micro", "rds_allocated_storage": 21})
+        d = self.ledger.load(r["request_id"])
+        self.assertEqual((d["change"]["rebuilds"], d["change"]["before"]["rds_allocated_storage"], d["asking"]["what"]),
+                         (1, 21, "checks"))
+        self.assertIn("최신 main 기준으로 다시 만들었다", self.gh.pulls[r["pr"]]["comments"][-1])
+
+    def test_conflict_on_same_key_is_not_rebuilt(self):
+        r = self._dirty_after_main_change({"rds_instance_class": "db.t4g.small", "rds_allocated_storage": 20})
+        before_head = self.head_sha(r["pr"])
+        s = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertTrue(s["conflict"], s)
+        self.assertEqual([f["field"] for f in s["findings"]], ["rds_instance_class"])
+        self.assertEqual(self.head_sha(r["pr"]), before_head)
+
+    def test_conflict_rebuild_limit(self):
+        r = self._dirty_after_main_change({"rds_instance_class": "db.t3.micro", "rds_allocated_storage": 21})
+        self.ledger.update(r["request_id"], lambda d: d["change"].update(rebuilds=self.ct.MAX_REBUILDS))
+        s = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertTrue(s["conflict"] and "넘김" in s["error"], s)
 
     # ---- 금지 경로·IP 6건은 PR 0 ----
     def test_six_bad_requests_open_no_pr(self):
