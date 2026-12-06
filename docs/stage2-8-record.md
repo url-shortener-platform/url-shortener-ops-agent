@@ -48,3 +48,23 @@
 | 에이전트 | 카탈로그 사본을 플랫폼과 맞추고(대조 시험 통과), 값 변경 툴은 DNS 파일을 4단계 전까지 P2로 거절. Hermes 재시작·경계 점검 통과 | 01:36 | f77dcac |
 
 남은 것: 사용자 병합(사람이 연 코드 PR이라 ops-main을 잠깐 끄고 병합한 뒤 바로 켬). apply 경로·DNS 툴·gha-dns 역할은 4·6단계에서 한다.
+
+## 8-3 G2 승격 경로 — (a) dev 이미지, (b) minikube Argo CD
+
+사용자 결정(12-06 16:1x): dev는 ops-dev를 잠깐 끄고 main으로 fast-forward. GHCR 패키지는 공개. minikube에 Argo CD 10.11.1(EKS와 같은 차트) 설치.
+
+완료 기준: dev = main, GHCR에 `dev-<sha7>`(amd64·arm64), Argo CD 앱이 dev에서 Synced·Healthy, 앱 파드가 GHCR 이미지, 경계·대상 점검 통과.
+
+| 단계 | 결과 | 시각(KST) | 근거 |
+|---|---|---|---|
+| 재시작 뒤 환경 | minikube apiserver 멈춤(kubeconfig 포트 어긋남) → `minikube -p ops-lab start`. 경계 점검 실패 8건 → 통과(Hermes 재시작 불필요). fake-report 다시 켬 | 16:08~16:11 | `check-boundary.py` |
+| 플랫폼 PR 77 | `.github/workflows/dev-image.yml`: 앱 소스 해시로 `src-<해시>`를 한 번만 빌드(amd64·arm64 각 러너), 커밋마다 `dev-<sha7>` 태그. 새 외부 액션 없음, AWS 없음 | 생성 16:17:28, 병합 16:21:40 | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/77 |
+| dev 맞추기 | 사용자가 ops-dev 끔 → `00bd25a..221fa01` fast-forward push → 사용자가 다시 켬(16:29 확인). 룰셋 비교 ✅ | 16:23 | ruleset_compare |
+| 첫 이미지 | 실행 성공. `dev-221fa01 → src-2f5cf0ba07ff5eec (amd64 arm64)` | 16:23:07~16:24:55 | https://github.com/url-shortener-platform/url-shortener-eks-platform/actions/runs/47622595762 |
+| 패키지 공개 | 조직 설정이 공개 패키지를 막고 있었음(Package creation의 Public 꺼짐) → 켬 → 패키지 Public. 로그인 없이 목록 조회 ✅ | 16:32 | 조직 설정·패키지 설정 |
+| Argo CD 설치·앱 이관 | `bin/argocd-up.sh`: Argo CD v3.5.6, Secret은 helm에서 떼어 Prune=false, helm 릴리스 기록만 백업 뒤 삭제, 앱이 `dev` 추적. 미리 비교한 차이는 이미지 한 줄뿐 | 16:34:49~16:36:04 | `Synced·Healthy, dev 221fa01` |
+| 점검 | 앱 파드 `ghcr.io/url-shortener-platform/url-shortener-api:dev-221fa01` Ready, Postgres·Redis 그대로, Secret 키 4개 보존, `check-target.py` 통과(수집 12개 down 0, 규칙 5/5), `check-boundary.py` 통과. ops-lab 메모리 2.8/3.5GiB(실사용 anon 약 1.5GB) | 16:36 | |
+
+바뀐 것: `target/app-values.yaml`은 `target/argocd-app.yaml`의 `valuesObject`로 옮기고 지웠다. `bin/target-up.sh`는 앱을 minikube 안에서 빌드·helm 설치하지 않고 `bin/argocd-up.sh`를 부른다.
+
+남은 것(8-3(c)): 승격 툴 `ops_github_open_promotion_pr`(dev 커밋 → `promote/<sha>` → main PR, Argo 앱 synced·healthy 먼저 확인), 읽기 계정에 applications.argoproj.io 읽기 권한, ops-scope S6를 "head가 dev 커밋인지" 검사로 변경.

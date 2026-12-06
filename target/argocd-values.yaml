@@ -1,0 +1,35 @@
+# minikube ops-lab용 Argo CD(차트 argo-cd 10.11.1, 앱 v3.5.6. 플랫폼 EKS와 같은 차트 버전).
+# 2단계-8-3(b): dev 브랜치를 따라가며 url-shortener 앱을 배포한다. 필요 없는 구성 요소는 끈다(메모리 절약).
+# 접속은 port-forward만 쓴다(Ingress 없음). 관리자 비밀번호는 argocd-initial-admin-secret에 있으며 출력하지 않는다.
+global:
+  domain: argocd.ops-lab.local
+dex:
+  enabled: false            # SSO 안 씀
+notifications:
+  enabled: false            # 알림은 Alertmanager·ops-agent가 맡는다
+applicationSet:
+  replicas: 0               # ApplicationSet 안 씀
+configs:
+  cm:
+    # 추적 이름표 대신 주석으로 추적한다(v3 기본값을 명시). 주석이 없는 기존 자원(손으로 만든 Secret)은
+    # 앱 소유로 보지 않으므로 prune 대상이 아니다.
+    application.resourceTrackingMethod: annotation
+    timeout.reconciliation: 60s   # dev 새 커밋을 1분 안에 감지(기본 120s)
+  params:
+    server.insecure: true   # port-forward로만 접속
+controller:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 768Mi}
+repoServer:
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+server:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+redis:
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}

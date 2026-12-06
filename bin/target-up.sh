@@ -1,24 +1,21 @@
 #!/usr/bin/env bash
 # 1단계 운영 대상(minikube ops-lab)을 만든다: URL 단축 앱 + Postgres + Redis + Prometheus·Alertmanager + Loki·Alloy.
+# 앱은 2단계-8-3(b)부터 Argo CD가 플랫폼 dev 브랜치와 GHCR dev-<sha7> 이미지로 배포한다(bin/argocd-up.sh).
 # 여러 번 실행해도 된다(helm upgrade --install). 버전은 아래에 고정한다.
 # 비밀값(DB 비밀번호)은 저장소 밖 $BASE/target/app-secret-values.yaml(권한 600)에 처음 한 번 무작위로 만든다. 출력하지 않는다.
 #
-# 처음 실행 때 내려받는 것: 차트 3개(약 1MB), 관측 이미지 9개(arm64 약 0.5GB), 앱 빌드용 python 이미지와 pip 패키지(약 0.5GB).
+# 처음 실행 때 내려받는 것: 차트 4개(약 1MB), 관측 이미지 9개(arm64 약 0.5GB), Argo CD 이미지, GHCR 앱 이미지.
 # minikube 기본 이미지·Kubernetes 사전 적재 파일이 캐시에 없으면 그것도 받는다.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BASE="${OPS_AGENT_HOME:-$HOME/.local/share/ops-agent}"
 PROFILE="${OPS_LAB_PROFILE:-ops-lab}"
-PLATFORM_REPO="${PLATFORM_REPO:-$HOME/dev/Url-Shortener-EKS-Platform}"
-PLATFORM_REF="${PLATFORM_REF:-3782899}"     # url-shortener-platform/url-shortener-eks-platform main(12-01 커밋, 12-03 조직 이전)
 KPS_VERSION=83.7.0                          # 플랫폼 EKS(cluster-addons/prometheus)와 같은 버전
 LOKI_VERSION=7.7.0
 ALLOY_VERSION=1.16.0
-APP_TAG="main-$PLATFORM_REF"
 K=(kubectl --context "$PROFILE")
 H=(helm --kube-context "$PROFILE")
 T="$BASE/target"
-SRC="$T/platform-$PLATFORM_REF"
 umask 077
 mkdir -p "$T/charts"
 
@@ -53,20 +50,12 @@ echo "4/6 Redis"
 "${K[@]}" apply -f "$REPO/target/redis.yaml" >/dev/null
 "${K[@]}" -n url-shortener rollout status deploy/redis-master --timeout=180s >/dev/null
 
-echo "5/6 앱 소스($PLATFORM_REF)와 이미지($APP_TAG)"
-if [ ! -d "$SRC/url-shortener/app" ]; then
-  git -C "$PLATFORM_REPO" fetch -q origin main
-  mkdir -p "$SRC"
-  git -C "$PLATFORM_REPO" archive "$PLATFORM_REF" url-shortener/app url-shortener/Dockerfile \
-    url-shortener/requirements.txt url-shortener/requirements.lock url-shortener/url-shortener-chart | tar -x -C "$SRC"
-fi
-minikube -p "$PROFILE" image ls 2>/dev/null | grep -q "url-shortener-api:$APP_TAG" || \
-  minikube -p "$PROFILE" image build -t "url-shortener-api:$APP_TAG" "$SRC/url-shortener" >/dev/null
-# Postgres: Mac에 이미지가 있으면 옮기고, 없으면 Kubernetes가 받는다
+echo "5/6 Postgres 이미지"
+# Mac에 이미지가 있으면 옮기고, 없으면 Kubernetes가 받는다
 minikube -p "$PROFILE" image ls 2>/dev/null | grep -q "postgres:16-alpine" || \
   { docker image inspect postgres:16-alpine >/dev/null 2>&1 && minikube -p "$PROFILE" image load postgres:16-alpine; } || true
 
-echo "6/6 앱(url-shortener)"
+echo "6/6 앱(url-shortener): 비밀값 파일 → Argo CD"
 S="$T/app-secret-values.yaml"
 if [ ! -f "$S" ]; then
   PW="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
@@ -74,6 +63,5 @@ if [ ! -f "$S" ]; then
     "$PW" "$PW" > "$S"
   unset PW
 fi
-"${H[@]}" upgrade --install url-shortener "$SRC/url-shortener/url-shortener-chart" -n url-shortener \
-  -f "$REPO/target/app-values.yaml" -f "$S" --set "api.image.tag=$APP_TAG" --wait --timeout 6m >/dev/null
+"$REPO/bin/argocd-up.sh"
 echo "완료: python3 $REPO/bin/check-target.py 로 확인"
