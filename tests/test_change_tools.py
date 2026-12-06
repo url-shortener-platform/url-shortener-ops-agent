@@ -144,11 +144,14 @@ class FakeGitHub:
         files[path] = text
         self.branches["main"] = self._commit(self.branches["main"], files)
 
-    def merge(self, number, by_bot=True):
+    def merge(self, number, by_bot=True, squash=False):
         pr = self.pulls[number]
         head = self.branches[pr["head"]["ref"]]
-        sha = self._commit(self.branches["main"], dict(self.commits[head]["files"]))
-        self.branches["main"] = sha
+        base = pr["base"]["ref"]
+        sha = self._commit(self.branches[base], dict(self.commits[head]["files"]))
+        if not squash:
+            self.commits[sha]["parents"].append(head)
+        self.branches[base] = sha
         pr.update(merged=True, state="closed", merge_commit_sha=sha)
         if not by_bot:
             pr["user"]["login"] = "someone"
@@ -625,6 +628,40 @@ class PromotionTest(GhBase):
         st = self.call(self.ct.pr_status, pr=r["pr"])
         self.assertEqual(st["final"], "success")
         self.assertIn("dev 커밋 221fa01이 main에 들어갔습니다", st["summary"])
+
+    def test_main_ahead_opens_dev_sync_pr_first(self):
+        """dev 배포 커밋에 main이 없으면(diverged) 승격 PR 대신 main 커밋 그대로 dev 맞추기 PR을 연다(S7)."""
+        self.gh.commit_main(TF, json.dumps({"rds_instance_class": "db.t3.small", "rds_allocated_storage": 20}))
+        main_sha = self.gh.branches["main"]
+        r = self.promote()
+        self.assertEqual(r["status"], "sync_opened", r)
+        pr = self.gh.pulls[r["pr"]]
+        self.assertEqual((pr["head"]["ref"], pr["base"]["ref"]), (f"sync/{r['request_id']}-{main_sha[:7]}", "dev"))
+        self.assertEqual(self.gh.branches[pr["head"]["ref"]], main_sha)
+        self.assertIn("Create a merge commit", pr["body"])
+        # squash로 병합하면 dev에 main 커밋이 없어 실패로 닫는다
+        self.gh.merge(r["pr"], squash=True)
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(st["final"], "failed")
+        self.assertIn("squash", st["summary"])
+
+    def test_sync_merge_commit_settles_success(self):
+        self.gh.commit_main(TF, json.dumps({"rds_instance_class": "db.t3.small", "rds_allocated_storage": 20}))
+        r = self.promote()
+        self.gh.merge(r["pr"])
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(st["final"], "success")
+        self.assertIn("dev가 main", st["summary"])
+        d = self.ledger.load(r["request_id"])
+        self.assertEqual((d["change"]["sync"], d["state"]), (True, "settled"))
+
+    def test_behind_promotion_pr_is_closed(self):
+        r = self.promote()
+        self.gh.pulls[r["pr"]]["mergeable_state"] = "behind"
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(st["final"], "rejected")
+        self.assertEqual(self.gh.pulls[r["pr"]]["state"], "closed")
+        self.assertIn("main이 앞서 나가", self.gh.pulls[r["pr"]]["comments"][0])
 
     def test_same_rules_as_platform_scope(self):
         """에이전트의 승격 경로 판정이 플랫폼 ops-scope S6와 같은지(새 S6가 있는 플랫폼 작업 사본이 있을 때만)."""

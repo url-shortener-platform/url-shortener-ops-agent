@@ -184,10 +184,13 @@ dev에서 minikube Argo CD가 배포·검증한 커밋을 그대로 main으로 �
 1. `ops_github_open_promotion_pr(goal="1/2 승격 PR")`. 요청자가 커밋을 말했을 때만 `sha`에 그대로 넣는다(짐작하지 않음).
 2. 거절(`rejected`)이면 PR은 열리지 않은 것이다. findings(G2 배포 미검증·다른 커밋, S6 dev에 없음, S4 금지 경로, S3 허용 밖)를 [거절] 서식으로 그대로 전한다.
    다른 커밋이나 다른 방법으로 바꿔 다시 부르지 않는다. `no_change`면 승격할 것이 없다고 한 줄로 알리고 `🏁 로그 끝`.
+   `status=sync_opened`이면 승격 PR이 아니라 **dev 맞추기 PR**을 연 것이다(dev 배포 커밋에 최신 main이 없어 main이 병합을 받지 않음).
+   PR 번호, main·dev 커밋 7자리, "Create a merge commit으로 병합", "병합되고 dev 배포가 Synced·Healthy가 되면 새 메시지로 승격을 다시 요청"을 알리고 `🏁 로그 끝`.
 3. 열렸으면 PR 번호, 커밋 `sha`, 커밋·파일 수, Argo CD 상태(`argocd`), "소유자 승인 필요, 자동 병합 아님", "EKS 반영은 6단계"를 한 덩어리로 알린다.
    마지막 줄은 "검사(1~3분)가 끝나면 이 스레드에서 이어서 알립니다"와 `🏁 로그 끝`이다. 검사를 직접 기다리지 않는다.
 4. 이어보기·상태 질문은 값 변경 7번과 같이 `ops_github_pr_status(pr=N, goal="2/2 검사 확인")`를 한 번 부르고 4·6번대로 이어 간다.
-   승격 PR은 `ops_github_revise_pr`로 고치지 않는다. 검사가 거절하면 findings를 전하고, dev를 고친 뒤 새 메시지로 다시 승격을 요청하라고 안내한다.
+   승격·맞추기 PR은 `ops_github_revise_pr`로 고치지 않는다. 검사가 거절하면 findings를 전하고, dev를 고친 뒤 새 메시지로 다시 승격을 요청하라고 안내한다.
+   main이 앞서 나가 병합할 수 없게 된 승격 PR은 툴이 닫고 요청을 마감한다(`final`). 이때도 `🏁 로그 끝` 한 줄만 쓴다.
 
 ## 알람 (설계 I1)
 알람 글(예: "🚨 알람 발생: HighErrorRate", 예전 형식 "🚨 알람 HighErrorRate (firing)")이 멘션으로 오면:

@@ -9,6 +9,8 @@
   R4  되돌리기 PR은 병합된 AI 값 PR의 이전 값으로 연다. 카탈로그 reversible:false(디스크 증설)는 거절.
   G2  승격 PR(2단계-8-3)은 minikube Argo CD가 dev에서 Synced·Healthy로 배포한 커밋을 그대로 promote/<요청번호>-<sha7>
       브랜치로 만들어 main에 연다. 새 커밋을 만들지 않는다. 경로는 플랫폼 ops-scope S6와 같은 규칙으로 미리 본다.
+      main은 최신 main을 포함한 PR만 병합하므로, 그 커밋에 main이 없으면 먼저 main 커밋 그대로 sync/<요청번호>-<sha7>
+      브랜치를 만들어 dev로 맞추기 PR을 연다(S7). 승격 PR이 열린 뒤 main이 앞서 나가면(behind) 닫고 다시 요청하게 한다.
 병합은 이 툴에 없다(App 권한에도 없음). base는 main이고 main은 소유자 승인(CODEOWNERS·보호 규칙) 뒤 사람이 병합한다.
 """
 from __future__ import annotations
@@ -366,10 +368,18 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
             return _err("github", f"PR을 읽지 못함(HTTP {st})")
         view = checks_view(pr["head"]["sha"])
         conflict = pr.get("state") == "open" and pr.get("mergeable") is False and pr.get("mergeable_state") == "dirty"
+        sync_ok = _contains(DEV, ch.get("sha", "")) if pr.get("merged") and ch.get("sync") else None
+        # 승격 PR이 main보다 뒤처짐: main은 최신 main을 포함한 PR만 병합하는데, 갱신하면 head가 dev 커밋이 아니게 된다
+        behind = bool(ch.get("promote") and pr.get("state") == "open" and pr.get("mergeable_state") == "behind"
+                      and not tools._closed(data))
+        if behind:
+            ghapp.api("POST", f"/repos/{{repo}}/issues/{ch['pr']}/comments", {"body": "main이 앞서 나가 이 승격 PR은 병합할 수 없다"
+                      "(main은 최신 main을 포함한 PR만 병합, 갱신하면 head가 dev 커밋이 아니게 됨). 닫고 새 요청에서 dev 맞추기부터 다시 한다."})
+            ghapp.api("PATCH", f"/repos/{{repo}}/pulls/{ch['pr']}", {"state": "closed"})
         rb = None
         if conflict and not tools._closed(data):
-            if ch.get("promote"):
-                rb = {"error": "승격 PR이 main과 충돌. 다시 만들지 않는다(사람이 dev를 main에 맞춘 뒤 새 승격 요청)"}
+            if ch.get("promote") or ch.get("sync"):
+                rb = {"error": "승격·맞추기 PR이 충돌. 다시 만들지 않는다(사람이 dev와 main의 충돌을 푼 뒤 새 승격 요청)"}
             elif int(ch.get("rebuilds", 0)) >= MAX_REBUILDS:
                 rb = {"error": f"다시 만들기 {MAX_REBUILDS}회를 넘김. 사람이 확인"}
             else:
@@ -394,7 +404,17 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     merged, closed = bool(pr.get("merged")), pr.get("state") == "closed"
     left = MAX_REVISIONS - int(ch.get("revisions", 0))
     final = None
-    if merged and ch.get("promote"):
+    if merged and ch.get("sync"):
+        if sync_ok:
+            final = ("success", f"✅ PR #{ch['pr']} 병합 — dev가 main {str(ch.get('sha', ''))[:7]}을 포함합니다. "
+                                "dev 배포가 Synced·Healthy가 되면 새 메시지로 승격을 다시 요청하세요")
+        else:
+            final = ("failed", f"❌ PR #{ch['pr']}은 병합됐지만 dev에 main 커밋이 없습니다(squash·rebase 병합). "
+                               "새 메시지로 승격을 다시 요청하면 맞추기 PR을 다시 엽니다(Create a merge commit으로 병합)")
+    elif behind:
+        final = ("rejected", f"🚫 PR #{ch['pr']} 닫음 — main이 앞서 나가 병합할 수 없습니다. 새 메시지로 승격을 다시 요청하면 "
+                             "dev 맞추기부터 합니다. 변경 0건")
+    elif merged and ch.get("promote"):
         final = ("success", f"✅ PR #{ch['pr']} 병합 — dev 커밋 {str(ch.get('sha', ''))[:7]}이 main에 들어갔습니다. "
                             "EKS 반영은 6단계(ECR 이미지) 경로")
     elif merged:
@@ -431,7 +451,7 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     elif view["overall"] == "passed":
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
-    elif view["overall"] == "failed" and ch.get("promote"):
+    elif view["overall"] == "failed" and (ch.get("promote") or ch.get("sync")):
         out.update(note="승격 PR 검사 거절. findings를 [거절] 서식으로 전한다. 승격 PR은 고쳐 다시 내지 않는다(dev를 고친 뒤 새 요청)")
     elif view["overall"] == "failed":
         out.update(note=f"거절. findings를 요청자에게 알리고, 고칠 수 있으면 ops_github_revise_pr로 {max(0, left)}회까지 다시 낸다")
@@ -451,8 +471,8 @@ def revise_pr(args: Dict[str, Any], **_kw: Any) -> str:
     if tools._closed(data):
         return _err("settled", "이미 끝난 요청")
     ch = data["change"]
-    if ch.get("promote"):
-        return _err("not_value_pr", "승격 PR은 값을 고쳐 다시 내지 않는다. dev를 고친 뒤 새 요청으로 다시 승격")
+    if ch.get("promote") or ch.get("sync"):
+        return _err("not_value_pr", "승격·맞추기 PR은 값을 고쳐 다시 내지 않는다. dev를 고친 뒤 새 요청으로 다시 승격")
     if int(ch.get("revisions", 0)) >= MAX_REVISIONS:
         return _err("revision_limit", f"고쳐 다시 내기는 {MAX_REVISIONS}회까지. ops_github_pr_status로 최종 상태를 확인")
     try:
@@ -620,6 +640,44 @@ def promote_body(rid: str, sha: str, argo: Dict[str, Any], commits: List[Dict[st
     return "\n".join(lines) + "\n"
 
 
+def sync_body(rid: str, main_sha: str, dev_sha: str) -> str:
+    return "\n".join([
+        f"## dev 맞추기 `{rid}`", "",
+        f"승격 요청을 받았지만 dev 배포 커밋 `{dev_sha[:7]}`에 main `{main_sha[:7]}`이 들어 있지 않다.",
+        "main은 최신 main을 포함한 PR만 병합하므로, 먼저 main 커밋을 그대로 dev에 병합한다(이 PR의 head는 main 커밋이며 새 커밋을 만들지 않았다).", "",
+        "- 병합 방법: **Create a merge commit**(squash·rebase로 병합하면 dev에 main 커밋이 들어가지 않는다)",
+        "- 병합 뒤: dev-image가 이미지를 만들고 minikube Argo CD가 배포한다. Synced·Healthy가 되면 Slack 새 메시지로 승격을 다시 요청한다",
+        "- 검사: ops-scope S7(head가 main 커밋인지) · ops-check · C03", "",
+        "🤖 ops-agent(hermes-pr App)가 열었다. 병합은 사람이 한다."]) + "\n"
+
+
+def _open_sync_pr(rid: str, dev_sha: str, goal: str) -> str:
+    tool = "ops_github_open_promotion_pr"
+    main_sha = ghapp.branch_sha(BASE)
+    branch = f"sync/{rid}-{main_sha[:7]}"
+    st, _ = ghapp.api("POST", "/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": main_sha})
+    if st != 201:
+        return _err("github", f"맞추기 브랜치를 만들지 못함(HTTP {st}). 같은 맞추기 PR이 이미 있을 수 있음")
+    st, pr = ghapp.api("POST", "/repos/{repo}/pulls", {
+        "title": f"[ops] dev 맞추기 main {main_sha[:7]} → dev · {rid}", "head": branch, "base": DEV,
+        "body": sync_body(rid, main_sha, dev_sha)})
+    if st != 201:
+        ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
+        return _err("github", f"맞추기 PR을 열지 못함(HTTP {st})")
+
+    def fn(d):
+        d["kind"] = KIND_PROMOTE
+        d["state"] = "running"
+        d["change"] = {"pr": pr["number"], "url": pr["html_url"], "branch": branch, "sync": True, "sha": main_sha,
+                       "dev_sha": dev_sha, "revisions": 0, "opened_kst": ledger.kst()}
+        waits.start(d, "checks", CHECKS_WAIT_MIN)
+        tools._step(d, tool, goal, f"dev가 main을 포함하지 않음 → 맞추기 PR #{pr['number']} 열림(main {main_sha[:7]})")
+    ledger.update(rid, fn)
+    return _ok(request_id=rid, pr=pr["number"], url=pr["html_url"], status="sync_opened", main=main_sha[:7], dev=dev_sha[:7],
+               approval="사람이 병합(Create a merge commit)",
+               next="승격 PR이 아니라 dev 맞추기 PR을 열었다. 병합되고 dev 배포가 Synced·Healthy가 되면 새 메시지로 승격을 다시 요청하라고 알린다")
+
+
 def open_promotion_pr(args: Dict[str, Any], **_kw: Any) -> str:
     goal, want = args.get("goal", ""), str(args.get("sha") or "").strip().lower()
     tool = "ops_github_open_promotion_pr"
@@ -652,6 +710,8 @@ def open_promotion_pr(args: Dict[str, Any], **_kw: Any) -> str:
         st, cmp = ghapp.api("GET", f"/repos/{{repo}}/compare/{BASE}...{sha}")
         if st != 200:
             return _err("github", f"main과 비교하지 못함(HTTP {st})")
+        if cmp.get("status") == "diverged":
+            return _open_sync_pr(rid, sha, goal)
         if int(cmp.get("ahead_by", 0)) == 0:
             return _err("no_change", f"dev {sha[:7]}의 내용이 이미 main에 있음. 승격할 것이 없음", sha=sha[:7])
         files, commits = cmp.get("files") or [], cmp.get("commits") or []
