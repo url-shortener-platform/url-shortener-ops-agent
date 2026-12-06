@@ -67,4 +67,20 @@
 
 바뀐 것: `target/app-values.yaml`은 `target/argocd-app.yaml`의 `valuesObject`로 옮기고 지웠다. `bin/target-up.sh`는 앱을 minikube 안에서 빌드·helm 설치하지 않고 `bin/argocd-up.sh`를 부른다.
 
-남은 것(8-3(c)): 승격 툴 `ops_github_open_promotion_pr`(dev 커밋 → `promote/<sha>` → main PR, Argo 앱 synced·healthy 먼저 확인), 읽기 계정에 applications.argoproj.io 읽기 권한, ops-scope S6를 "head가 dev 커밋인지" 검사로 변경.
+### (c) 승격 툴·읽기 권한·ops-scope S6/S7
+
+사용자 결정(12-06): 승격은 Argo CD가 dev에서 Synced·Healthy로 배포한 커밋만, 그 커밋 그대로 main PR로 연다. main은 최신 main을 포함한 PR만 병합하므로(ops-lock 최신 요구) 승격 전에 main을 dev에 맞춘다(결정 A: 에이전트가 맞추기 PR을 연다). ops-dev 허용 병합 방식은 Merge 하나(사용자 변경, 22:56 확인).
+
+| 단계 | 결과 | 시각(KST) | 근거 |
+|---|---|---|---|
+| 플랫폼 PR 78 | S6: `promote/op-<요청>-<sha7>` AI PR은 base main·head가 이름의 커밋이고 dev에 있음(compare)·dev·main 허용 경로·금지 경로 유지. ops-notify가 승격 PR도 알림 | 생성 17:15 | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/78 |
+| ops-agent 09821fc | `ops_github_open_promotion_pr`, 읽기 계정 Role(argocd `applications/url-shortener` get만), 경계 점검 4항목 | 17:18 | 시험 138 |
+| 1차 Slack 시험 | 승격 PR 80 열림·검사 통과·이어보기 ✅, 그러나 BEHIND(dev에 main 병합 커밋 없음) → 병합 불가. Update branch는 S6가 거절하는 구조 | 19:32~19:35 | PR 80(닫음) |
+| 플랫폼 PR 81·ops-agent 90524f8 | S7: `sync/op-<요청>-<sha7>` AI PR은 base dev·head가 main 커밋. 승격 툴은 diverged면 맞추기 PR을 먼저 연다. 승격 PR이 behind면 닫고 마감, 맞추기 PR이 squash면 실패 마감 | 20:07~20:09 | 시험 141 |
+| 첫 맞추기(사람 PR 82)·에이전트 맞추기 PR 83 | 둘 다 squash로 병합되어(사용자 기본 병합 방식 SQUASH) dev 이력에 main이 안 들어감 → ops-dev 허용 방식을 Merge만으로 | PR 82 병합 22:04:38, PR 83 병합 22:21:32 | PR 82·83 |
+| ops-exec PR 24 | ops-sweep의 PR 병합·닫힘 이어보기가 value·revert만 보던 것에 promote-pr 추가, 진행 줄 표시. 병합 뒤 op-90b65525 rejected·op-3dfaff0f failed(squash)로 마감 ✅ | 병합 23:15:13, 마감 23:19 | https://github.com/url-shortener-platform/ops-exec/pull/24 |
+| 맞추기 PR 84 | merge 커밋 `e7400a3`(부모 377a636·cde832e), dev가 main 포함 ✅, 배포 Healthy 23:22:42, op-6ba6cc70 success | 23:15~23:24 | PR 84 |
+| 승격 PR 85 | BEHIND 없음, 필수 검사 통과, 이어보기 23:33:23, 소유자 승인 뒤 병합 `ad7ced1`(부모 cde832e·e7400a3) → main에 dev 커밋 ✅ | 23:30:27~23:42:13 | PR 85 |
+| 마감 | 23:43:52 sweep이 "PR #85 병합됨" 이어보기를 보냈으나 23:44:02 Anthropic 크레딧 소진(400)으로 에이전트가 응답 못 함 → op-5463d4e1 running | 23:44 | Hermes 로그 |
+
+남은 것: LLM 공급자 복구(크레딧 충전 또는 GPT 전환) 뒤 op-5463d4e1 스레드에서 "상태 알려줘"로 마감 확인. 알려진 동작: Argo CD가 이미지 빌드 전에 동기화해 새 파드가 1~2분 ImagePullBackOff 뒤 이어짐(기존 파드가 계속 응답).
