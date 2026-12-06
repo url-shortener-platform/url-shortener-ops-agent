@@ -69,6 +69,9 @@ scope:
       - terraform/surface.auto.tfvars.json
       - terraform/dns/surface.auto.tfvars.json
       - ops/requests/**
+    dev:
+      - url-shortener/app/**
+      - url-shortener/url-shortener-chart/**
 cost:
   approve_over_usd: 10
   reject_over_usd: 50
@@ -111,6 +114,30 @@ class FakeGitHub:
                 anns.append({"title": "ops-cost", "message": json.dumps(cost)})
             self.annotations[rid] = anns
         self.checks[sha] = runs
+
+    def _ancestors(self, sha):
+        out, todo = [], [sha]
+        while todo:
+            x = todo.pop()
+            if x not in out:
+                out.append(x)
+                todo += self.commits[x]["parents"]
+        return out
+
+    def commit_branch(self, branch, changes, msg="msg", sha=None):
+        """branch 위에 커밋 하나(changes: 경로→내용, None이면 삭제). sha를 주면 그 이름으로 만든다(40자 커밋 흉내)."""
+        files = dict(self.commits[self.branches[branch]]["files"])
+        for k, v in changes.items():
+            if v is None:
+                files.pop(k, None)
+            else:
+                files[k] = v
+        new = sha or self._commit(self.branches[branch], files)
+        if sha:
+            self.commits[sha] = {"files": files, "parents": [self.branches[branch]]}
+        self.commits[new]["msg"] = msg
+        self.branches[branch] = new
+        return new
 
     def commit_main(self, path, text):
         files = dict(self.commits[self.branches["main"]]["files"])
@@ -212,6 +239,20 @@ class FakeGitHub:
         m = re.fullmatch(r"commits/([^/]+)", p)
         if m:
             return 200, {"parents": [{"sha": s} for s in self.commits[m.group(1)]["parents"]]}
+        m = re.fullmatch(r"compare/([^.]+)\.\.\.(.+)", p)
+        if m and method == "GET":
+            a, b = (self.branches.get(x, x) for x in m.groups())
+            if a not in self.commits or b not in self.commits:
+                return 404, None
+            anc_a, anc_b = self._ancestors(a), self._ancestors(b)
+            status = "identical" if a == b else "ahead" if a in anc_b else "behind" if b in anc_a else "diverged"
+            new = [x for x in anc_b if x not in anc_a]
+            fa, fb = self.commits[a]["files"], self.commits[b]["files"]
+            files = [{"filename": f, "status": "removed" if f not in fb else "added" if f not in fa else "modified"}
+                     for f in sorted(set(fa) | set(fb)) if fa.get(f) != fb.get(f)]
+            return 200, {"status": status, "ahead_by": len(new), "files": files,
+                         "commits": [{"sha": x + "0" * (40 - len(x)) if len(x) < 40 else x,
+                                      "commit": {"message": self.commits[x].get("msg", "msg")}} for x in new]}
         raise AssertionError(f"모르는 호출 {method} {path}")
 
 
@@ -219,7 +260,9 @@ ALL_PASS = {"ops-scope": "success", "ops-check": "success", "C03 Main PR Gate": 
             "값 검사(스키마·늘리기만·terraform)": "success", "비용 검사(Infracost)": "success"}
 
 
-class ChangeToolsTest(base.Base):
+class GhBase(base.Base):
+    """가짜 GitHub를 끼운 공통 준비(시험 없음)."""
+
     def setUp(self):
         super().setUp()
         self.ct = sys.modules["ops_fake_under_test.changetools"]
@@ -247,6 +290,8 @@ class ChangeToolsTest(base.Base):
         self.assertTrue(r["ok"], r)
         return r
 
+
+class ChangeToolsTest(GhBase):
     # ---- 정상 PR 1건 ----
     def test_open_value_pr_creates_pr_with_request_id_and_summary(self):
         r = self.open_ok()
@@ -496,6 +541,115 @@ class ChangeToolsTest(base.Base):
         self.assertEqual(c["status"], "cancelled")
         self.assertIn(f"PR #{r['pr']} 닫음(병합 안 됨)", c["changes"])
         self.assertEqual(self.gh.pulls[r["pr"]]["state"], "closed")
+
+
+class PromotionTest(GhBase):
+    """승격 PR(2단계-8-3 G2): Argo CD가 dev에서 검증한 커밋만 그대로 main으로 올린다."""
+    SHA = "221fa01" + "b" * 33
+
+    def setUp(self):
+        super().setUp()
+        self.gh.branches["dev"] = self.gh.branches["main"]
+        self.gh.commit_branch("dev", {"url-shortener/app/main.py": "print(1)\n"}, msg="feat: @someone 짧은 주소 | 개선", sha=self.SHA)
+        self.argo = {"spec": {"source": {"targetRevision": "dev"}},
+                     "status": {"sync": {"status": "Synced", "revision": self.SHA}, "health": {"status": "Healthy"},
+                                "operationState": {"phase": "Succeeded", "finishedAt": "2026-12-06T07:36:00Z"}}}
+        self.paths = []
+
+        def fetch(path):
+            self.paths.append(path)
+            return 200, json.dumps(self.argo).encode()
+        self.ct.readtools.set_fetch(fetch)
+
+    def tearDown(self):
+        self.ct.readtools.set_fetch(None)
+        super().tearDown()
+
+    def promote(self, **kw):
+        return self.call(self.ct.open_promotion_pr, **kw)
+
+    def test_opens_pr_at_dev_commit(self):
+        r = self.promote()
+        self.assertTrue(r["ok"], r)
+        pr = self.gh.pulls[r["pr"]]
+        rid = r["request_id"]
+        self.assertEqual(pr["head"]["ref"], f"promote/{rid}-221fa01")
+        self.assertEqual(self.gh.branches[pr["head"]["ref"]], self.SHA)     # 새 커밋 없이 dev 커밋 그대로
+        self.assertEqual(pr["base"]["ref"], "main")
+        self.assertIn("Synced · Healthy", pr["body"])
+        self.assertIn("dev-221fa01", pr["body"])
+        self.assertIn("＠someone", pr["body"])                               # 커밋 제목의 멘션을 막음
+        self.assertNotIn("@someone", pr["body"])
+        self.assertEqual(self.paths, [self.ct.ARGO_APP])                    # 읽기 계정으로 앱 하나만 읽음
+        d = self.ledger.load(rid)
+        self.assertEqual((d["kind"], d["change"]["promote"], d["change"]["sha"]), ("promote-pr", True, self.SHA))
+
+    def test_rejects_unverified_or_other_commit(self):
+        cases = [({"health": {"status": "Degraded"}}, {}, "G2"),
+                 ({"sync": {"status": "OutOfSync", "revision": self.SHA}}, {}, "G2"),
+                 ({}, {"sha": "1234567"}, "G2")]
+        for st, kw, rule in cases:
+            with self.subTest(st=st, kw=kw):
+                self.argo["status"].update(st)
+                r = self.promote(**kw)
+                self.assertEqual(r["error"], "rejected", r)
+                self.assertEqual(r["findings"][0]["rule"], rule)
+                self.argo["status"].update({"sync": {"status": "Synced", "revision": self.SHA}, "health": {"status": "Healthy"}})
+        self.argo["spec"]["source"]["targetRevision"] = "main"
+        self.assertEqual(self.promote()["findings"][0]["rule"], "G2")
+        self.assertEqual(self.gh.pulls, {})
+
+    def test_rejects_commit_not_on_dev(self):
+        other = "c0ffee1" + "d" * 33
+        self.gh.branches["feature"] = self.gh.branches["main"]
+        self.gh.commit_branch("feature", {"url-shortener/app/x.py": "x\n"}, sha=other)
+        self.argo["status"]["sync"]["revision"] = other
+        r = self.promote()
+        self.assertEqual((r["error"], r["findings"][0]["rule"]), ("rejected", "S6"))
+
+    def test_rejects_forbidden_paths_and_nothing_to_promote(self):
+        bad = "badc0de" + "e" * 33
+        self.gh.commit_branch("dev", {".github/workflows/x.yml": "on: push\n", "docs/a.md": "a\n"}, sha=bad)
+        self.argo["status"]["sync"]["revision"] = bad
+        r = self.promote()
+        self.assertEqual({f["rule"] for f in r["findings"]}, {"S4", "S3"})
+        self.assertEqual(self.gh.pulls, {})
+        self.gh.branches["main"] = bad
+        self.assertEqual(self.promote()["error"], "no_change")
+
+    def test_status_merge_and_no_revise(self):
+        r = self.promote()
+        self.gh.set_checks(self.SHA, ALL_PASS)
+        self.assertEqual(self.call(self.ct.revise_pr, pr=r["pr"], changes={"rds_allocated_storage": 30})["error"], "not_value_pr")
+        self.gh.merge(r["pr"])
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(st["final"], "success")
+        self.assertIn("dev 커밋 221fa01이 main에 들어갔습니다", st["summary"])
+
+    def test_same_rules_as_platform_scope(self):
+        """에이전트의 승격 경로 판정이 플랫폼 ops-scope S6와 같은지(새 S6가 있는 플랫폼 작업 사본이 있을 때만)."""
+        root = Path.home() / "dev/Url-Shortener-EKS-Platform"
+        cands = sorted(root.glob(".worktrees/*"), key=lambda q: q.stat().st_mtime, reverse=True) + [root]
+        plat = next((q / "ops/checks" for q in cands if "PROMOTE_RE" in ((q / "ops/checks/scope.py").read_text(encoding="utf-8")
+                                                                         if (q / "ops/checks/scope.py").exists() else "")), None)
+        if plat is None:
+            self.skipTest("새 S6가 있는 플랫폼 작업 사본 없음")
+        sys.path.insert(0, str(plat))
+        try:
+            import importlib
+            pc, ps = importlib.import_module("catalog"), importlib.import_module("scope")
+            cat = pc.load()
+        finally:
+            sys.path.remove(str(plat))
+        head = {"ref": "promote/op-0123abcd-221fa01", "sha": self.SHA, "repo": {"full_name": "r"}}
+        prq = {"user": {"login": cat["scope"]["app_logins"][0]}, "base": {"ref": "main", "repo": {"full_name": "r"}}, "head": head}
+        for fs in (["url-shortener/app/main.py"], [".github/workflows/a.yml"], ["docs/x.md"], ["ops/checks/scope.py"],
+                   ["terraform/modules/rds/main.tf"], ["terraform/surface.auto.tfvars.json"]):
+            for status in ("modified", "removed"):
+                files = [{"filename": f, "status": status} for f in fs]
+                want = sorted((f["rule"], f["field"]) for f in ps.judge(cat, prq, files, on_dev=True)[1])
+                got = sorted((f["rule"], f["field"]) for f in self.ct.promote_findings(cat, files))
+                self.assertEqual(got, want, (fs, status))
 
 
 A_ADMIN = base.A

@@ -264,12 +264,17 @@ def read_account_checks(hermes: Dict) -> List[Tuple[bool, str]]:
             (LAB in nets, f"Hermes 네트워크 {nets}(운영 대상 {LAB} 포함)")]
     for verb, res, ns in (("get", "secrets", "url-shortener"), ("list", "secrets", ""), ("get", "configmaps", "monitoring"),
                           ("create", "pods/exec", "url-shortener"), ("delete", "pods", "url-shortener"),
-                          ("patch", "deployments.apps", "url-shortener"), ("create", "services/proxy", "monitoring")):
+                          ("patch", "deployments.apps", "url-shortener"), ("create", "services/proxy", "monitoring"),
+                          ("get", "secrets", "argocd"), ("list", "applications.argoproj.io", "argocd"),
+                          ("patch", "applications.argoproj.io/url-shortener", "argocd")):
         cmd = ["kubectl", "--context", LAB, "auth", "can-i", verb, res, "--as", READ_SA] + (["-n", ns] if ns else ["-A"])
         code, out = sh(cmd)
         rows.append((out.strip().splitlines()[-1:] == ["no"], f"읽기 계정 {verb} {res}{' -n ' + ns if ns else ' 전체'} 거부"))
     code, out = sh(["kubectl", "--context", LAB, "auth", "can-i", "get", "pods", "-n", "url-shortener", "--as", READ_SA])
     rows.append((out.strip().endswith("yes"), "읽기 계정 get pods 허용(읽기는 됨)"))
+    code, out = sh(["kubectl", "--context", LAB, "auth", "can-i", "get", "applications.argoproj.io/url-shortener", "-n", "argocd",
+                    "--as", READ_SA])
+    rows.append((out.strip().endswith("yes"), "읽기 계정 get Argo CD 앱 url-shortener 허용(승격 툴)"))
     return rows
 
 

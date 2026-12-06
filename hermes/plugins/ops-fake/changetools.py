@@ -7,6 +7,8 @@
   G5  CI 거절 이유는 검사가 남긴 annotation(ops-finding·ops-cost)으로 읽고, 고쳐 다시 내기는 2회까지. 3회째 거절과
       취소된 검사는 요청을 최종 종료로 기록한다(결과물은 결과 보고 쪽이 낸다).
   R4  되돌리기 PR은 병합된 AI 값 PR의 이전 값으로 연다. 카탈로그 reversible:false(디스크 증설)는 거절.
+  G2  승격 PR(2단계-8-3)은 minikube Argo CD가 dev에서 Synced·Healthy로 배포한 커밋을 그대로 promote/<요청번호>-<sha7>
+      브랜치로 만들어 main에 연다. 새 커밋을 만들지 않는다. 경로는 플랫폼 ops-scope S6와 같은 규칙으로 미리 본다.
 병합은 이 툴에 없다(App 권한에도 없음). base는 main이고 main은 소유자 승인(CODEOWNERS·보호 규칙) 뒤 사람이 병합한다.
 """
 from __future__ import annotations
@@ -15,10 +17,13 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import ghapp, ledger, opscatalog as oc, tools, waits
+from . import ghapp, ledger, opscatalog as oc, readtools, tools, waits
 
-KIND_VALUE, KIND_REVERT = "value-pr", "revert-pr"
+KIND_VALUE, KIND_REVERT, KIND_PROMOTE = "value-pr", "revert-pr", "promote-pr"
 BASE = "main"
+DEV = "dev"
+ARGO_APP = "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/url-shortener"
+MAX_PROMOTE_FILES = 250   # compare API가 파일을 300개까지만 준다. 넘으면 전부 검사했다고 할 수 없어 거절
 MAX_REVISIONS = 2
 MAX_REBUILDS = 3          # main과 충돌해 다시 만들기(같은 요청에서 되풀이 방지)
 REQUIRED = ("ops-scope", "ops-check", "C03 Main PR Gate")           # dev·main 룰셋의 필수 검사와 같은 이름
@@ -146,7 +151,7 @@ def _request(args: Dict[str, Any], kind: str) -> Tuple[Optional[str], Optional[D
         return rid, None, err
     if tools._closed(data):
         return rid, None, _err("settled", "이미 끝난 요청. 채널에 새 메시지로 다시 요청해야 함")
-    if data.get("kind") not in (KIND_VALUE, KIND_REVERT):
+    if data.get("kind") not in (KIND_VALUE, KIND_REVERT, KIND_PROMOTE):
         return rid, None, _err("other_request", f"이 스레드는 다른 종류의 요청({data.get('kind')})을 진행 중")
     if (data.get("change") or {}).get("pr"):
         return rid, None, _err("already_open", "이 요청의 PR이 이미 있음. 상태는 ops_github_pr_status, 고치기는 ops_github_revise_pr",
@@ -363,7 +368,9 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
         conflict = pr.get("state") == "open" and pr.get("mergeable") is False and pr.get("mergeable_state") == "dirty"
         rb = None
         if conflict and not tools._closed(data):
-            if int(ch.get("rebuilds", 0)) >= MAX_REBUILDS:
+            if ch.get("promote"):
+                rb = {"error": "승격 PR이 main과 충돌. 다시 만들지 않는다(사람이 dev를 main에 맞춘 뒤 새 승격 요청)"}
+            elif int(ch.get("rebuilds", 0)) >= MAX_REBUILDS:
                 rb = {"error": f"다시 만들기 {MAX_REBUILDS}회를 넘김. 사람이 확인"}
             else:
                 rb = rebuild_branch(rid, ch)
@@ -387,7 +394,10 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     merged, closed = bool(pr.get("merged")), pr.get("state") == "closed"
     left = MAX_REVISIONS - int(ch.get("revisions", 0))
     final = None
-    if merged:
+    if merged and ch.get("promote"):
+        final = ("success", f"✅ PR #{ch['pr']} 병합 — dev 커밋 {str(ch.get('sha', ''))[:7]}이 main에 들어갔습니다. "
+                            "EKS 반영은 6단계(ECR 이미지) 경로")
+    elif merged:
         final = ("success", f"✅ PR #{ch['pr']} 병합 — 값 변경이 main에 들어갔습니다. 적용: {_surface_apply_text(ch)}")
     elif closed:
         final = ("rejected", f"🚫 PR #{ch['pr']}이 병합되지 않고 닫혔습니다. 변경 0건")
@@ -421,6 +431,8 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     elif view["overall"] == "passed":
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
+    elif view["overall"] == "failed" and ch.get("promote"):
+        out.update(note="승격 PR 검사 거절. findings를 [거절] 서식으로 전한다. 승격 PR은 고쳐 다시 내지 않는다(dev를 고친 뒤 새 요청)")
     elif view["overall"] == "failed":
         out.update(note=f"거절. findings를 요청자에게 알리고, 고칠 수 있으면 ops_github_revise_pr로 {max(0, left)}회까지 다시 낸다")
     return _ok(**out)
@@ -439,6 +451,8 @@ def revise_pr(args: Dict[str, Any], **_kw: Any) -> str:
     if tools._closed(data):
         return _err("settled", "이미 끝난 요청")
     ch = data["change"]
+    if ch.get("promote"):
+        return _err("not_value_pr", "승격 PR은 값을 고쳐 다시 내지 않는다. dev를 고친 뒤 새 요청으로 다시 승격")
     if int(ch.get("revisions", 0)) >= MAX_REVISIONS:
         return _err("revision_limit", f"고쳐 다시 내기는 {MAX_REVISIONS}회까지. ops_github_pr_status로 최종 상태를 확인")
     try:
@@ -545,6 +559,136 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
         return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
 
 
+# ---------- 5. ops_github_open_promotion_pr ----------
+def promote_findings(cat: Dict[str, Any], files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """승격 PR 경로 판정(플랫폼 ops-scope S6와 같은 규칙): 금지 경로 S4, dev·main 허용 밖 S3, main 값 파일 삭제·이름 변경 S5."""
+    scope = cat.get("scope") or {}
+    allowed = scope.get("allowed") or {}
+    value_paths = allowed.get(BASE) or []
+    ok_paths = list(allowed.get(DEV) or []) + list(value_paths)
+    out = []
+    forbidden = scope.get("forbidden") or []
+    for f in files:
+        name, status = f.get("filename", ""), f.get("status", "")
+        if oc.any_match(name, forbidden):
+            out.append(_f("S4", name, "AI가 바꿀 수 없는 경로(승격 대상 아님, 사람이 main에 직접 PR)", None))
+            continue
+        if not oc.any_match(name, ok_paths):
+            out.append(_f("S3", name, "dev·main 허용 경로 밖", ok_paths))
+        if status in ("removed", "renamed") and oc.any_match(name, value_paths):
+            out.append(_f("S5", name, "값 파일 삭제·이름 변경 금지", None))
+        prev = f.get("previous_filename")
+        if prev and oc.any_match(prev, forbidden):
+            out.append(_f("S4", prev, "금지 경로에서 옮겨 온 파일", None))
+    return out
+
+
+def argo_view() -> Dict[str, Any]:
+    """minikube Argo CD 앱(url-shortener)의 동기화·건강·배포 커밋. 읽기 계정은 이 앱 하나만 get할 수 있다."""
+    d = readtools._get(ARGO_APP)
+    st = (d or {}).get("status") or {}
+    op = (st.get("operationState") or {})
+    return {"sync": (st.get("sync") or {}).get("status"), "health": (st.get("health") or {}).get("status"),
+            "revision": (st.get("sync") or {}).get("revision") or "", "operation": op.get("phase"),
+            "target": ((d or {}).get("spec") or {}).get("source", {}).get("targetRevision"),
+            "synced_kst": readtools._kst_from_iso(op.get("finishedAt"))}
+
+
+def _contains(branch: str, sha: str) -> bool:
+    st, d = ghapp.api("GET", f"/repos/{{repo}}/compare/{sha}...{branch}")
+    return st == 200 and isinstance(d, dict) and d.get("status") in ("ahead", "identical")
+
+
+def _plain(text: str) -> str:
+    """커밋 제목을 PR 본문에 옮길 때 멘션·표 깨짐을 막는다."""
+    return (text or "").splitlines()[0][:100].replace("@", "＠").replace("|", "¦").replace("`", "'") if text else ""
+
+
+def promote_body(rid: str, sha: str, argo: Dict[str, Any], commits: List[Dict[str, Any]], files: List[Dict[str, Any]]) -> str:
+    lines = [f"## 승격 요청 `{rid}`", "",
+             "요청 번호는 Slack 채널·스레드로 계산한 값이다. 요청 원문은 PR에 넣지 않는다.", "",
+             f"dev 커밋 `{sha[:7]}`을 그대로 main에 올린다(이 PR의 head는 dev 커밋이며 새 커밋을 만들지 않았다).", "",
+             "### 검증 근거(minikube Argo CD)",
+             f"- 앱 `url-shortener`: {argo['sync']} · {argo['health']} · 배포 커밋 `{argo['revision'][:7]}` · 마지막 동기화 {argo['synced_kst']}",
+             f"- 이미지: `ghcr.io/url-shortener-platform/url-shortener-api:dev-{sha[:7]}`", "",
+             f"### 들어가는 커밋 {len(commits)}개" + (" (앞 30개)" if len(commits) > 30 else ""), ""]
+    lines += [f"- `{c['sha'][:7]}` {_plain((c.get('commit') or {}).get('message', ''))}" for c in commits[:30]]
+    lines += ["", f"바뀐 파일 {len(files)}개. 경로는 ops-scope S6(dev·main 허용 경로, 금지 경로 제외)로 다시 검사한다.", "",
+              "- 승인: 소유자 승인 필요(CODEOWNERS). 자동 병합 대상 아님",
+              "- 적용: main 병합까지. EKS 반영은 6단계(ECR 이미지) 경로", "",
+              "🤖 ops-agent(hermes-pr App)가 열었다. 병합은 사람이 한다."]
+    return "\n".join(lines) + "\n"
+
+
+def open_promotion_pr(args: Dict[str, Any], **_kw: Any) -> str:
+    goal, want = args.get("goal", ""), str(args.get("sha") or "").strip().lower()
+    tool = "ops_github_open_promotion_pr"
+    rid, data, err = _request(args, KIND_PROMOTE)
+    if err:
+        return err
+    if want and not (7 <= len(want) <= 40 and all(c in "0123456789abcdef" for c in want)):
+        return _rejected(rid, [_f("G2", "sha", "커밋은 16진수 7~40자", None)], goal, tool)
+    try:
+        try:
+            argo = argo_view()
+        except Exception as e:
+            return _rejected(rid, [_f("G2", "argocd", f"dev 배포 상태를 읽지 못함({type(e).__name__}). 검증 근거 없이 승격하지 않음", None)],
+                             goal, tool)
+        sha = argo["revision"]
+        found = []
+        if argo["target"] != DEV:
+            found.append(_f("G2", "argocd", f"Argo CD 앱이 dev가 아닌 {argo['target']}를 따라감", None))
+        if argo["sync"] != "Synced" or argo["health"] != "Healthy":
+            found.append(_f("G2", "argocd", f"dev 배포가 아직 검증되지 않음({argo['sync']}·{argo['health']}). Synced·Healthy가 된 뒤 다시 요청",
+                            "Synced·Healthy"))
+        if not (len(sha) == 40 and all(c in "0123456789abcdef" for c in sha)):
+            found.append(_f("G2", "argocd", "배포 커밋을 알 수 없음", None))
+        elif want and not sha.startswith(want):
+            found.append(_f("G2", "sha", f"요청한 커밋은 지금 dev 배포 커밋({sha[:7]})이 아님. 배포·검증된 커밋만 승격", sha[:7]))
+        if found:
+            return _rejected(rid, found, goal, tool)
+        if not _contains(DEV, sha):
+            return _rejected(rid, [_f("S6", "sha", f"{sha[:7]}이 dev 브랜치에 없음", None)], goal, tool)
+        st, cmp = ghapp.api("GET", f"/repos/{{repo}}/compare/{BASE}...{sha}")
+        if st != 200:
+            return _err("github", f"main과 비교하지 못함(HTTP {st})")
+        if int(cmp.get("ahead_by", 0)) == 0:
+            return _err("no_change", f"dev {sha[:7]}의 내용이 이미 main에 있음. 승격할 것이 없음", sha=sha[:7])
+        files, commits = cmp.get("files") or [], cmp.get("commits") or []
+        if len(files) >= MAX_PROMOTE_FILES:
+            return _rejected(rid, [_f("G2", "files", f"바뀐 파일이 {len(files)}개라 한 번에 검사할 수 없음. 나눠서 승격", MAX_PROMOTE_FILES)],
+                             goal, tool)
+        cat = load_catalog()
+        found = promote_findings(cat, files)
+        if found:
+            return _rejected(rid, found, goal, tool)
+        branch = f"promote/{rid}-{sha[:7]}"
+        st, _ = ghapp.api("POST", "/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
+        if st != 201:
+            return _err("github", f"승격 브랜치를 만들지 못함(HTTP {st}). 같은 커밋의 승격 PR이 이미 있을 수 있음")
+        st, pr = ghapp.api("POST", "/repos/{repo}/pulls", {
+            "title": f"[ops] 승격 dev {sha[:7]} → main · {rid}", "head": branch, "base": BASE,
+            "body": promote_body(rid, sha, argo, commits, files)})
+        if st != 201:
+            ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
+            return _err("github", f"PR을 열지 못함(HTTP {st})")
+    except Exception as e:
+        return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
+
+    def fn(d):
+        d["kind"] = KIND_PROMOTE
+        d["state"] = "running"
+        d["change"] = {"pr": pr["number"], "url": pr["html_url"], "branch": branch, "promote": True, "sha": sha,
+                       "files": len(files), "commits": len(commits), "revisions": 0, "opened_kst": ledger.kst()}
+        waits.start(d, "checks", CHECKS_WAIT_MIN)
+        tools._step(d, tool, goal, f"승격 PR #{pr['number']} 열림(dev {sha[:7]})")
+    ledger.update(rid, fn)
+    return _ok(request_id=rid, pr=pr["number"], url=pr["html_url"], status="checks_pending", sha=sha[:7],
+               commits=len(commits), files=len(files), argocd={k: argo[k] for k in ("sync", "health", "synced_kst")},
+               approval="소유자 승인 필요(자동 병합 대상 아님)", apply="main 병합까지. EKS 반영은 6단계",
+               next="검사(1~3분)가 끝나면 ops-report 이어보기로 ops_github_pr_status를 부른다")
+
+
 def close_for_cancel(d: Dict[str, Any]) -> Optional[int]:
     """요청 취소 때 이 요청이 연 PR이 아직 열려 있으면 닫는다(병합된 것은 그대로). 닫은 PR 번호."""
     ch = d.get("change") or {}
@@ -585,4 +729,10 @@ TOOLS = [
         "AI가 연 값 PR 중 main에 병합된 것을 이전 값으로 되돌리는 PR을 연다. 줄일 수 없는 값(reversible:false)은 거절.",
         {"source_pr": {"type": "integer", "description": "되돌릴 병합된 PR 번호"}}, required=("source_pr", "goal")),
      open_revert_pr, "🔧"),
+    ("ops_github_open_promotion_pr", tools._schema(
+        "ops_github_open_promotion_pr",
+        "minikube Argo CD가 dev에서 Synced·Healthy로 배포한 커밋을 main으로 올리는 승격 PR을 연다(그 커밋 그대로, 새 커밋 없음). "
+        "dev에 없는 커밋·검증 안 된 배포·금지 경로가 있으면 열기 전에 거절. 병합은 사람이 한다.",
+        {"sha": {"type": "string", "description": "요청자가 커밋을 말했을 때만(7~40자). 없으면 지금 dev 배포 커밋"}},
+        required=("goal",)), open_promotion_pr, "🔧"),
 ]
