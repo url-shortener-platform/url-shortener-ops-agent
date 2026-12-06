@@ -51,7 +51,7 @@
 
 ## 8-3 G2 승격 경로 — (a) dev 이미지, (b) minikube Argo CD
 
-사용자 결정(12-06 16:1x): dev는 ops-dev를 잠깐 끄고 main으로 fast-forward. GHCR 패키지는 공개. minikube에 Argo CD 10.11.1(EKS와 같은 차트) 설치.
+사용자 결정(12-06 16:10~16:17 사이): dev는 ops-dev를 잠깐 끄고 main으로 fast-forward. GHCR 패키지는 공개. minikube에 Argo CD 10.11.1(EKS와 같은 차트) 설치.
 
 완료 기준: dev = main, GHCR에 `dev-<sha7>`(amd64·arm64), Argo CD 앱이 dev에서 Synced·Healthy, 앱 파드가 GHCR 이미지, 경계·대상 점검 통과.
 
