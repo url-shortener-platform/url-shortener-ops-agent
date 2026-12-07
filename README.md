@@ -85,14 +85,14 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 
 | `OPS_LLM` | Hermes 공급자 | 모델 | 키 |
 |---|---|---|---|
-| `anthropic`(기본) | `anthropic` | `claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
-| `openai` | `openai-api`(api.openai.com, Responses API) | `gpt-6.2-sol`(입력 $2·출력 $10 / 100만 토큰, 12-04 OpenAI 문서) | `OPENAI_API_KEY` |
+| `anthropic`(기본, 12-06까지) | `anthropic` | `claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
+| `openai`(12-07부터 사용) | `openai-api`(api.openai.com, Responses API) | `gpt-6.2-sol`(입력 $2·출력 $10 / 100만 토큰, 12-04·12-07 OpenAI 문서) | `OPENAI_API_KEY` |
 
 GPT로 바꾸는 순서:
 1. OpenAI 대시보드에서 이 용도 전용 프로젝트를 만들고 예산 상한을 건 뒤 키를 만든다(사람이 한다).
 2. 키 파일에 `OPENAI_API_KEY=…`와 `OPS_LLM=openai`를 넣는다. 확인: `python3 bin/check-env.py --need hermes`(값은 출력하지 않음)
 3. `bin/setup-data.sh && bin/stop-hermes.sh && bin/run-hermes.sh` → `python3 bin/check-boundary.py`(LLM 키가 고른 공급자 것 하나만인지, 실행 설정이 저장소+프로필과 같은지 확인)
-4. 회귀 시험: 1단계 시나리오와 2단계-4 Slack 시험(정상 PR·거절 6건·교정·3회째 실패)을 다시 돌린다. 지시문(SOUL)은 Claude로만 시험했다.
+4. 회귀 시험: 1단계 시나리오와 2단계-4 Slack 시험(정상 PR·거절 6건·교정·3회째 실패)을 다시 돌린다. 12-07 GPT 전환 때 모두 통과(`docs/stage2-8-record.md` LLM 전환 절). GPT는 고칠 값이 없으면 스스로 고르지 않고 요청자에게 묻는다.
 
 되돌리기는 `OPS_LLM=anthropic`으로 바꾸고 3번을 다시 한다. 공급자 값은 `bin/llm_profile.py`에 있다.
 
