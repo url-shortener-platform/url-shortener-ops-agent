@@ -212,7 +212,11 @@ def _closed_issues() -> List[Dict[str, Any]]:
 
 
 def remote_expired(rid: str) -> Optional[str]:
-    """요청 상태 Issue가 마감으로 닫혔으면 그 결과물 첫 줄."""
+    """요청 상태 Issue가 마감으로 닫혔으면 그 결과물 첫 줄.
+    같은 요청 Issue가 둘 생긴 경우(12-07 op-7e2255b1) 낡은 사본의 마감은 믿지 않는다:
+    마감된 사본의 버전이 마지막으로 보낸 버전보다 낮으면 무시한다."""
+    sent = synced_version(rid)
+    best: Optional[Dict[str, Any]] = None
     for it in _closed_issues():
         if it.get("title") != f"[요청] {rid}":
             continue
@@ -221,8 +225,13 @@ def remote_expired(rid: str) -> Optional[str]:
             st = json.loads(base64.b64decode(m.group(1)).decode()) if m else {}
         except ValueError:
             st = {}
-        return (st.get("expired") or {}).get("summary")
-    return None
+        if best is None or int(st.get("version") or 0) > int(best.get("version") or 0):
+            best = st
+    if not best:
+        return None
+    if best.get("version") is not None and int(best["version"]) < sent:
+        return None  # 버전이 적힌 낡은 사본. 버전이 없는 상태(옛 형식)는 예전처럼 믿는다
+    return (best.get("expired") or {}).get("summary")
 
 
 def closed_remotely(d: Dict[str, Any]) -> bool:

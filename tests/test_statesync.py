@@ -121,6 +121,24 @@ class StateSyncTest(base.Base):
         d = self.ledger.load(self.rid)
         self.assertEqual((d["state"], d["settled"]["outcome"]), ("settled", "expired"))
 
+    def test_stale_duplicate_expiry_is_ignored(self):
+        """같은 요청 Issue가 둘일 때(12-07 op-7e2255b1) 버전 1 사본의 마감은 버전 5까지 보낸 장부를 닫지 않는다."""
+        self.make()
+        self.ss._mark_synced(self.rid, 5)
+        def issue(version, expired):
+            st = {"id": self.rid, "version": version}
+            if expired:
+                st["expired"] = {"kst": "k", "summary": "⌛ 시간 초과 — 15분 동안 진행이 없어 요청을 닫았습니다. 변경 0건"}
+            return {"title": f"[요청] {self.rid}", "body": "<!-- ops-state:" + base64.b64encode(json.dumps(st).encode()).decode() + " -->"}
+        self.fake.closed = [issue(1, True)]
+        self.assertIsNone(self.ss.remote_expired(self.rid))
+        self.assertFalse(self.tools._closed(self.ledger.load(self.rid)))
+        self.assertEqual(self.ledger.load(self.rid)["state"], "accepted")
+        # 최신 사본(버전 5)이 마감됐으면 믿는다
+        self.ss._remote.update(at=0.0, items=[])
+        self.fake.closed = [issue(1, False), issue(5, True)]
+        self.assertIn("시간 초과", self.ss.remote_expired(self.rid))
+
     def test_disabled_without_exec_key(self):
         os.environ["OPS_GITHUB_EXEC_DIR"] = tempfile.mkdtemp()
         self.make()
