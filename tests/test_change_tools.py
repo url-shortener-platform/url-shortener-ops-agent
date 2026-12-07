@@ -58,6 +58,22 @@ surfaces:
         cname_suffix: .bidservice.store
         ttl_min: 60
         ttl_max: 86400
+  url-shortener/url-shortener-chart/ops-alerts.json:
+    format: json
+    approval: owner
+    apply: sync
+    keys:
+      high_error_rate_ratio:
+        action: alert_threshold
+        description: HighErrorRate 5xx 비율 기준(0~1)
+        type: number
+        minimum: 0.01
+        maximum: 0.2
+      high_error_rate_for:
+        action: alert_threshold
+        description: HighErrorRate 지속 시간
+        type: string
+        enum: [1m, 2m, 3m, 5m, 10m]
 scope:
   app_logins: ['url-shortener-hermes-pr[bot]']
   forbidden:
@@ -68,6 +84,7 @@ scope:
     main:
       - terraform/surface.auto.tfvars.json
       - terraform/dns/surface.auto.tfvars.json
+      - url-shortener/url-shortener-chart/ops-alerts.json
       - ops/requests/**
     dev:
       - url-shortener/app/**
@@ -690,6 +707,89 @@ class PromotionTest(GhBase):
 
 
 A_ADMIN = base.A
+
+
+ALERTS = "url-shortener/url-shortener-chart/ops-alerts.json"
+
+
+class AlertValueTest(GhBase):
+    """알람 기준값(2단계-8-4 P4): 소유자 승인 값 PR → 병합되면 main→dev 맞추기 PR → 병합되면 success."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh.commit_main(ALERTS, json.dumps({"high_error_rate_ratio": 0.05, "high_error_rate_for": "2m"}, indent=2) + "\n")
+        self.gh.branches["dev"] = self.gh.branches["main"]
+
+    def open_alert(self, **changes):
+        r = self.call(self.ct.open_value_pr, file=ALERTS, changes=changes or {"high_error_rate_ratio": 0.03})
+        self.assertTrue(r["ok"], r)
+        return r
+
+    def test_opens_owner_pr_with_sync_apply_text(self):
+        r = self.open_alert()
+        pr = self.gh.pulls[r["pr"]]
+        self.assertEqual(pr["base"]["ref"], "main")
+        self.assertIn("`0.05` | `0.03`", pr["body"])
+        self.assertIn("소유자 승인 필요", pr["body"])
+        self.assertIn("main→dev 맞추기 PR", pr["body"])
+        self.assertEqual(json.loads(self.gh._files(pr["head"]["ref"])[ALERTS])["high_error_rate_ratio"], 0.03)
+
+    def test_out_of_range_and_unknown_keys_open_no_pr(self):
+        for changes, reason in (({"high_error_rate_ratio": 0.5}, "보다 큼"), ({"high_error_rate_for": "30s"}, "허용 목록"),
+                                ({"enabled": False}, "카탈로그에 없는 키"), ({"high_error_rate_ratio": "0.03"}, "형식")):
+            with self.subTest(changes=changes):
+                n = len(self.gh.pulls)
+                r = self.call(self.ct.open_value_pr, file=ALERTS, changes=changes)
+                self.assertFalse(r.get("pr"), r)
+                self.assertTrue(any(reason in f["reason"] for f in r["findings"]), r)
+                self.assertEqual(len(self.gh.pulls), n)
+
+    def test_merge_opens_dev_sync_then_success(self):
+        r = self.open_alert()
+        self.gh.set_checks(self.head_sha(r["pr"]), ALL_PASS)
+        self.gh.merge(r["pr"])
+        main_sha = self.gh.branches["main"]
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(st["status"], "sync_opened", st)
+        sync = self.gh.pulls[st["pr"]]
+        self.assertEqual((sync["head"]["ref"], sync["base"]["ref"]), (f"sync/{r['request_id']}-{main_sha[:7]}", "dev"))
+        self.assertEqual(self.gh.branches[sync["head"]["ref"]], main_sha)
+        self.assertIn(f"알람 기준값 PR #{r['pr']}", sync["body"])
+        d = self.ledger.load(r["request_id"])
+        self.assertEqual((d["state"], d["change"]["value_pr"], d["change"]["pr"]), ("running", r["pr"], st["pr"]))
+        # 값 PR 번호로 물어도 지금 단계(맞추기 PR)를 읽는다
+        self.assertEqual(self.call(self.ct.pr_status, pr=r["pr"])["pr"], st["pr"])
+        self.assertEqual(self.call(self.ct.revise_pr, pr=st["pr"], changes={"high_error_rate_ratio": 0.04})["error"], "not_value_pr")
+        self.gh.merge(st["pr"])
+        fin = self.call(self.ct.pr_status, pr=st["pr"])
+        self.assertEqual(fin["final"], "success", fin)
+        self.assertIn("알람 기준 변경이 dev에 들어갔습니다", fin["summary"])
+        self.assertEqual(self.ledger.load(r["request_id"])["state"], "settled")
+
+    def test_squash_sync_fails(self):
+        r = self.open_alert()
+        self.gh.merge(r["pr"])
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.gh.merge(st["pr"], squash=True)
+        fin = self.call(self.ct.pr_status, pr=st["pr"])
+        self.assertEqual(fin["final"], "failed")
+        self.assertIn("squash", fin["summary"])
+
+    def test_dev_already_has_main_succeeds_without_sync_pr(self):
+        r = self.open_alert(high_error_rate_for="5m")
+        self.gh.merge(r["pr"])
+        self.gh.branches["dev"] = self.gh.branches["main"]
+        fin = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(fin["final"], "success", fin)
+        self.assertIn("dev도 이미 main을 포함", fin["summary"])
+        self.assertFalse(any(x["base"]["ref"] == "dev" for x in self.gh.pulls.values()))
+
+    def test_terraform_value_merge_does_not_open_sync(self):
+        r = self.open_ok()
+        self.gh.merge(r["pr"])
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(st["final"], "success")
+        self.assertFalse(any(p["base"]["ref"] == "dev" for p in self.gh.pulls.values()))
 
 
 class VendoredCatalogTest(unittest.TestCase):

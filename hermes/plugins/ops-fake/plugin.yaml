@@ -8,7 +8,7 @@ description: >
   추가 질문의 제한 시간과 시간 초과를 안내하고(한국어 문구 덮어쓰기), 시간 초과면 요청을 바로 닫는다(pre/post_tool_call).
   Hermes 자체 로그에 사람 글 원문과 IPv4가 남지 않게 한다(logmask: turn_context 로거 등급, IPv4 가림 필터).
   읽기 툴 6개(툴셋 ops-read): minikube 운영 대상을 읽기 전용 계정·고정 경로로 읽고 결과의 IP·비밀값을 가린다.
-  값 변경 PR 툴 4개(툴셋 ops-change): hermes-pr App으로 카탈로그 값 파일 PR을 열고, 검사 거절 이유를 읽어 2회까지 고치고, 되돌리기 PR을 연다(실제 GitHub).
+  값 변경 PR 툴 4개(툴셋 ops-change): hermes-pr App으로 카탈로그 값 파일 PR(RDS 값·앱 알람 기준값)을 열고, 검사 거절 이유를 읽어 2회까지 고치고, 되돌리기 PR을 연다(실제 GitHub).
   승격 PR 툴(ops-change, 2단계-8-3): Argo CD가 dev에서 검증한 커밋을 그대로 main으로 올리는 PR을 연다.
 author: ops-agent
 kind: standalone

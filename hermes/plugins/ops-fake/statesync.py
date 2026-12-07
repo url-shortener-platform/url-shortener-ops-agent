@@ -60,7 +60,7 @@ def snapshot(d: Dict[str, Any]) -> Dict[str, Any]:
     st["steps"] = [{k: s.get(k) for k in ("kst", "tool", "goal", "outcome")} for s in (d.get("steps") or [])[-40:]]
     ch = d.get("change")
     if ch:
-        st["change"] = {k: ch.get(k) for k in ("pr", "url", "file", "before", "after", "revisions", "last", "revert_of", "promote", "sync", "sha") if k in ch}
+        st["change"] = {k: ch.get(k) for k in ("pr", "url", "file", "before", "after", "revisions", "last", "revert_of", "promote", "sync", "sha", "alert", "value_pr") if k in ch}
     if d.get("pr"):
         st["pr"] = {k: d["pr"].get(k) for k in ("number", "merged")}
     appr = d.get("approval") or {}

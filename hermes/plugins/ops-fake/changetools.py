@@ -107,10 +107,15 @@ def summary_rows(cat: Dict[str, Any], file: str, before: Dict[str, Any], after: 
     return rows
 
 
+APPLY_TEXT = {"terminal": "병합 뒤 사용자 터미널에서 terraform apply",
+              # 알람 기준값(2단계-8-4 P4): 차트 파일이라 main 병합만으로는 dev 추적 minikube에 안 들어간다
+              "sync": "병합 뒤 에이전트가 main→dev 맞추기 PR을 연다 → 사람이 병합하면 minikube Argo CD가 반영(EKS는 6단계)"}
+
+
 def _surface_meta(cat: Dict[str, Any], file: str) -> Dict[str, str]:
     s = cat["surfaces"][file]
     return {"approval": "소유자 승인 필요(CODEOWNERS)" if s.get("approval") == "owner" else "승인 불필요(검사 통과 시 자동 병합 대상)",
-            "apply": "병합 뒤 사용자 터미널에서 terraform apply" if s.get("apply") == "terminal" else str(s.get("apply") or "-")}
+            "apply": APPLY_TEXT.get(str(s.get("apply") or ""), str(s.get("apply") or "-"))}
 
 
 def pr_body(rid: str, file: str, rows: List[Dict[str, Any]], meta: Dict[str, str], revert_of: Optional[int] = None) -> str:
@@ -171,7 +176,7 @@ def _mine(args: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]
         pr = int(args.get("pr", -1))
     except (TypeError, ValueError):
         pr = -1
-    if not ch.get("pr") or pr != ch["pr"]:
+    if not ch.get("pr") or pr not in (ch["pr"], ch.get("value_pr")):   # 알람 값 PR 번호로 물어도 지금 단계(맞추기 PR)를 읽는다
         return rid, None, _err("not_this_request", "이 스레드 요청의 PR이 아님", pr=ch.get("pr"))
     return rid, data, None
 
@@ -200,7 +205,8 @@ def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[
         d["kind"] = kind
         d["state"] = "running"
         d["change"] = {"pr": pr["number"], "url": pr["html_url"], "branch": branch, "file": file, "revisions": 0,
-                       "before": current, "after": new, "revert_of": revert_of, "opened_kst": ledger.kst()}
+                       "before": current, "after": new, "revert_of": revert_of, "opened_kst": ledger.kst(),
+                       "apply": cat["surfaces"][file].get("apply")}
         waits.start(d, "checks", CHECKS_WAIT_MIN)
         tools._step(d, "ops_github_open_revert_pr" if revert_of else "ops_github_open_value_pr", goal, f"PR #{pr['number']} 열림")
     ledger.update(rid, fn)
@@ -369,6 +375,9 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
         view = checks_view(pr["head"]["sha"])
         conflict = pr.get("state") == "open" and pr.get("mergeable") is False and pr.get("mergeable_state") == "dirty"
         sync_ok = _contains(DEV, ch.get("sha", "")) if pr.get("merged") and ch.get("sync") else None
+        # 알람 기준값처럼 dev 추적 배포에 들어가야 하는 값(apply: sync)은 병합 뒤 main→dev 맞추기 PR로 이어 간다
+        alert_sync = _alert_sync(rid, ch) if (pr.get("merged") and ch.get("apply") == "sync" and not ch.get("sync")
+                                              and not tools._closed(data)) else None
         # 승격 PR이 main보다 뒤처짐: main은 최신 main을 포함한 PR만 병합하는데, 갱신하면 head가 dev 커밋이 아니게 된다
         behind = bool(ch.get("promote") and pr.get("state") == "open" and pr.get("mergeable_state") == "behind"
                       and not tools._closed(data))
@@ -386,6 +395,22 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                 rb = rebuild_branch(rid, ch)
     except Exception as e:
         return _err("unavailable", f"GitHub 조회 실패({type(e).__name__})")
+    if alert_sync and alert_sync.get("pr"):
+        def to_sync(d):
+            c = d["change"]
+            c.update(value_pr=c["pr"], value_url=c.get("url"), pr=alert_sync["pr"], url=alert_sync["url"],
+                     branch=alert_sync["branch"], sync=True, alert=True, sha=alert_sync["sha"])
+            waits.start(d, "checks", CHECKS_WAIT_MIN)
+            tools._step(d, "ops_github_pr_status", args.get("goal", ""),
+                        f"값 PR #{c['value_pr']} 병합 → 맞추기 PR #{alert_sync['pr']} 열림")
+        ledger.update(rid, to_sync)
+        return _ok(request_id=rid, pr=alert_sync["pr"], url=alert_sync["url"], value_pr=ch["pr"], status="sync_opened",
+                   main=alert_sync["sha"][:7], approval="사람이 병합(Create a merge commit)",
+                   note=f"값 PR #{ch['pr']}이 main에 병합됐다. minikube(dev 추적)에 반영하려고 dev 맞추기 PR을 열었다. "
+                        "PR 번호와 'Create a merge commit으로 병합' 안내를 한 줄로 알리고 끝낸다. 판정은 ops-report 이어보기로 받는다")
+    if alert_sync and alert_sync.get("error"):
+        ledger.update(rid, lambda d: tools._step(d, "ops_github_pr_status", args.get("goal", ""), "맞추기 PR을 열지 못함"))
+        return _err("github", alert_sync["error"] + ". 값은 main에 있다. 잠시 뒤 상태를 다시 확인하거나 사람이 main→dev를 맞춘다")
     if rb is not None:
         if rb.get("rebuilt"):
             def rebuilt(d):
@@ -404,7 +429,17 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     merged, closed = bool(pr.get("merged")), pr.get("state") == "closed"
     left = MAX_REVISIONS - int(ch.get("revisions", 0))
     final = None
-    if merged and ch.get("sync"):
+    if merged and ch.get("sync") and ch.get("alert"):
+        if sync_ok:
+            final = ("success", f"✅ 알람 기준 변경이 dev에 들어갔습니다(값 PR #{ch.get('value_pr')}, 맞추기 PR #{ch['pr']}). "
+                                "minikube는 Argo CD 동기화 뒤 1~2분 안에 Prometheus 규칙에 반영, EKS는 6단계")
+        else:
+            final = ("failed", f"❌ 맞추기 PR #{ch['pr']}이 squash·rebase로 병합돼 dev에 main 커밋이 없습니다. "
+                               "알람 값은 main에 있고 minikube에는 아직 반영되지 않았습니다. 사람이 main→dev를 merge commit으로 맞춰 주세요")
+    elif alert_sync and alert_sync.get("already"):
+        final = ("success", f"✅ PR #{ch['pr']} 병합 — 알람 기준 변경이 main에 들어갔고 dev도 이미 main을 포함합니다. "
+                            "minikube는 Argo CD 동기화 뒤 1~2분 안에 반영, EKS는 6단계")
+    elif merged and ch.get("sync"):
         if sync_ok:
             final = ("success", f"✅ PR #{ch['pr']} 병합 — dev가 main {str(ch.get('sha', ''))[:7]}을 포함합니다. "
                                 "dev 배포가 Synced·Healthy가 되면 새 메시지로 승격을 다시 요청하세요")
@@ -452,7 +487,7 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
     elif view["overall"] == "failed" and (ch.get("promote") or ch.get("sync")):
-        out.update(note="승격 PR 검사 거절. findings를 [거절] 서식으로 전한다. 승격 PR은 고쳐 다시 내지 않는다(dev를 고친 뒤 새 요청)")
+        out.update(note="승격·맞추기 PR 검사 거절. findings를 [거절] 서식으로 전한다. 이 PR은 고쳐 다시 내지 않는다(사람 판단)")
     elif view["overall"] == "failed":
         out.update(note=f"거절. findings를 요청자에게 알리고, 고칠 수 있으면 ops_github_revise_pr로 {max(0, left)}회까지 다시 낸다")
     return _ok(**out)
@@ -651,6 +686,35 @@ def sync_body(rid: str, main_sha: str, dev_sha: str) -> str:
         "🤖 ops-agent(hermes-pr App)가 열었다. 병합은 사람이 한다."]) + "\n"
 
 
+def alert_sync_body(rid: str, value_pr: int, main_sha: str) -> str:
+    return "\n".join([
+        f"## dev 맞추기(알람 기준값) `{rid}`", "",
+        f"알람 기준값 PR #{value_pr}이 main에 병합됐다. minikube Argo CD는 dev를 따라가므로 main `{main_sha[:7]}`을 그대로 dev에 병합한다"
+        "(이 PR의 head는 main 커밋이며 새 커밋을 만들지 않았다).", "",
+        "- 병합 방법: **Create a merge commit**(squash·rebase로 병합하면 dev에 main 커밋이 들어가지 않는다)",
+        "- 병합 뒤: minikube Argo CD가 동기화하고 Prometheus 규칙에 새 기준값이 보인다. EKS 반영은 6단계",
+        "- 검사: ops-scope S7(head가 main 커밋인지) · ops-check · C03", "",
+        "🤖 ops-agent(hermes-pr App)가 열었다. 병합은 사람이 한다."]) + "\n"
+
+
+def _alert_sync(rid: str, ch: Dict[str, Any]) -> Dict[str, Any]:
+    """병합된 알람 값 PR 뒤 main→dev 맞추기 PR을 연다. dev가 이미 main을 포함하면 열지 않는다."""
+    main_sha = ghapp.branch_sha(BASE)
+    if _contains(DEV, main_sha):
+        return {"already": True, "sha": main_sha}
+    branch = f"sync/{rid}-{main_sha[:7]}"
+    st, _ = ghapp.api("POST", "/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": main_sha})
+    if st != 201:
+        return {"error": f"맞추기 브랜치를 만들지 못함(HTTP {st})"}
+    st, pr = ghapp.api("POST", "/repos/{repo}/pulls", {
+        "title": f"[ops] dev 맞추기 main {main_sha[:7]} → dev · {rid}", "head": branch, "base": DEV,
+        "body": alert_sync_body(rid, ch["pr"], main_sha)})
+    if st != 201:
+        ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
+        return {"error": f"맞추기 PR을 열지 못함(HTTP {st})"}
+    return {"pr": pr["number"], "url": pr["html_url"], "branch": branch, "sha": main_sha}
+
+
 def _open_sync_pr(rid: str, dev_sha: str, goal: str) -> str:
     tool = "ops_github_open_promotion_pr"
     main_sha = ghapp.branch_sha(BASE)
@@ -772,8 +836,9 @@ TOOLS = [
     ("ops_github_open_value_pr", tools._schema(
         "ops_github_open_value_pr",
         "카탈로그(ops/catalog.yaml)에 있는 값 파일의 값을 바꾸는 PR을 플랫폼 main에 연다. 카탈로그 밖 경로·키·범위는 열기 전에 "
-        "거절하고 findings(rule·field·reason·allowed)를 돌려준다. 병합은 사람이 한다.",
-        {"file": {"type": "string", "description": "값 파일 경로. 지금은 terraform/surface.auto.tfvars.json(RDS 인스턴스 종류·저장공간)"},
+        "거절하고 findings(rule·field·reason·allowed)를 돌려준다. 병합은 사람이 한다. 알람 값은 병합 뒤 pr_status가 dev 맞추기 PR을 연다.",
+        {"file": {"type": "string", "description": "값 파일 경로. terraform/surface.auto.tfvars.json(RDS 인스턴스 종류·저장공간) 또는 "
+                                                 "url-shortener/url-shortener-chart/ops-alerts.json(앱 알람 기준값·지속 시간, 병합 뒤 dev 맞추기 PR)"},
          "changes": _CHANGES},
         required=("file", "changes", "goal")), open_value_pr, "🔧"),
     ("ops_github_pr_status", tools._schema(
