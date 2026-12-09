@@ -155,13 +155,13 @@ def docker_args(name: str, label: str, runner_id: int, run_dir: Path) -> List[st
         "--label", f"ops-runner-id={runner_id}", "--label", f"ops-runner-started={int(time.time())}",
         "--network", NETWORK, "--add-host", "host.docker.internal:host-gateway",
         "--user", "1001:1001", "--read-only",
-        "--tmpfs", "/home/runner/_work:uid=1001,gid=1001,mode=0700",
-        "--tmpfs", "/home/runner/_diag:uid=1001,gid=1001,mode=0700",
-        "--tmpfs", "/tmp:uid=1001,gid=1001,mode=1777",
+        # /home/runner는 빈 tmpfs(설치본 링크·등록 정보·작업 폴더). job 스크립트가 _work/_temp에서 돌므로 exec 허용
+        "--tmpfs", "/home/runner:uid=1001,gid=1001,mode=0700,exec,size=2g",
+        "--tmpfs", "/tmp:uid=1001,gid=1001,mode=1777,exec",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", "1g", "--pids-limit", "512",
         "-v", f"{run_dir}:/run/ops:ro", "-e", "KUBECONFIG=/run/ops/kubeconfig",
-        "--entrypoint", "/bin/sh", IMAGE, "-c", 'exec /home/runner/run.sh --jitconfig "$(cat /run/ops/jit)"',
+        "--entrypoint", "/opt/ops-entry.sh", IMAGE,
     ]
 
 

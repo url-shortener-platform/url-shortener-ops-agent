@@ -79,8 +79,11 @@ class LauncherArgs(unittest.TestCase):
             self.assertIn(want, s)
         self.assertNotIn("docker.sock", s)
         self.assertNotIn("--privileged", s)
-        # JIT 설정 값은 명령줄(docker inspect에 남음)에 넣지 않고 파일에서 읽는다
-        self.assertIn('$(cat /run/ops/jit)', a[-1])
+        # JIT 설정 값은 명령줄(docker inspect에 남음)에 넣지 않고, 시작 스크립트가 연결된 파일에서 읽는다
+        self.assertIn("--entrypoint /opt/ops-entry.sh", s)
+        self.assertIn("--tmpfs /home/runner:", s)
+        entry = (ROOT / "runner" / "ops-entry.sh").read_text(encoding="utf-8")
+        self.assertIn('$(cat /run/ops/jit)', entry)
 
     def test_public_repo_group_refused(self):
         self.assertEqual(launcher.group_problems({"allows_public_repositories": False}), [])

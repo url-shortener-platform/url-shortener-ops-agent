@@ -22,7 +22,14 @@ RUN set -eux; \
     echo "$(curl -fsSL "https://dl.k8s.io/release/${KUBECTL}/bin/linux/${TARGETARCH}/kubectl.sha256")  /usr/local/bin/kubectl" | sha256sum -c -; \
     chmod 0755 /usr/local/bin/kubectl; \
     gpasswd -d runner sudo; gpasswd -d runner docker; \
-    rm -f /etc/sudoers.d/*
+    rm -f /etc/sudoers.d/*; \
+    mkdir -p /opt/actions-runner; \
+    find /home/runner -mindepth 1 -maxdepth 1 -exec mv {} /opt/actions-runner/ \; ; \
+    chown -R root:root /opt/actions-runner; chmod -R go-w /opt/actions-runner
+# 루트를 읽기 전용으로 돌린다. 러너는 설치 폴더(/home/runner)에 등록 정보·로그·작업 폴더를 쓰므로
+# 설치본은 /opt/actions-runner(읽기 전용, root 소유)에 두고, 실행 때 /home/runner를 빈 tmpfs로 띄운 뒤
+# 설치본을 가리키는 링크만 깐다(ops-entry.sh). 컨테이너가 끝나면 등록 정보·작업 폴더가 함께 사라진다.
+COPY --chmod=0755 ops-entry.sh /opt/ops-entry.sh
 
 ENV PATH=/opt/ansible/bin:$PATH \
     ANSIBLE_COLLECTIONS_PATH=/opt/ansible/collections \
