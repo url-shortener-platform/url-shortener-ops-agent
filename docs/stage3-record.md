@@ -1,0 +1,49 @@
+# 3단계 기록: 정해진 실행 경로(dev)
+
+설계 3단계 행: 러너·playbook·dev-bastion, 요청 상태 Issue 대기열. 항목 P3·R1·R3·A0·A1·A3·A4.
+완료 기준: 같은 id 2회에 실행 1회, TTL 차단, 재실행 거부. 중단 조건: Hermes가 러너 자격증명에 닿음. 비용 $0.
+
+역할 이름만 쓴다. 시각은 KST.
+
+## 결정(12-09 16:48, 사용자, 모두 추천안)
+
+| 번호 | 결정 |
+|---|---|
+| 1 | 러너는 전용 컨테이너 2개(dev-wait·dev-act). 다른 uid, 읽기 전용 루트, Hermes와 다른 Docker 네트워크·볼륨, Docker 소켓 없음. 설계 원안(별도 macOS 계정) 대신이며 12-03 감사 기록기와 같은 이유 |
+| 2 | 정지 표시는 ops-exec 저장소 변수 `OPS_EXEC_STOP`(관리자만 바꿈. hermes-exec App에는 변수 권한 없음) |
+| 3 | dev에서 자동 4종 밖 조치(DB 임시 계정, bastion 에이전트·패치)는 대응표 역할 approver·admin만 요청 |
+| 4 | ops-lab에 시험용 DB replica를 더해 primary·replica 양쪽 정리를 dev에서 증명(차트는 그대로, `target/`에 둠) |
+| 5 | 실제 Ansible(ansible-core + kubernetes.core, 버전 고정) |
+| 6 | 3단계 LLM 상한 $10(2단계와 따로 셈) |
+
+## 3-0 확인
+
+### 공식 문서
+
+| 확인할 것 | 결과 | 설계에 미치는 영향 | 근거 |
+|---|---|---|---|
+| dispatch 응답의 run 번호 | `return_run_details: true`를 주면 200과 `workflow_run_id`·`run_url`·`html_url`을 돌려준다(2026-02 추가, gh는 2.87.0부터). 주지 않으면 전처럼 204 | 툴이 dispatch 직후 run 번호를 받아 요청 상태 Issue에 적는다. 연계 요청이면 이 번호를 돌려준다. 실행 목록을 뒤져 run을 찾을 필요가 없다 | https://github.blog/changelog/2026-02-19-workflow-dispatch-api-now-returns-run-ids/ , https://docs.github.com/en/rest/actions/workflows |
+| re-run 때 값 | `run_id`는 그대로이고 `run_attempt`는 1부터 하나씩 는다. `triggering_actor`는 re-run을 누른 사람이다. 권한은 원래 `actor`를 따른다 | 첫 job이 `run_attempt == 1`이 아니면 조치하지 않는다(설계 R1 그대로). actor만 보면 re-run을 막지 못한다는 설계 판단이 맞다 | https://docs.github.com/en/actions/reference/workflows-and-actions/contexts , https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs |
+| concurrency 대기 | 기본은 그룹당 대기 1건이고, 새 run이 오면 대기 중인 run이 취소된다. 지금은 `queue: max`로 대기를 100건까지 둘 수 있다(`cancel-in-progress: true`와 함께 쓰면 검증 오류). 가득 차면 넘치는 run은 취소된다 | 대기열의 기준은 설계대로 요청 상태 Issue에 둔다. 조용히 취소되는 일을 막으려고 `queue: max`도 함께 건다. 취소된 run이 있으면 ops-sweep이 Issue를 보고 다시 부른다 | https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency |
+| 자체 호스팅 러너 | JIT 설정(REST `generate-jitconfig`)으로 등록한 러너는 job을 많아야 1개 하고 저장소에서 자동으로 지워진다. 자체 호스팅 러너는 깨끗한 환경을 보장하지 않으니 실행마다 깨끗한 환경을 만들라고 권고한다. 공식 러너 이미지는 `ghcr.io/actions/actions-runner`(러너 버전 태그, `/home/runner/run.sh`) | 러너 컨테이너는 job 하나마다 새로 띄우는 JIT 1회용으로 한다. 등록 토큰이 남지 않는다. 이미지는 공식 이미지에 Ansible을 더해 버전을 고정한다 | https://docs.github.com/en/actions/reference/security/secure-use , https://docs.github.com/en/rest/actions/self-hosted-runners , https://docs.github.com/en/actions/concepts/runners/actions-runner-controller |
+| PostgreSQL VALID UNTIL | 만료는 비밀번호에만 걸리고 역할 자체에는 걸리지 않는다. 비밀번호가 아닌 인증 방식에는 적용되지 않는다 | 아래 실측과 함께 판단 | https://www.postgresql.org/docs/current/sql-createrole.html |
+| Ansible | kubernetes.core 6.6.0(ansible-core 2.16 이상) | 버전은 3단계-1 이미지를 만들 때 Galaxy에서 다시 보고 고정 | https://docs.ansible.com/projects/ansible/latest/collections/kubernetes/core/ |
+
+### ops-lab 실측
+
+| 시험 | 결과 | 시각 |
+|---|---|---|
+| PostgreSQL 16.13 VALID UNTIL(40초 뒤 만료로 시험 계정 생성, 파드 IP로 비밀번호 로그인) | 만료 전에 연 세션은 만료 뒤에도 쿼리가 됐다(07:52:29 UTC, 만료 07:52:08 UTC). 만료 뒤 새 로그인은 `password authentication failed`로 거부됐다. 시험 계정은 지웠다(남은 0) | 16:51~16:53 |
+| 같은 시험을 `127.0.0.1`로 | 만료 뒤에도 로그인이 됐다. 공식 이미지의 `pg_hba.conf`가 루프백(127.0.0.1, ::1)과 로컬 소켓을 `trust`로 두기 때문이다(비밀번호 검사 없음) | 16:50~16:51 |
+| Argo CD v3.5.6 selfHeal과 `kubectl rollout restart`(api) | 16:49:40에 재시작했고 14초 만에 새 파드로 바뀌었다(파드 1개, maxSurge 1·maxUnavailable 0으로 계산됨). 3분 50초 뒤(16:53:30)에도 `restartedAt` 주석과 새 파드가 그대로였다. 앱은 Synced·Healthy였고, 마지막 자동 동기화는 시험 전(13:00:45 KST)이었다. 되돌림이 없다 | 16:49~16:53 |
+| `pg_hba.conf` replication 줄 | 루프백만 있다(`host replication all 127.0.0.1/32 trust`). 다른 파드에서의 복제 접속 줄이 없다 | 16:52 |
+
+PostgreSQL에서 정한 것(3단계-5에 반영):
+- VALID UNTIL만으로는 부족하다. `ops-db-expire`가 만료 시각이 지난 계정마다 `pg_terminate_backend`로 세션을 끊고, `NOLOGIN`으로 바꾸거나 지운다(설계 on_expire 그대로). primary와 replica 양쪽에서 한다.
+- 파드 안 루프백은 비밀번호 검사가 없다. 임시 계정은 파드 밖 네트워크로만 접속하게 하고, 시험도 Service 주소로 한다.
+- replica를 붙이려면 primary의 `pg_hba.conf`에 복제 줄을 하나 더해야 한다. 차트가 이 파일을 관리하지 않으므로(PVC 안) 실습용 변경으로 기록한다.
+
+Argo CD에서 정한 것(3단계-4에 반영):
+- 설계 미결 항목 "rollout restart를 selfHeal이 되돌리는지"는 **되돌리지 않음**으로 판정했다(v3.5.6, 지금 설정). Git에 없는 주석은 비교 대상이 아니어서 OutOfSync가 되지 않는다. 그래서 ignoreDifferences나 재시작 값을 선언 파일로 두는 방식은 쓰지 않는다.
+- 남은 확인: dev에 새 커밋이 들어와 실제 동기화가 일어날 때 이 주석이 지워지는지(지워져도 파드가 한 번 더 바뀔 뿐이다). 3단계-4 시험에서 본다.
+- 파드가 1개라서 재시작 중에는 잠깐 두 파드가 함께 뜬다. 합성 요청 60회 시험이 이 구간을 지나간다.
