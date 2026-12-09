@@ -26,7 +26,11 @@ PLAYBOOKS: Dict[str, Dict[str, Any]] = {
     "noop": {"roles": ["admin"], "title": "실행 경로 시험(noop)", "args": {}},
     # 결정 4 자동 실행(A1, 3단계-4). 같은 대상 60분 2회 상한은 ops-run이 실행 장부로 센다(정본 하나)
     "rolling-restart": {"roles": ["auto_exec"], "title": "api 재시작", "args": {"target": "api"}},
+    # 결정 4 자동 실행(A3, 3단계-5). dev(ops-lab) DB만. 인자는 툴 입력에서 허용 값만 받는다(build_args)
+    "rds-temp-user": {"roles": ["auto_exec"], "title": "dev DB 읽기 전용 임시 계정", "args": None},
 }
+TTL_CHOICES = (10, 30, 60, 120, 240)
+ON_EXPIRE = {"new-drop": "drop", "new-keep": "nologin"}
 
 
 def _ok(**kw: Any) -> str:
@@ -41,13 +45,40 @@ def _step(d: Dict[str, Any], tool: str, goal: str, outcome: str) -> None:
     d.setdefault("steps", []).append({"kst": ledger.kst(), "tool": tool, "goal": goal, "outcome": outcome})
 
 
-def is_real(playbook: Optional[str]) -> bool:
+def is_real(playbook: Optional[str], args: Optional[Dict[str, Any]] = None) -> bool:
+    """실제 경로로 갈 요청인가. rds-temp-user는 env=dev일 때만(prod RDS 흐름은 6단계까지 가짜)."""
+    if playbook == "rds-temp-user":
+        return (args or {}).get("env") == "dev"
     return playbook in PLAYBOOKS
 
 
-# ---------- 1. 실행 요청 ----------
-def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_request) -> str:
+def build_args(playbook: str, tool_args: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """ops-run에 보낼 인자. 허용 값 밖이면 (None, 오류 JSON)."""
     entry = PLAYBOOKS[playbook]
+    if entry["args"] is not None:
+        return dict(entry["args"]), None
+    try:
+        ttl = int(tool_args.get("ttl_min"))
+    except (TypeError, ValueError):
+        ttl = 0
+    if ttl not in TTL_CHOICES:
+        return None, _err("bad_ttl", f"사용 시간은 {', '.join(map(str, TTL_CHOICES))}분 중 하나여야 함(최대 4시간). 실행 0건",
+                          allowed=list(TTL_CHOICES))
+    choice = tool_args.get("account_choice")
+    if choice == "existing":
+        return None, _err("existing_not_supported", "dev에서는 기존 계정 재사용을 하지 않음. 새 계정(만료 후 삭제·로그인 차단)만. 실행 0건")
+    if choice not in ON_EXPIRE:
+        return None, _err("need_account_choice", "만료 후 처리(account_choice: new-drop 또는 new-keep)가 없음. 요청자에게 물을 것")
+    return {"ttl_min": ttl, "on_expire": ON_EXPIRE[choice]}, None
+
+
+# ---------- 1. 실행 요청 ----------
+def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_request,
+            tool_args: Optional[Dict[str, Any]] = None) -> str:
+    entry = PLAYBOOKS[playbook]
+    run_args, bad = build_args(playbook, tool_args or {})
+    if bad:
+        return bad
     data = ledger.load(rid)
     if data and data.get("exec"):
         ex = data["exec"]
@@ -78,7 +109,7 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         return _err("exec_unavailable", "실행 경로(hermes-exec 키)가 연결되지 않음. 실행 0건")
 
     def put(d):
-        d["exec_request"] = {"playbook": playbook, "args": dict(entry["args"])}
+        d["exec_request"] = {"playbook": playbook, "args": run_args}
         d["state"] = "running"
         _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 실행 요청")
     ledger.update(rid, put)
@@ -154,6 +185,33 @@ def judge(comments: List[Dict[str, Any]], run: str) -> Tuple[str, Optional[str]]
     return "pending", None
 
 
+def result_of(comments: List[Dict[str, Any]], run: str) -> Dict[str, str]:
+    """이번 run의 성공 댓글에 붙은 결과(ops-run이 정해진 칸만 남긴 것)."""
+    for c in comments:
+        body = c.get("body") or ""
+        if (c.get("user") or {}).get("login") != BOT or "실행 끝: 성공" not in body or not re.search(rf"run {run}(?!\d)", body):
+            continue
+        m = re.search(r"결과 `(\{[^`]*\})`", body)
+        if m:
+            try:
+                data = json.loads(m.group(1))
+            except ValueError:
+                return {}
+            return {k: v for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+    return {}
+
+
+def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
+    title = PLAYBOOKS.get(playbook, {}).get("title", playbook)
+    if playbook == "rds-temp-user" and res.get("account") and res.get("secret"):
+        after = "삭제" if res.get("on_expire") == "drop" else "로그인 차단"
+        return (f"✅ {title} 발급: `{res['account']}` — 만료 {res.get('valid_until_kst', '?')}(만료 뒤 세션 종료·{after}). "
+                f"비밀번호: `kubectl --context ops-lab -n ops-temp get secret {res['secret']} -o jsonpath='{{.data.password}}' | base64 -d` "
+                f"· 접속: `kubectl --context ops-lab -n url-shortener port-forward svc/url-shortener-postgres-svc 5432` 뒤 "
+                f"`psql -h 127.0.0.1 -U {res['account']} -d postgres` — run {run}")
+    return f"✅ {title} 완료 — run {run}"
+
+
 def status(rid: str, goal: str) -> str:
     data = ledger.load(rid)
     if not data or not data.get("exec"):
@@ -167,13 +225,14 @@ def status(rid: str, goal: str) -> str:
     issue = _find_issue(rid)
     if not issue:
         return _ok(request_id=rid, status="pending", run=ex["run"], note="요청 상태 Issue가 아직 없음. 잠시 뒤 다시")
-    state, why = judge(_comments(issue["number"]), ex["run"])
+    comments = _comments(issue["number"])
+    state, why = judge(comments, ex["run"])
     if state in ("pending", "queued", "running"):
         return _ok(request_id=rid, status=state, run=ex["run"],
                    note="아직 끝나지 않음. 한 줄로 알리고 끝낸다. 끝나면 ops-report가 다시 부른다")
     pb = PLAYBOOKS.get(ex.get("playbook"), {}).get("title", ex.get("playbook"))
     outcome, summary = {
-        "success": ("success", f"✅ {pb} 완료 — run {ex['run']}"),
+        "success": ("success", success_summary(ex.get("playbook"), ex["run"], result_of(comments, ex["run"]))),
         "failed": ("failed", f"❌ 실패: {pb} — run {ex['run']}"),
         "rejected": ("rejected", f"🚫 거절: {pb} — {why or '검사에서 멈춤'}"),
     }[state]

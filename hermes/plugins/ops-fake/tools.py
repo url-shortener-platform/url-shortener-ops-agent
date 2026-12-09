@@ -162,8 +162,8 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
     rid, ctx, err = _rid(args)
     if err:
         return err
-    if exectools.is_real(pb):  # 정해진 실행 경로(ops-exec ops-run.yml, 3단계-3)
-        return exectools.request(rid, ctx, pb, goal, _open)
+    if exectools.is_real(pb, args):  # 정해진 실행 경로(ops-exec ops-run.yml, 3단계-3~)
+        return exectools.request(rid, ctx, pb, goal, _open, args)
     data = ledger.load(rid)
     if not data:
         return _err("no_request", "이 스레드에 열린 요청이 없음. 먼저 ops_aws_get_service(kind=change)로 요청을 열 것")
@@ -443,10 +443,14 @@ TOOLS = [
         required=("target", "goal")), aws_get_service, "⚙️"),
     ("ops_run_ansible_playbook", _schema(
         "ops_run_ansible_playbook",
-        "정해진 playbook 실행을 요청한다. noop·rolling-restart는 실제 실행 경로(ops-exec ops-run)로, 나머지는 아직 가짜로 돈다. "
+        "정해진 playbook 실행을 요청한다. noop·rolling-restart·rds-temp-user(env=dev)는 실제 실행 경로(ops-exec ops-run)로, 나머지는 아직 가짜로 돈다. "
         "IP 인자는 없다. 접속 IP는 서버가 요청자 원문에서 직접 읽는다.",
         {"playbook": {"type": "string", "enum": ["register-access-ip", "rds-temp-user", "rolling-restart", "noop"]},
          "alias": {"type": "string", "enum": [ALIAS]},
+         "env": {"type": "string", "enum": ["dev", "prod"],
+                 "description": "rds-temp-user만: dev = ops-lab DB 실제 임시 계정(3단계-5), prod 또는 생략 = prod RDS 접근 흐름(가짜)"},
+         "ttl_min": {"type": "integer", "enum": list(exectools.TTL_CHOICES),
+                     "description": "rds-temp-user env=dev만: 사용 시간(분). 요청자 원문의 값만"},
          "account_choice": {"type": "string", "enum": ["new-drop", "new-keep", "existing"],
                             "description": "new-drop: 새 계정·만료 후 삭제(권장), new-keep: 새 계정·만료 후 로그인만 차단, existing: 기존 유효 계정"}},
         required=("playbook", "goal")), run_playbook, "⚙️"),

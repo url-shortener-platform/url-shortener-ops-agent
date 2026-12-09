@@ -152,6 +152,36 @@ class ExecTest(base.Base):
         self.assertIn("60분 2회 상한", out["reason"])
         self.assertIn("api 재시작", self.ledger.load(self.rid())["settled"]["summary"])
 
+    def test_dev_db_temp_user_args_and_summary(self):
+        bad = self.call("ops_run_ansible_playbook", playbook="rds-temp-user", env="dev", ttl_min=300,
+                        account_choice="new-drop", goal="1/2")
+        self.assertEqual(bad["error"], "bad_ttl")
+        ex = self.call("ops_run_ansible_playbook", playbook="rds-temp-user", env="dev", ttl_min=120,
+                       account_choice="existing", goal="1/2")
+        self.assertEqual(ex["error"], "existing_not_supported")
+        ask = self.call("ops_run_ansible_playbook", playbook="rds-temp-user", env="dev", ttl_min=120, goal="1/2")
+        self.assertEqual(ask["error"], "need_account_choice")
+        self.assertEqual(self.fake.run_dispatches, [])
+        out = self.call("ops_run_ansible_playbook", playbook="rds-temp-user", env="dev", ttl_min=120,
+                        account_choice="new-keep", goal="1/2")
+        self.assertEqual(out["status"], "queued")
+        self.assertEqual(self.ledger.load(self.rid())["exec_request"],
+                         {"playbook": "rds-temp-user", "args": {"ttl_min": 120, "on_expire": "nologin"}})
+        res = '{"account":"temp_ro_ab12cd34","valid_until_kst":"12-09 23:10 KST","on_expire":"nologin","secret":"ops-temp-temp-ro-ab12cd34"}'
+        self.fake.comments = [c(f"✅ 실행 끝: 성공 · 결과 `{res}` · run 555 · x")]
+        st = self.call("ops_exec_run_status", goal="2/2")
+        self.assertEqual(st["status"], "success")
+        summary = self.ledger.load(self.rid())["settled"]["summary"]
+        self.assertIn("`temp_ro_ab12cd34`", summary)
+        self.assertIn("로그인 차단", summary)
+        self.assertIn("get secret ops-temp-temp-ro-ab12cd34", summary)
+
+    def test_prod_rds_flow_stays_fake(self):
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        self.assertFalse(ex.is_real("rds-temp-user", {}))
+        self.assertFalse(ex.is_real("rds-temp-user", {"env": "prod"}))
+        self.assertTrue(ex.is_real("rds-temp-user", {"env": "dev"}))
+
     def test_duplicate_note_is_not_a_rejection(self):
         ex = sys.modules["ops_fake_under_test.exectools"]
         state, _ = ex.judge([c("🚫 조치 직전 검사에서 멈춤: 이미 실행한 요청(run 1). 조치 0회 · run 555 · x")], "555")

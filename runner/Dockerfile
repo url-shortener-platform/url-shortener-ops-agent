@@ -1,4 +1,4 @@
-# ops-lab 실행 러너 이미지(3단계-1). GitHub 공식 러너 이미지에 Ansible과 kubectl만 더한다.
+# ops-lab 실행 러너 이미지(3단계-1). GitHub 공식 러너 이미지에 Ansible·kubectl과 psql(3단계-5 DB 임시 계정)만 더한다.
 # - 공식 이미지는 runner 계정을 sudo·docker 그룹에 넣어 두므로 둘 다 뺀다(실행은 --security-opt no-new-privileges로도 막음).
 # - 버전은 모두 고정한다. 바꿀 때는 이 파일만 고치고 다시 만든다(bin/build-runner.sh).
 # 공식 이미지 2.338.2(multi-arch 목록 digest). 받는 쪽 아키텍처(arm64/amd64)는 Docker가 고른다.
@@ -13,7 +13,7 @@ ARG KUBECTL=v1.35.12
 USER root
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends python3-venv; \
+    apt-get install -y --no-install-recommends python3-venv postgresql-client; \
     rm -rf /var/lib/apt/lists/*; \
     python3 -m venv /opt/ansible; \
     /opt/ansible/bin/pip install --no-cache-dir "ansible-core==${ANSIBLE_CORE}" "kubernetes==${K8S_PY}"; \

@@ -342,7 +342,11 @@ RUNNER_DIR = BASE / "runner"
 # Hermes 읽기 계정이 러너 자격증명을 만들거나 가로챌 수 있는 길(3단계-1, 중단 조건 "Hermes가 러너 자격증명에 닿음")
 RUNNER_CAN_I = [("create", "serviceaccounts/token", "ops-runner"), ("get", "secrets", "ops-runner"),
                 ("create", "pods", "ops-runner"), ("impersonate", "serviceaccounts", "ops-runner"),
-                ("create", "rolebindings", "ops-runner"), ("patch", "deployments", "url-shortener")]
+                ("create", "rolebindings", "ops-runner"), ("patch", "deployments", "url-shortener"),
+                # 3단계-5 DB 임시 계정: 비밀번호 Secret·DB 관리 계정·DB 접속 길
+                ("get", "secrets", "ops-temp"), ("list", "secrets", "ops-temp"), ("get", "secrets", "ops-db"),
+                ("create", "pods/portforward", "url-shortener"), ("create", "pods/portforward", "ops-db"),
+                ("create", "pods/exec", "url-shortener")]
 
 
 def judge_runners(hermes: Dict, runners: List[Dict], can_i: Dict[str, str],

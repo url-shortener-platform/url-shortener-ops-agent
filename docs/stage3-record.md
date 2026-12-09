@@ -127,3 +127,16 @@ Argo CD에서 정한 것(3단계-4에 반영):
 | 3 | 20:52:17 op-ace675eb(run 48295778014, Issue #56) | 🚫 act 조치 직전 검사 "같은 대상(target=api) 60분 2회 상한" → playbook `skipped`, 세대 11 그대로. 이어보기(거절) → 에이전트 확인 → 20:53:26 결과물 `rejected` |
 
 실행 장부 Issue의 rolling-restart 기록 2건. 판정: 완료 기준 충족(실제 재시작 2회 무중단, 3회째 상한 거절 조치 0회, 같은 스레드 재실행 거부).
+
+## 3-5 DB 임시 계정(A3)(진행 중)
+
+결정(12-09, 사용자 모두 추천안): ① 러너는 전용 DB 역할 `ops_admin`(역할 생성·세션 종료만, 슈퍼유저 아님) + 파드 하나씩 port-forward ② 비밀번호는 `ops-temp` namespace Secret(러너는 만들기만), 만료 때 삭제 ③ 물리 스트리밍 replica ④ dev 전용 짧은 Slack 흐름 ⑤ dev는 새 계정만.
+설계 확인 중 발견: primary `pg_hba.conf`의 루프백 TCP가 trust라 port-forward(파드 안에서 루프백으로 보임)만으로 비밀번호 없이 `postgres`가 됐다. 사용자 결정으로 루프백 TCP 4줄을 `scram-sha-256`으로 바꿨다(소켓 local trust 유지, 앱은 Service+비밀번호라 영향 없음). 백업 `$PGDATA/pg_hba.conf.ops-bak-3-5`, 원복 `python3 bin/db-lab-up.py --revert-hba`.
+
+- `bin/db-lab-up.py`(21:04 적용): 역할 `ops_temp`·`ops_admin`·`ops_replicator`(비밀번호는 SCRAM 검증값으로만 DB에 보냄), Secret 3개, pg_hba 변경, `ops-db-tools:16` 이미지(postgres:16-alpine+curl·jq), replica StatefulSet `ops-db/ops-db-replica`(emptyDir), CronJob `ops-db/ops-db-expire`(5분, Secret은 이름으로 지우기만), 확인 13항목 통과. 적용 뒤 api 준비 1/1·`/readyz` 200·DB 오류 0건.
+- `target/ops-runner-rbac.yaml`: dev-act에 `ops-db-admin` Secret get(이름 고정), postgres-0·replica-0 port-forward(이름 고정), `ops-temp` Secret create만.
+- 러너 이미지에 `postgresql-client`(psql 16.16) 추가, 21:07 러너 다시 띄움.
+- 경계 점검에 Hermes 읽기 계정 6항목(ops-temp·ops-db Secret, port-forward, exec) 추가 → 87항목 통과.
+- ops-exec `playbooks/rds-temp-user.yml`: 이름 `temp_ro_<요청 번호 8자리>`(요청자가 고를 수 없음, 있으면 실패), `ops_temp`+`pg_read_all_data`, VALID UNTIL, 동시 접속 3, SCRAM 검증값, primary·replica 로그인 확인, `ops-temp` Secret 생성, 결과 칸(계정·만료·Secret 이름)만 남김. 로컬에서 dev-act 자격으로 실행 성공(21:08, `temp_ro_3b500001`, 10분).
+- ops-run: playbook 결과 파일을 정해진 칸·모양만 걸러 성공 댓글에 붙임. Hermes `rds-temp-user`(env=dev)를 실제 경로로, 결과물에 계정·만료·비밀번호 읽는 명령. SOUL "dev DB 임시 계정 요청" 절.
+- 설계와 다른 점(기록): 사용 시간은 툴 인자(10·30·60·120·240분 enum)로 받는다. SOUL이 요청자 원문 값만 쓰게 하고, 값은 서버가 허용 목록으로 다시 막는다.
