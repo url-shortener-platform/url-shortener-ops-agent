@@ -75,6 +75,10 @@ def _open(rid: str, ctx: Dict[str, str], kind: str) -> Tuple[Optional[Dict[str, 
     """스레드의 요청을 연다. 요청자는 첫 턴의 보낸 사람이고, 뒤 턴(▶ 재개 등)은 장부의 요청자를 쓴다."""
     data = ledger.load(rid)
     if data:
+        # 툴보다 추가 질문(clarify)이 먼저면 hooks가 값 변경 종류로 미리 연다. 그 뒤 처음 부른 툴의 종류로 바로잡는다(3단계-5 시험에서 발견)
+        if (kind != data.get("kind") and data.get("state") != "settled"
+                and all(s.get("tool") == "clarify" for s in data.get("steps") or [])):
+            data = ledger.update(rid, lambda d: d.__setitem__("kind", kind)) or ledger.load(rid)
         return data, None
     actor = ctx.get("actor") or ""
     p = people.find(actor)

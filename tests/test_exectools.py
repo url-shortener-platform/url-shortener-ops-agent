@@ -176,6 +176,16 @@ class ExecTest(base.Base):
         self.assertIn("로그인 차단", summary)
         self.assertIn("get secret ops-temp-temp-ro-ab12cd34", summary)
 
+    def test_clarify_first_then_exec_gets_exec_kind(self):
+        hooks = sys.modules["ops_fake_under_test.hooks"]
+        self.assertIsNone(hooks.pre_tool_call(tool_name="clarify", args={"question": "만료 후 처리?", "choices": ["a", "b"]},
+                                              tool_call_id="c1"))
+        self.assertEqual(self.ledger.load(self.rid())["kind"], "value-pr")
+        out = self.call("ops_run_ansible_playbook", playbook="rds-temp-user", env="dev", ttl_min=10,
+                        account_choice="new-drop", goal="1/2")
+        self.assertEqual(out["status"], "queued")
+        self.assertEqual(self.ledger.load(self.rid())["kind"], "exec", "추가 질문으로 먼저 열린 장부는 실행 요청 종류로 바로잡혀야 함")
+
     def test_prod_rds_flow_stays_fake(self):
         ex = sys.modules["ops_fake_under_test.exectools"]
         self.assertFalse(ex.is_real("rds-temp-user", {}))
