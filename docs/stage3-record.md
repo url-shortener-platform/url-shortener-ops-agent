@@ -70,7 +70,7 @@ Argo CD에서 정한 것(3단계-4에 반영):
 
 완료 기준: 같은 id 2회에 실행 1회, re-run 조치 0회, 동시 3건 모두 최종 종료, 정지 표시 켜면 조치 0회.
 
-- ops-exec PR 44: `ops-run.yml`(check → act(dev-act 러너, `queue: max`) → finish), `scripts/opsrun.py`, `playbooks/catalog.json`(noop 켬, rolling-restart는 3-4에서), `playbooks/noop.yml`(읽기만). 단위 시험 45건(ops-exec 전체, 12-09 18:5x 재계산: 처음 49건으로 잘못 적었음), PR CI 통과.
+- ops-exec PR 44: `ops-run.yml`(check → act(dev-act 러너, `queue: max`) → finish), `scripts/opsrun.py`, `playbooks/catalog.json`(noop 켬, rolling-restart는 3-4에서), `playbooks/noop.yml`(읽기만). 단위 시험 45건(ops-exec 전체, 12-09 18:28 재계산: 처음 49건으로 잘못 적었음), PR CI 통과.
 - 실행 기록은 요청 Issue 본문이 아니라(ops-state가 Hermes 장부 사본으로 덮어씀) github-actions 댓글·라벨과 실행 장부 Issue에 둔다. 실행 표시는 github-actions 댓글만 센다.
 - 정지 표시 `OPS_EXEC_STOP`가 없으면 정지로 본다(fail-closed).
 - 시험 방법: hermes-exec App(Hermes와 같은 신원)으로 시험용 요청 Issue를 만들고 ops-run을 부른다. Slack 스레드는 A가 시작한 op-0ae124be의 것을 읽기만 한다(ops-run은 Slack에 쓰지 않음).
