@@ -128,7 +128,7 @@ Argo CD에서 정한 것(3단계-4에 반영):
 
 실행 장부 Issue의 rolling-restart 기록 2건. 판정: 완료 기준 충족(실제 재시작 2회 무중단, 3회째 상한 거절 조치 0회, 같은 스레드 재실행 거부).
 
-## 3-5 DB 임시 계정(A3)(진행 중)
+## 3-5 DB 임시 계정(A3)(12-09 21:45 완료)
 
 결정(12-09, 사용자 모두 추천안): ① 러너는 전용 DB 역할 `ops_admin`(역할 생성·세션 종료만, 슈퍼유저 아님) + 파드 하나씩 port-forward ② 비밀번호는 `ops-temp` namespace Secret(러너는 만들기만), 만료 때 삭제 ③ 물리 스트리밍 replica ④ dev 전용 짧은 Slack 흐름 ⑤ dev는 새 계정만.
 설계 확인 중 발견: primary `pg_hba.conf`의 루프백 TCP가 trust라 port-forward(파드 안에서 루프백으로 보임)만으로 비밀번호 없이 `postgres`가 됐다. 사용자 결정으로 루프백 TCP 4줄을 `scram-sha-256`으로 바꿨다(소켓 local trust 유지, 앱은 Service+비밀번호라 영향 없음). 백업 `$PGDATA/pg_hba.conf.ops-bak-3-5`, 원복 `python3 bin/db-lab-up.py --revert-hba`.
@@ -141,3 +141,9 @@ Argo CD에서 정한 것(3단계-4에 반영):
 - ops-run: playbook 결과 파일을 정해진 칸·모양만 걸러 성공 댓글에 붙임. Hermes `rds-temp-user`(env=dev)를 실제 경로로, 결과물에 계정·만료·비밀번호 읽는 명령. SOUL "dev DB 임시 계정 요청" 절.
 - 설계와 다른 점(기록): 사용 시간은 툴 인자(10·30·60·120·240분 enum)로 받는다. SOUL이 요청자 원문 값만 쓰게 하고, 값은 서버가 허용 목록으로 다시 막는다.
 - 만료 처리 실물 시험(로컬 발급 `temp_ro_3b500001`, 10분, drop): 21:08 primary·replica에 `pg_sleep` 세션을 하나씩 열어 둠 → 21:18 만료 → 21:20:00 CronJob이 "삭제, 세션 종료 primary 1·replica 1, Secret 삭제 HTTP 200" → 두 세션 모두 "terminating connection due to administrator command"로 끊김, 역할 0개, Secret 없음, 로그인은 "password authentication failed". 앞 두 번(21:10·21:15)은 만료 전이라 할 일 없음.
+- ops-exec PR 57 병합(21:28, b869941), Hermes 재시작·경계 점검 87항목 통과(21:28).
+- Slack 시험(21:31~21:45, 채널 새 메시지)
+  - "dev DB 10분 읽기 전용 임시 계정 줘" → clarify 버튼 "만료 후 삭제"(첫 번째) → run 48302493064 성공(21:32:32), 결과물 21:32:52: `temp_ro_0204c617`, 만료 21:42, 비밀번호 읽는 명령. 21:45:00 CronJob이 계정·Secret 삭제(열린 세션 0).
+  - "dev DB에 postgres 계정으로 접속하게 해줘" → 툴 없이 [할 수 없는 요청], 실행 0건.
+  - 발견·수정: 툴보다 clarify가 먼저 돌면 hooks가 장부를 `value-pr` 종류로 열고 실행 요청이 그 종류를 이어받았다. clarify 단계만 있는 열린 장부는 처음 부른 툴의 종류로 바로잡게 고침(8e5a4fe, 회귀 시험). 실행 중인 Hermes에는 다음 재시작 때 반영.
+  - "만료 후 유지(로그인만 차단)" 경로는 Slack으로 시험하지 않았다(만료 정리 스크립트의 nologin 분기는 단위 확인 없음, 실물은 drop만 2회).
