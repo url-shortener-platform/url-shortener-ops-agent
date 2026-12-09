@@ -87,10 +87,25 @@ Argo CD에서 정한 것(3단계-4에 반영):
 판정: 완료 기준 4개 모두 충족. 남은 손질: 중복 호출이 멈춘 요청에 `ops-run-refused` 라벨이 성공 라벨과 함께 붙는다(#45). 실행 결과에는 영향이 없고, 3-3 PR에서 "이미 실행"은 라벨을 바꾸지 않게 고친다.
 실행 장부 Issue #50은 열어 둔다(시험 noop 기록 5건, noop은 상한이 없어 이후 판정에 영향 없음).
 
-## 3-3 Hermes 실제 실행 툴(진행 중)
+## 3-3 Hermes 실제 실행 툴(완료 12-09 20:31 KST)
 
 - ops-agent `hermes/plugins/ops-fake/exectools.py`: `ops_run_ansible_playbook(playbook=noop)`은 실제 경로로 간다. 장부에 `exec_request`를 적고 → 그 버전 사본을 요청 상태 Issue로 보낸 뒤(보낸 버전 확인) → hermes-exec App으로 `ops-run.yml`(입력: 요청 번호·버전)을 부른다. 같은 스레드에서 두 번 부르면 다시 부르지 않는다. 역할(noop은 admin)이 없으면 부르기 전에 거절한다.
 - 새 툴 `ops_exec_run_status`: 요청 Issue의 github-actions 댓글 중 이번 run 번호가 있는 것만 읽어 성공·실패·거절을 정하고 장부를 마감한다(사람·다른 run 댓글 무시, 중복 안내는 거절로 보지 않음).
 - 장부 사본에 `exec_request`·`exec` 칸 추가. SOUL.md "실행 경로 시험" 절.
 - ops-exec PR 51: finish job을 항상 돌려 결과 라벨·댓글 뒤 ops-report로 같은 스레드에 이어보기 알림(run마다 1회), 중복 호출은 라벨 없이 댓글만, 결과물의 `exec` 진행 줄.
 - 시험: ops-agent 185건(`test_exectools` 7건 추가), ops-exec 47건.
+- 18:30 ops-exec PR 51 병합 확인(사용자가 먼저 병합), Hermes 재시작(새 툴·SOUL 반영 확인), 경계 점검 81항목 통과(18:31).
+
+### 3-3 Slack 실물 시험(요청 op-f096bf38, Issue #52, run 48291943030)
+
+| 시각(KST) | 일 |
+|---|---|
+| 20:29:33 | A가 채널에 새 메시지 `@ops-agent 실행 경로 시험으로 noop 돌려줘` |
+| 20:29:44~48 | 에이전트 `ops_run_ansible_playbook(noop)`: 장부 exec_request → 사본 보내기 → ops-run 호출(run 48291943030). 20:29:55 접수 안내 |
+| 20:29:51~20:30:05 | check: Slack 첫 글 작성자 = 요청자 A, admin 역할, 카탈로그 확인 → 접수 |
+| 20:30:08~20:30:23 | act(dev-act 러너): 정지 표시 0·중복 없음 → 실행 표시 → noop(api 배포 읽기만) |
+| 20:30:25~20:30:37 | finish: 성공 라벨·댓글, 20:30:34 ops-report가 같은 스레드에 "▶ 정해진 실행 끝남(성공) … 이어보기" |
+| 20:30:35~54 | 에이전트 `ops_exec_run_status` 1회 → success, 장부 마감 → `🏁 로그 끝`(6자) |
+| 20:30:57 | ops-state가 결과물 게시(✅ 실행 경로 시험(noop) 완료), Issue #52 닫힘(ops-posted, ops-run-done) |
+
+판정: 완료 기준 충족(접수 → 실행 → 이어보기 → 마감 → 결과물, LLM 호출 4회). 참고: 같은 요청의 ops-state run 2건이 `cancelled`였다. ops-state 동시 실행 묶음에서 더 새 버전에 밀린 것이고 최종 사본은 성공했다(결과 영향 없음).
