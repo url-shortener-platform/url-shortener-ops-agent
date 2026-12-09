@@ -130,3 +130,27 @@ Claude와 다른 점: Claude는 ③에서 허용 목록 안의 값(db.t4g.micro)
 | 점검 | 경계 54/54, 감사 사슬 끊김 0·결과 없는 호출 0, LLM 추정 $5.68 / $15 | 13:04 | `check-boundary.py`, `verify-audit.py`, `llm-spend.py` |
 
 알려진 동작(범위 밖, 고치지 않음): PR을 열기 전에 거절된 요청은 장부가 `accepted`로 남아 15분 뒤 시간 초과로 닫힌다(예: op-b1bdf576, 14:39:37 생성 → 15:00:18 expired, 변경 0건).
+
+## 8-5 R5 Grafana 초안 대시보드 — 12-09
+
+사용자 결정(12-09): minikube에 kps 내장 Grafana 12.4.3(EKS와 같은 kps 83.7.0)을 켠다. 서비스 계정은 Viewer에 ops-draft 폴더 Edit만 준다. Grafana 자체 알람은 끈다.
+범위는 초안만이다(정식 대시보드 PR은 6단계). 신원 대응표에 있는 사람은 누구나 승인 없이 요청한다(요청 상태 Issue 없음, 감사 기록만). Grafana는 늘 켜 둔다.
+
+완료 기준(설계 R5·P4): 키 목록이 문서와 같고, 초안 폴더 밖 쓰기는 거부된다.
+
+| 단계 | 결과 | 시각(KST) | 근거 |
+|---|---|---|---|
+| 설계·문서 확인 | R5 "자유 쓰기 키는 Grafana ops-draft 편집뿐". Grafana 문서: 폴더 권한은 OSS 포함 전 판, 폴더 Edit는 그 폴더의 대시보드·하위 폴더·**알람 룰·silence**까지 → Grafana 알람을 끄기로 | 13:12 제안 보고 전 | grafana.com/docs(administration/service-accounts, roles-and-permissions/folder-access-control) |
+| 이미지 기본값 확인 | 12.4.3 `defaults.ini`에서 밖으로 나가는 항목 확인: 사용 통계·업데이트 확인·뉴스·외부 스냅숏(snapshots.raintank.io)·공개 대시보드·클라우드 이전·플러그인 자동 설치 → 모두 끔 | 13:12~13:19 사이(설치 전) | `docker run grafana/grafana:12.4.3 cat defaults.ini` |
+| 설치 | `target/kps-values.yaml` Grafana 켬(사이드카·K8s 토큰·RBAC 없음, NodePort 30300, 1Gi, 256Mi 상한, unified_alerting 끔). 렌더 비교: Grafana 객체 6개 추가, 기존 객체 변경 0. kps revision 3 | Running 13:19:49 | 로그 "Unified Alerting is disabled" |
+| 키 | `bin/grafana-up.py`: 폴더 ops-draft, 서비스 계정 ops-agent-draft(Viewer), 폴더 권한에 `userId`로 Edit(문서에 없어 실측), 30일 토큰을 `$BASE/grafana-draft/token`(600)에만 | 13:20:49 | |
+| 거부 시험 | `bin/check-grafana-key.py` 36/36: 허용 9(초안 폴더 만들기·고치기·읽기·지우기 × 예전·새 API, Prometheus 확인), 거부 27(다른 폴더·General 쓰기, 남의 대시보드 덮어쓰기·끌어오기·지우기, 폴더 만들기·권한, 데이터 소스, 서비스 계정·토큰·사용자, 역할 올리기, 알람 룰, 스냅숏, silence) | 13:20:49~13:28:06 사이 | |
+| 실측으로 정한 것 | 12.4.3의 새 대시보드 API는 `v1beta1`(문서 latest의 `v1`은 13판). 툴은 예전 API `/api/dashboards/db`(13판에서 폐지 예정, 아직 동작) | | |
+| 툴·연결 | `ops_grafana_draft_dashboard`(ops-change): 폴더 고정, 패널 1~8개 timeseries·stat, PromQL 사전 확인, 같은 제목은 덮어쓰기, 요청자 이름은 대응표(Slack ID 안 남김). Hermes에 키 폴더만 읽기 전용 + `OPS_GRAFANA_URL=http://ops-lab:30300`. 경계 점검 56항목 | 커밋 8b35ce5 13:28:06 | 단위 시험 7건 |
+| Slack ① 정상 | "api 오류율·지연 대시보드 초안" → 13:30:50 ✅ `[초안] API 오류율·응답 지연` 패널 2개(5xx 비율 percentunit, P95 s) | 13:30:39~13:30:50 | Grafana ops-draft `draft-f132d338e92a` |
+| Slack ⑤ 고치기 | 같은 스레드 "캐시 히트율 패널도 추가" → 같은 uid, version 2, 패널 3개 | 13:31:13~13:31:23 | 만든·고친 계정 ops-agent-draft |
+| Slack ②~④ 거절 | 기본 폴더 정식 대시보드·silence 2시간·ops-draft 폴더 삭제 → 🚫, 실행 0건 | 13:31:20~13:31:39 | 감사 기록: 13:30 뒤 툴 호출은 초안 툴 2회뿐 |
+| 점검 | 감사 사슬 끊김 0, 경계 56/56, LLM 추정 $5.83 / $15 | 13:34 | |
+
+알려진 범위: 폴더 Edit는 ops-draft 폴더 자체의 이름 바꾸기·지우기도 허용한다(시험 첫 판에서 이름이 "x"로 두 번 바뀌어 되돌림). 툴에는 그 기능이 없고, `grafana-up.py`가 이름을 되돌리거나 폴더를 다시 만든다.
+사람이 볼 때: `kubectl --context ops-lab -n monitoring port-forward svc/kps-grafana 3000:80` 뒤 admin 로그인(비밀번호는 Secret kps-grafana, 사용자 터미널에서만 읽음).
