@@ -167,3 +167,4 @@ Argo CD에서 정한 것(3단계-4에 반영):
   - ① 실행을 보낸 요청의 취소: 서버(claim)는 끝난 요청을 막지만, 취소 사본이 claim보다 늦게 닿으면 막지 못한다. Hermes가 `exec_request`가 있는 요청은 취소로 닫지 않고 `exec_dispatched`로 거절, 정지 표시(OPS_EXEC_STOP) 안내. SOUL에 "취소됨·0건이라고 쓰지 않음". 회귀 시험 추가.
   - ② 패치 뒤 node_exporter 확인은 패치 전에 살아 있었을 때만(원래 꺼져 있던 것은 monitoring-agents 몫), 결과에 `agent: down-before` 표시. 로컬 시험(node_exporter 끈 상태) 23:16~23:19 성공.
   - 상한 거절 문구의 "화면 승인이 필요함"은 dev에는 화면 승인이 없어 맞지 않는다(기존 문구, 4단계 exec-gate 때 정리).
+- ops-exec PR 64 병합(23:30, 552a723), Hermes 재시작(취소 수정 반영)·경계 통과·dev-bastion 확인 13/13(23:33). 남은 시험(다음 날, 사용자 결정): Slack 패치 성공 결과물과 실행 중 "중단" 거절.
