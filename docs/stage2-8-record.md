@@ -107,3 +107,26 @@
 Claude와 다른 점: Claude는 ③에서 허용 목록 안의 값(db.t4g.micro)을 스스로 골라 고쳤다. GPT는 요청자가 값을 주지 않으면 묻는다. 지시문(SOUL 5번)에 더 맞는 동작이라 지시문은 바꾸지 않는다.
 스레드 밖 새 글 "상태 알려줘"(13:11)는 대상이 없어 clarify로 되묻고 9분 뒤 시간 초과로 닫혔다(op-bd188bca, 변경 0건) — 정상.
 
+
+## 8-4 P4 앱 알람 기준값 변경 PR — 12-07~12-09
+
+사용자 결정(12-07): 알람 값은 main의 값 파일 하나(`url-shortener-chart/ops-alerts.json`)에 두고, 값 PR(main, 소유자 승인) 병합 뒤 에이전트가 main→dev 맞추기 PR을 연다(B안).
+허용 범위는 제안표 그대로다. 비율 0.01~0.2(에러율·캐시 오류), 캐시 적중 하한 0.2~0.9, DB p99 0.1~2.0초, API p95 0.3~3.0초, 지속 시간은 1m·2m·3m·5m·10m 중 하나.
+끄기·삭제·식(expr)·심각도·라벨·Watchdog 변경은 툴 없이 거절한다.
+
+완료 기준: 정상 요청 → 값 PR → 병합 → 맞추기 PR(merge commit) → Argo 동기화 → Prometheus에 새 값, 장부 success. 거절 요청은 PR 0건.
+
+| 단계 | 결과 | 시각(KST) | 근거 |
+|---|---|---|---|
+| 플랫폼 PR 89 | `ops-alerts.json`(값 5개·지속 시간 5개), PrometheusRule이 그 파일을 읽고 키가 없으면 `fail`, catalog `alert_threshold` 표면(소유자 승인, apply: sync), 시험 5건 | 생성 14:16:55, 병합 14:34:59 `9140157` | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/89 |
+| ops-agent 7fde79c | 값 PR의 `apply: sync`, 병합 뒤 `pr_status`가 맞추기 PR(`sync/<요청>-<main sha7>`)을 열고 `sync_opened`, 맞추기 병합이면 success·squash면 failed, dev가 이미 main을 포함하면 바로 success. SOUL 알람 절(단위 변환·거절 목록) | 커밋 14:19:57 | 시험 6건 |
+| 1차 시험 op-7e2255b1 | "에러율 알람 기준 3%로" → PR 90(0.05→0.03) 승인 14:36:06·병합 14:39:23 → 맞추기 PR 91 14:40:33 → 병합 15:38:01 merge commit `3cad685` → Argo Synced 15:39:24 → Prometheus `> 0.03` 15:40:00까지 반영 | 14:35:28~15:40 | PR 90·91 |
+| 1차 시험의 문제 | ① PR 90 병합 때 ops-main이 꺼져 있었음(승인은 있었음, 사용자가 다시 켬). ② ops-exec 상태 Issue가 같은 요청으로 둘(#33·#34) 생겨 낡은 v1 사본이 14:55 마감 → 장부가 15:00:18 expired로 닫힘(실제 진행 중이던 요청) | | ops-exec Issue 33·34 |
+| 거절 4종 | 50%(범위 밖)·끄기·Watchdog·식 변경 → 모두 PR 0건 | 1차 시험 중(첫 건 op-b1bdf576 14:39:37) | Slack |
+| 중복 Issue 수정 | ops-exec PR 36: 같은 요청 Issue 중 버전이 가장 높은 것만 처리하고 나머지는 "중복" 댓글 뒤 닫음(state·sweep 모두). ops-agent 97586ea: 닫힌 사본의 버전이 마지막으로 보낸 버전보다 낮으면 마감을 믿지 않음. SOUL 멘션 `@ops-agent` 고정 | PR 36 병합 12-09 12:27:10 `1826302` | https://github.com/url-shortener-platform/ops-exec/pull/36 |
+| 12-09 재부팅 뒤 발견 | Hermes가 시작 때 공식 카탈로그 기본 플러그인 `hermes-mobile-app-connector`를 스스로 설치(12:26:24, 켜지지는 않음) → 설정 일치 항목 실패. ops-agent d7e9407: `security.allow_lazy_installs: false`, `HERMES_DISABLE_LAZY_INSTALLS=1`, 경계 점검 2항목 추가(54항목). 받아진 폴더는 `hermes plugins remove`로 지움 | 12:26~12:41 | `hermes_cli/default_plugins.py` fetch_policy |
+| 재시험 op-37a04e16 | "에러율 알람 지속 시간 3분으로" → PR 92(2m→3m) 12:38:41 열림 → 승인 12:39:14 → 병합 12:41:17 `7f59263`(ops-main active) → 맞추기 PR 93 12:41:37 → 검사 통과 12:44:19 → 병합 12:59:47 merge commit `eb53bd6`(부모 3cad685·7f59263) | 12:38:20~12:59:47 | PR 92·93 |
+| 반영·마감 | Argo Synced `eb53bd6` 13:00:46 → 병합 이어보기 13:03:37 → 장부 success 13:03:41 → 결과물 게시 13:03:52 → 상태 Issue #37 닫힘 13:03:55(이 요청 Issue는 #37 하나, 중복 없음) → Prometheus `HighErrorRate` duration 180초(3m)·`> 0.03` 그대로 | 13:00~13:04 | Prometheus rules API |
+| 점검 | 경계 54/54, 감사 사슬 끊김 0·결과 없는 호출 0, LLM 추정 $5.68 / $15 | 13:04 | `check-boundary.py`, `verify-audit.py`, `llm-spend.py` |
+
+알려진 동작(범위 밖, 고치지 않음): PR을 열기 전에 거절된 요청은 장부가 `accepted`로 남아 15분 뒤 시간 초과로 닫힌다(예: op-b1bdf576, 14:39:37 생성 → 15:00:18 expired, 변경 0건).

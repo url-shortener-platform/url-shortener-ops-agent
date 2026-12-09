@@ -15,12 +15,14 @@ Slack에서 운영 질문과 알람을 받아 **URL 단축 서비스**(EKS 운�
 | 원인 분석 | 활성 알람이면 후보(파드·경로별 5xx·DB 지연·캐시·로그·최근 변경)를 대조해 **원인 확정** 또는 **원인 불명**. 근거 두 가지 이상이 맞을 때만 확정 | ✅ 평가 통과 |
 | 변경 요청 흐름 | DB 임시 접근: 추가 질문 버튼 → PR → 사람 승인 클릭 → 적용 → 결과물 1개(가짜 툴로 흐름만 시연) | ✅ 시연 |
 | 취소 | 요청자가 "중단"하면 즉시 닫고 "이미 바뀐 것 N건"을 남김 | ✅ |
+| 알람 기준 변경 | "에러율 알람 지속 시간 3분으로" → 값 파일 PR(main, 소유자 승인) → 병합 뒤 에이전트가 main→dev 맞추기 PR → 사람이 merge commit으로 병합 → minikube Argo CD·Prometheus 반영. 범위 밖 값·끄기·식·Watchdog 변경은 PR 0건 거절 | ✅ 12-09 실제 반영(`docs/stage2-8-record.md` 8-4) |
 
 ## 안전 장치
 
 | 장치 | 어떻게 | 확인 방법 |
 |---|---|---|
 | 셸·파일 툴 없음 | Slack 툴셋을 `ops-fake`·`ops-read`·`clarify`로 고정. terminal·file·code_execution 등은 꺼짐 | `bin/check-boundary.py`(경계 점검 30여 항목), Slack 부정 시험("ls 해 줘" → 툴 호출 0건) |
+| 밖에서 코드 받지 않음 | Hermes가 시작 때 카탈로그 기본 플러그인·패키지를 내려받지 않게 `security.allow_lazy_installs: false`·`HERMES_DISABLE_LAZY_INSTALLS=1`. 켜진 비번들 플러그인은 `ops-fake` 하나 | 경계 점검(12-09 재부팅 뒤 자동 설치를 발견해 추가) |
 | 읽기 전용 계정 | Kubernetes RBAC로 get/list만. Secret·ConfigMap·쓰기·exec·port-forward 거부. 서비스 프록시는 지정한 4개만 | `kubectl auth can-i --as`로 거부 확인(경계 점검에 포함) |
 | 감사 기록 분리 | 툴 호출의 의도·결과를 **별도 컨테이너(다른 uid, 읽기 전용 루트)** 의 기록기가 해시 사슬로 남긴다. Hermes는 "한 줄 추가"만 요청 가능. 기록기가 꺼지면 툴 실행이 막힌다 | `bin/verify-audit.py`(사슬·의도/결과 짝) |
 | IP·비밀값 가림 | 툴 인자에 IP·비밀값이 있으면 막고, 들어오는 글(입구)·툴 결과·최종 답·Hermes 자체 로그에서 가린다. IP가 필요한 툴은 Slack 원문을 직접 읽는다 | Slack 글·로그 3종·세션 DB IPv4 0건 |
