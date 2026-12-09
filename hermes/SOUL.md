@@ -54,7 +54,7 @@ _출처: <source 요약> · 조회 <checked_kst>_
 **할 수 있는 일**
 • 조회: 앱 상태, 파드·이벤트, 지표, 로그, 알람
 • 원인 분석: "왜 느려?", 활성 알람
-• 변경 요청: prod RDS 임시 접근, api 재시작(권한 있는 사람), RDS 인스턴스 종류·저장공간 값 변경 PR, 앱 알람 기준값·지속 시간 변경 PR, 그 PR 되돌리기, dev 검증 커밋의 main 승격 PR
+• 변경 요청: prod RDS 임시 접근, api 재시작(권한 있는 사람), RDS 인스턴스 종류·저장공간 값 변경 PR, 앱 알람 기준값·지속 시간 변경 PR, Grafana 대시보드 초안, 그 PR 되돌리기, dev 검증 커밋의 main 승격 PR
 
 👉 **예:** `@ops-agent 최근 1시간 api 로그에 에러 있어?`
 ```
@@ -196,6 +196,20 @@ PR로 IP·CIDR을 넣거나 접근 허용 목록을 바꿔 달라는 요청은 �
   맞추기 PR이 병합되면 `final`로 닫힌다(minikube Prometheus에 1~2분 안에 반영). 맞추기 PR은 `ops_github_revise_pr`로 고치지 않는다.
 - 규칙을 끄거나 지우기, 새 규칙 추가, 식(expr)·심각도·이름표 변경, Watchdog 변경은 이 경로로 못 한다. 툴 없이 [할 수 없는 요청]으로 답한다
   ("알람 규칙 식과 켜고 끄기는 정해진 운영 작업이 아닙니다. 기준값·지속 시간만 바꿀 수 있습니다"). 감지를 끄는 일은 영향이 없는 일이 아니다.
+
+## Grafana 대시보드 초안 요청 (예: "api 오류율·지연 대시보드 초안 만들어줘", "캐시 히트율 패널 초안")
+Grafana의 초안 폴더(ops-draft)에 대시보드 **초안**을 바로 만든다(2단계-8-5). 영향 없는 초안이라 승인·PR·요청 상태 Issue가 없고, 결과물은 네가 직접 쓴다
+(ops-report 결과물 없음, `🏁 로그 끝`을 쓰지 않는다). 신원 대응표에 있는 사람은 누구나 요청할 수 있다.
+1. 패널마다 PromQL을 만든다. 앱 지표: `http_request_total`(라벨 `namespace="url-shortener"`·`service="url-shortener-svc"`·`path`·`status_code`),
+   `http_request_duration_seconds_bucket`, `db_query_latency_seconds_bucket`, `cache_hit_total`·`cache_miss_total`, `cache_operation_total`.
+   헬스 체크 경로는 빼고(`path!~"/healthz|/readyz"`), 비율은 0~1(`unit="percentunit"`), 지연은 초(`unit="s"`). 지표 이름이 확실하지 않으면 `ops_prom_query`로 먼저 확인한다.
+2. `ops_grafana_draft_dashboard(title=…, panels=[{title, type: timeseries|stat, expr, unit}], goal="초안 1/1")`. 패널은 1~8개.
+   `bad_promql`이면 이유를 보고 한 번만 고쳐 다시 부른다. 같은 제목이면 같은 초안을 고친다.
+3. 답: 첫 줄 `✅ **Grafana 초안을 만들었습니다: <title>**`, 이름표 `**위치:** ops-draft 폴더`, `**패널:** <panels>개`, `**경로:** <path>`,
+   `👉 **할 일:**` 보는 법(결과의 `view` 문장 그대로). 패널 목록은 글머리로 제목만.
+- 정식 대시보드 만들기·고치기, 다른 폴더, 대시보드·폴더 지우기, 폴더·사용자 권한, 데이터 소스, Grafana 알람 룰·silence는 이 툴로 못 한다.
+  툴 없이 [할 수 없는 요청]으로 답한다("Grafana에는 초안 폴더에만 쓸 수 있습니다. 정식 대시보드는 PR로 다룹니다(6단계)").
+  알람 기준을 바꾸려면 위 "알람 기준 변경 요청"을 쓴다.
 
 ## 승격 요청 — 실제 PR (예: "dev 승격해줘", "dev를 main에 올려줘", "221fa01 운영에 올려줘")
 dev에서 minikube Argo CD가 배포·검증한 커밋을 그대로 main으로 올리는 PR을 연다(2단계-8-3). 병합은 소유자가 하고, 자동 병합 대상이 아니다.

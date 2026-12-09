@@ -60,6 +60,22 @@ class ContainerTest(unittest.TestCase):
         bad = [m for ok, m in cb.judge_container(sock, data) if not ok]
         self.assertGreaterEqual(len(bad), 4)
 
+    def test_grafana_draft_key_mount(self):
+        """2단계-8-5: Grafana 초안 키 폴더는 그 폴더만 읽기 전용으로. 키가 있는데 안 붙었거나 쓰기 가능이면 실패."""
+        data, g = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        base = [{"Source": str(data), "Destination": "/opt/data", "RW": True},
+                {"Source": "/x/people", "Destination": "/opt/people", "RW": False}]
+        env = {"HostConfig": {}, "Config": {"Env": []}}
+        self.assertTrue(all(ok for ok, _ in cb.judge_container(dict(env, Mounts=base), data, None, g)), "키 파일이 없으면 연결 불필요")
+        (g / "token").write_text("t")
+        ro = base + [{"Source": str(g), "Destination": "/opt/grafana-draft", "RW": False}]
+        self.assertTrue(all(ok for ok, _ in cb.judge_container(dict(env, Mounts=ro), data, None, g)))
+        rw = base + [{"Source": str(g), "Destination": "/opt/grafana-draft", "RW": True}]
+        self.assertTrue(any("Grafana" in m for ok, m in cb.judge_container(dict(env, Mounts=rw), data, None, g) if not ok))
+        self.assertTrue(any("연결 안 됨" in m for ok, m in cb.judge_container(dict(env, Mounts=base), data, None, g) if not ok))
+        other = base + [{"Source": str(data), "Destination": "/opt/grafana-draft", "RW": False}]
+        self.assertTrue(any("Grafana" in m for ok, m in cb.judge_container(dict(env, Mounts=other), data, None, g) if not ok))
+
     def test_people_must_be_read_only_and_no_foreign_keys(self):
         data = Path(tempfile.mkdtemp())
         rw = {"Mounts": [{"Source": str(data), "Destination": "/opt/data", "RW": True},

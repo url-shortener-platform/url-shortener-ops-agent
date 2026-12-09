@@ -1,7 +1,7 @@
 """ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
 from __future__ import annotations
 
-from . import changetools, hooks, logmask, readtools, statesync, tools, waits
+from . import changetools, draftboard, hooks, logmask, readtools, statesync, tools, waits
 
 
 def register(ctx) -> None:
@@ -19,6 +19,10 @@ def register(ctx) -> None:
                           description=schema["description"], emoji=emoji)
     # 값 변경 PR 툴(설계 P2·R2·R4·G5, 2단계-4): hermes-pr App으로 실제 플랫폼 저장소에 PR을 연다. 병합은 사람이 한다
     for name, schema, handler, emoji in changetools.TOOLS:
+        ctx.register_tool(name=name, toolset="ops-change", schema=schema, handler=handler,
+                          description=schema["description"], emoji=emoji)
+    # Grafana 초안 대시보드(설계 P4 draft_dashboard·R5, 2단계-8-5): ops-draft 폴더만 쓰는 키로 바로 만든다
+    for name, schema, handler, emoji in draftboard.TOOLS:
         ctx.register_tool(name=name, toolset="ops-change", schema=schema, handler=handler,
                           description=schema["description"], emoji=emoji)
     # 요청 상태 Issue로 장부 사본 보내기(2단계-5). hermes-exec 키가 연결돼 있을 때만 켜진다

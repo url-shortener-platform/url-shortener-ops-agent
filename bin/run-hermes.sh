@@ -43,6 +43,10 @@ fi
 if [ -f "$BASE/github-apps/hermes-exec/key.pem" ]; then
   APP_ARGS+=(-v "$BASE/github-apps/hermes-exec:/opt/github-app-exec:ro" -e OPS_GITHUB_EXEC_DIR=/opt/github-app-exec)
 fi
+# Grafana 초안 키(2단계-8-5 R5): bin/grafana-up.py가 만든 토큰 폴더만 읽기 전용으로. 주소는 minikube 네트워크 안 NodePort
+if [ -f "$BASE/grafana-draft/token" ] && [ -n "$K8S_API" ]; then
+  APP_ARGS+=(-v "$BASE/grafana-draft:/opt/grafana-draft:ro" -e OPS_GRAFANA_DIR=/opt/grafana-draft -e OPS_GRAFANA_URL="http://$LAB:30300")
+fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   --env-file "$ENVF" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \

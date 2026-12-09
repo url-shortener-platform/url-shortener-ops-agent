@@ -1,8 +1,80 @@
 # kube-prometheus-stack 83.7.0(플랫폼 EKS와 같은 버전)을 minikube에 최소 구성으로 올린다(1단계 관측 대상).
-# 끄는 것: Grafana(사람용 화면, 에이전트는 API로 읽음), node-exporter, 인증서 생성 작업,
+# 끄는 것: node-exporter, 인증서 생성 작업,
 #          minikube에서 늘 실패해 거짓 알람을 내는 제어부 수집 대상(etcd·scheduler·controller-manager·kube-proxy).
+# Grafana(2단계-8-5 R5, 12-09 사용자 결정): 에이전트가 ops-draft 폴더에 초안 대시보드만 쓴다(키는 bin/grafana-up.sh).
+# 차트에 든 Grafana 12.4.3(EKS와 같은 kps 83.7.0). 밖으로 나가는 경로는 끈다(12.4.3 defaults.ini 확인):
+# 사용 통계·업데이트 확인·뉴스, 외부 스냅숏 게시, 공개 대시보드, 클라우드 이전, 플러그인 자동 설치·카탈로그.
+# Grafana 자체 알람은 끈다(폴더 Edit 권한이 알람 룰 생성까지 허용하므로. 알람 원천은 Prometheus).
+# Mac 밖에서는 보이지 않는 NodePort(ops-lab:30300)로 Hermes가 붙고, 사람은 kubectl port-forward로 본다.
 grafana:
-  enabled: false
+  enabled: true
+  defaultDashboardsEnabled: false
+  serviceMonitor:
+    enabled: false
+  testFramework:
+    enabled: false
+  rbac:
+    create: false            # 사이드카를 쓰지 않아 Kubernetes API 권한이 필요 없다
+  serviceAccount:
+    automountServiceAccountToken: false
+  automountServiceAccountToken: false
+  sidecar:
+    dashboards:
+      enabled: false
+    datasources:
+      enabled: false
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          uid: prometheus
+          type: prometheus
+          access: proxy
+          url: http://kps-kube-prometheus-stack-prometheus.monitoring:9090
+          isDefault: true
+          editable: false
+        - name: Loki
+          uid: loki
+          type: loki
+          access: proxy
+          url: http://loki.monitoring:3100
+          editable: false
+  persistence:
+    enabled: true            # 초안이 파드 재시작 뒤에도 남게
+    size: 1Gi
+  initChownData:
+    enabled: false
+  service:
+    type: NodePort
+    nodePort: 30300
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 256Mi}
+  grafana.ini:
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+      check_for_plugin_updates: false
+    news:
+      news_feed_enabled: false
+    snapshots:
+      enabled: false
+      external_enabled: false
+    public_dashboards:
+      enabled: false
+    cloud_migration:
+      enabled: false
+    plugins:
+      preinstall_disabled: true
+      preinstall_auto_update: false
+      plugin_admin_enabled: false
+    security:
+      disable_gravatar: true
+    users:
+      allow_sign_up: false
+    unified_alerting:
+      enabled: false
 nodeExporter:
   enabled: false
 kubeEtcd:

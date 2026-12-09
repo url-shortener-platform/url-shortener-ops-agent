@@ -683,7 +683,8 @@ class PromotionTest(GhBase):
     def test_same_rules_as_platform_scope(self):
         """에이전트의 승격 경로 판정이 플랫폼 ops-scope S6와 같은지(새 S6가 있는 플랫폼 작업 사본이 있을 때만)."""
         root = Path.home() / "dev/Url-Shortener-EKS-Platform"
-        cands = sorted(root.glob(".worktrees/*"), key=lambda q: q.stat().st_mtime, reverse=True) + [root]
+        cands = [Path(os.environ["OPS_PLATFORM_CHECKOUT"])] if os.environ.get("OPS_PLATFORM_CHECKOUT") else \
+            sorted(root.glob(".worktrees/*"), key=lambda q: q.stat().st_mtime, reverse=True) + [root]
         plat = next((q / "ops/checks" for q in cands if "PROMOTE_RE" in ((q / "ops/checks/scope.py").read_text(encoding="utf-8")
                                                                          if (q / "ops/checks/scope.py").exists() else "")), None)
         if plat is None:

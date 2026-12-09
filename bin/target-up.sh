@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 1단계 운영 대상(minikube ops-lab)을 만든다: URL 단축 앱 + Postgres + Redis + Prometheus·Alertmanager + Loki·Alloy.
+# 1단계 운영 대상(minikube ops-lab)을 만든다: URL 단축 앱 + Postgres + Redis + Prometheus·Alertmanager·Grafana + Loki·Alloy.
 # 앱은 2단계-8-3(b)부터 Argo CD가 플랫폼 dev 브랜치와 GHCR dev-<sha7> 이미지로 배포한다(bin/argocd-up.sh).
 # 여러 번 실행해도 된다(helm upgrade --install). 버전은 아래에 고정한다.
 # 비밀값(DB 비밀번호)은 저장소 밖 $BASE/target/app-secret-values.yaml(권한 600)에 처음 한 번 무작위로 만든다. 출력하지 않는다.
@@ -45,6 +45,7 @@ python3 "$REPO/bin/target-alerts.py"
 
 python3 "$REPO/bin/target-alerts.py"
 "${K[@]}" apply -f "$REPO/target/ops-read-rbac.yaml" >/dev/null   # 읽기 툴(P1) 읽기 전용 계정
+python3 "$REPO/bin/grafana-up.py"   # Grafana 초안 키(2단계-8-5 R5): ops-draft 폴더만 Edit, 토큰은 파일에만
 
 echo "4/6 Redis"
 "${K[@]}" apply -f "$REPO/target/redis.yaml" >/dev/null
