@@ -23,7 +23,7 @@ spec.loader.exec_module(ca)
 class PolicyTest(unittest.TestCase):
     def test_design_table_passes(self):
         self.assertEqual(ga.policy_problems(), [])
-        self.assertEqual(set(ga.ROLES), {"hermes-pr", "hermes-exec", "ops-merge", "ops-gate"})
+        self.assertEqual(set(ga.ROLES), {"hermes-pr", "hermes-exec", "ops-merge", "ops-gate", "ops-approval"})
 
     def test_workflows_or_ops_exec_code_write_rejected(self):
         bad = copy.deepcopy(ga.ROLES)
@@ -32,6 +32,11 @@ class PolicyTest(unittest.TestCase):
         msgs = " ".join(ga.policy_problems(bad))
         self.assertIn("hermes-pr: workflows", msgs)
         self.assertIn("ops-gate: ops-exec에 설치되므로 contents:write", msgs)
+
+    def test_ops_approval_statuses_only(self):
+        bad = copy.deepcopy(ga.ROLES)
+        bad["ops-approval"]["permissions"]["checks"] = "write"
+        self.assertIn("ops-approval: statuses:write·metadata:read만", " ".join(ga.policy_problems(bad)))
 
     def test_manifest_shape(self):
         for role in ga.ROLES:

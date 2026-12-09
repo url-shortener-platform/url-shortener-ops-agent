@@ -1,4 +1,4 @@
-"""GitHub App 4개(2단계-2)의 역할·권한·설치 저장소 정의와 공통 함수.
+"""GitHub App 5개(2단계-2의 4개 + 2단계-8-6 ops-approval)의 역할·권한·설치 저장소 정의와 공통 함수.
 
 설계(25-items-repo)의 권한표를 코드로 고정한다. 생성 도우미(bin/app-manifests.py)와 점검(bin/check-apps.py)이 같은 표를 쓴다.
 개인 키와 토큰은 읽기만 하고 출력하지 않는다. 키 위치: ~/.local/share/ops-agent/github-apps/<역할>/key.pem(0600, 폴더 0700)
@@ -54,6 +54,13 @@ ROLES: Dict[str, Dict] = {
         "repos": [OPS_EXEC, PLATFORM],
         "holder": "GitHub 환경 access-revoke·dispatch·exec-prod, ops-exec 비밀값(등록 뒤 Mac 사본 삭제)",
     },
+    "ops-approval": {
+        "name": "url-shortener-ops-approval",
+        "purpose": "본인 승인 필수 검사(2단계-8-6)의 커밋 상태 ops-approval만 쓴다. 코드·PR·검사 결과는 못 쓴다",
+        "permissions": {"statuses": "write", "metadata": "read"},
+        "repos": [PLATFORM],
+        "holder": "ops-exec 저장소 secret OPS_APPROVAL_PRIVATE_KEY(Mac 사본 없음, Hermes에는 두지 않음)",
+    },
 }
 WRITE_FORBIDDEN_ON_OPS_EXEC = ("contents", "workflows", "administration", "secrets", "environments")
 
@@ -89,6 +96,8 @@ def policy_problems(roles: Dict[str, Dict] = ROLES) -> List[str]:
             out.append(f"{role}: 관리·비밀값·환경 권한 금지")
         if p.get("metadata") != "read":
             out.append(f"{role}: metadata:read 필요")
+    if "ops-approval" in roles and roles["ops-approval"]["permissions"] != {"statuses": "write", "metadata": "read"}:
+        out.append("ops-approval: statuses:write·metadata:read만이어야 함(상태 위조 말고는 할 수 있는 것이 없게)")
     hp = roles["hermes-pr"]["permissions"]
     if hp.get("issues") or roles["hermes-pr"]["repos"] != [PLATFORM]:
         out.append("hermes-pr: platform 한 곳, Issue 권한 없음이어야 함")

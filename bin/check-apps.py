@@ -24,7 +24,8 @@ import github_apps as ga  # noqa: E402
 
 Row = Tuple[bool, str]
 PLATFORM = "url-shortener-platform/url-shortener-eks-platform"
-ACTIONS_ONLY = {"ops-merge": (PLATFORM, "ops-merge", "OPS_MERGE_PRIVATE_KEY")}  # 역할: (저장소, 환경, secret)
+ACTIONS_ONLY = {"ops-merge": (PLATFORM, "ops-merge", "OPS_MERGE_PRIVATE_KEY"),  # 역할: (저장소, 환경(None이면 저장소 secret), secret)
+                "ops-approval": ("url-shortener-platform/ops-exec", None, "OPS_APPROVAL_PRIVATE_KEY")}
 
 
 def app_rows(role: str, app: Dict) -> List[Row]:
@@ -83,7 +84,7 @@ def check_actions_only(role: str) -> List[Row]:
     repo, env, secret = ACTIONS_ONLY[role]
     d = ga.role_dir(role)
     rows: List[Row] = [
-        (not (d / "key.pem").exists(), f"{role}: 이 Mac에 키 없음(Actions 환경 {env}에만)"),
+        (not (d / "key.pem").exists(), f"{role}: 이 Mac에 키 없음(Actions {'환경 ' + env if env else repo + ' 저장소 secret'}에만)"),
         ((d / "app.json").exists(), f"{role}: App 정보(app.json) 있음"),
     ]
     if not (d / "app.json").exists():
@@ -97,9 +98,20 @@ def check_actions_only(role: str) -> List[Row]:
     if not isinstance(app, dict) or app.get("id") != meta.get("id"):
         return rows + [(False, f"{role}: App 정보 조회 실패(gh 로그인 확인)")]
     rows += app_rows(role, app)
-    out = subprocess.run(["gh", "api", f"repos/{repo}/environments/{env}/secrets", "-q", ".secrets[].name"],
+    path = f"repos/{repo}/environments/{env}/secrets" if env else f"repos/{repo}/actions/secrets"
+    out = subprocess.run(["gh", "api", path, "-q", ".secrets[].name"], capture_output=True, text=True)
+    where = f"환경 {env}" if env else f"{repo} 저장소"
+    rows.append((out.returncode == 0 and secret in out.stdout.split(), f"{role}: {where}에 {secret} 있음(값은 읽지 않음)"))
+    # 설치: 사용자 토큰으로는 설치 저장소 목록을 못 읽어(read:user 필요) 선택 설치·권한만 본다. 설치 저장소는 첫 실행 기록으로 확인
+    got = subprocess.run(["gh", "api", f"orgs/{ga.ORG}/installations", "-q",
+                          f'.installations[] | select(.app_slug=="{meta.get("slug")}") | {{s: .repository_selection, p: .permissions}}'],
                          capture_output=True, text=True)
-    rows.append((out.returncode == 0 and secret in out.stdout.split(), f"{role}: 환경 {env}에 {secret} 있음(값은 읽지 않음)"))
+    try:
+        inst = json.loads(got.stdout) if got.returncode == 0 and got.stdout.strip() else None
+    except ValueError:
+        inst = None
+    rows.append((bool(inst) and inst.get("s") == "selected", f"{role}: 선택한 저장소에만 설치"))
+    rows.append((bool(inst) and inst.get("p") == ga.ROLES[role]["permissions"], f"{role}: 설치에 승인된 권한이 설계표와 같음"))
     return rows
 
 
