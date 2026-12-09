@@ -219,6 +219,14 @@ class ExecTest(base.Base):
         self.assertIn("43개", s)
         self.assertIn("2.39-0ubuntu8.4 → 2.39-0ubuntu8.13", s)
 
+    def test_cancel_after_dispatch_is_refused_and_request_stays_open(self):
+        self.call("ops_run_ansible_playbook", playbook="security-patch", host="dev-bastion", goal="1/2")
+        r = self.call("ops_cancel_request", goal="취소")
+        self.assertEqual(r["error"], "exec_dispatched")
+        self.assertEqual(r["run"], "555")
+        d = self.ledger.load(self.rid())
+        self.assertNotEqual(d.get("state"), "settled", "실행을 보낸 요청을 취소로 닫으면 결과물이 '바뀐 것 0건'이라고 거짓말한다")
+
     def test_prod_rds_flow_stays_fake(self):
         ex = sys.modules["ops_fake_under_test.exectools"]
         self.assertFalse(ex.is_real("rds-temp-user", {}))

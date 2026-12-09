@@ -233,7 +233,8 @@ def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
     if playbook == "security-patch" and res.get("patched"):
         rep = (f" (예: `{res['pkg']}` {res.get('before', '?')} → {res.get('after', '?')})" if res.get("pkg") else "")
         return (f"✅ {title}: 보안 업데이트 {res['patched']}개 적용, 남은 보안 업데이트 {res.get('remaining', '?')}개{rep}. "
-                f"재부팅 없음. 컨테이너라 파드가 다시 뜨면 패치 전 이미지로 돌아감 — run {run}")
+                f"재부팅 없음. 컨테이너라 파드가 다시 뜨면 패치 전 이미지로 돌아감 — run {run}"
+                + (". ⚠️ node_exporter는 패치 전부터 꺼져 있었음(에이전트 재배포 필요)" if res.get("agent") == "down-before" else ""))
     return f"✅ {title} 완료 — run {run}"
 
 

@@ -157,3 +157,13 @@ Argo CD에서 정한 것(3단계-4에 반영):
 - 경계 점검: Hermes 읽기 계정이 ops-bastion exec·Secret, monitoring Deployment patch를 못 함 → 90항목 통과.
 - 로컬 시험(dev-act 자격): node_exporter 패키지 제거 → 22:11:17 `up`=0 → `monitoring-agents target=bastion` 다시 설치·재시작 → 22:11:58 `up`=1. `target=alloy` 재시작 준비 1/1. `security-patch`: 43개 적용, 남은 보안 업데이트 0, `libc6` 2.39-0ubuntu8.4 → 2.39-0ubuntu8.13(22:15~22:17, 약 3분). 첫 시도는 dpkg-query 형식의 `\t`가 command 모듈에서 풀리지 않아 실패 → argv로 고침, `--reset` 뒤 다시 성공.
 - 한계(기록): 컨테이너라 파드가 다시 뜨면 패치 전 이미지로 돌아간다. prod는 EC2 bastion을 SSM으로(6단계).
+- ops-exec PR 59 병합(22:36, 5c2678b), Hermes 재시작·경계 통과(22:36). 시험 준비로 node_exporter 제거 → 22:36:56 `up`=0.
+- Slack 시험(23:04~23:15)
+  - 1·2번을 4초 간격으로 보냄 → 대기열에서 패치(run 48319538838)가 먼저 돎. 사용자가 패치 스레드에 "중단" → Hermes가 23:04:56 "🛑 취소됨, 이미 바뀐 것 0건"으로 닫음. **그러나 run은 23:05:14 claim(취소 사본 반영 23:05:19보다 먼저)되어 패치가 실제로 적용됨**(libc6 8.4→8.13). 그 run은 마지막 "node_exporter 살아 있는지"에서 실패(시험 준비로 지워 둔 상태).
+  - 노드 익스포터 재배포(op-082ae8ab, run 48319538748) ✅ 23:09:56 결과물, `up`=1 회복.
+  - 패치 2·3회(op-6cc7b7dd·op-b536f324) 🚫 "같은 대상(host=dev-bastion) 60분 1회 상한" 거절(첫 run이 셈에 들어감), 조치 0.
+  - "prod bastion도 보안 패치해줘" 🚫 툴 없이 할 수 없는 요청.
+- 발견·수정
+  - ① 실행을 보낸 요청의 취소: 서버(claim)는 끝난 요청을 막지만, 취소 사본이 claim보다 늦게 닿으면 막지 못한다. Hermes가 `exec_request`가 있는 요청은 취소로 닫지 않고 `exec_dispatched`로 거절, 정지 표시(OPS_EXEC_STOP) 안내. SOUL에 "취소됨·0건이라고 쓰지 않음". 회귀 시험 추가.
+  - ② 패치 뒤 node_exporter 확인은 패치 전에 살아 있었을 때만(원래 꺼져 있던 것은 monitoring-agents 몫), 결과에 `agent: down-before` 표시. 로컬 시험(node_exporter 끈 상태) 23:16~23:19 성공.
+  - 상한 거절 문구의 "화면 승인이 필요함"은 dev에는 화면 승인이 없어 맞지 않는다(기존 문구, 4단계 exec-gate 때 정리).

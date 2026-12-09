@@ -408,6 +408,13 @@ def cancel_request(args: Dict[str, Any], **_kw: Any) -> str:
     if actor != data.get("requester") and not people.has_role(actor, "admin"):
         return _err("not_requester", "요청자 본인이나 관리자만 취소할 수 있다")
 
+    if data.get("exec_request"):  # 정해진 실행을 이미 보냈다(3단계-6 시험에서 발견: 취소로 닫았는데 run이 실행됨)
+        run = (data.get("exec") or {}).get("run")
+        return _err("exec_dispatched",
+                    f"정해진 실행이 이미 접수됨{f'(run {run})' if run else ''}. 에이전트는 실행을 멈출 수 없고, 이 요청을 취소로 닫지 않는다. "
+                    "멈추려면 관리자가 ops-exec 정지 표시(OPS_EXEC_STOP)를 켜야 한다(조치 직전 검사에서 멈춤). "
+                    "결과는 끝나면 이 스레드에 올라온다", run=run)
+
     closed_pr = None
     if data.get("change"):  # 값 변경 PR 요청(2단계-4): 이 요청이 연 PR이 열려 있으면 닫는다
         from . import changetools
