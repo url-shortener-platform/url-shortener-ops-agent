@@ -109,3 +109,9 @@ Argo CD에서 정한 것(3단계-4에 반영):
 | 20:30:57 | ops-state가 결과물 게시(✅ 실행 경로 시험(noop) 완료), Issue #52 닫힘(ops-posted, ops-run-done) |
 
 판정: 완료 기준 충족(접수 → 실행 → 이어보기 → 마감 → 결과물, LLM 호출 4회). 참고: 같은 요청의 ops-state run 2건이 `cancelled`였다. ops-state 동시 실행 묶음에서 더 새 버전에 밀린 것이고 최종 사본은 성공했다(결과 영향 없음).
+
+## 3-4 api 재시작(A1)(진행 중)
+
+- ops-exec `playbooks/rolling-restart.yml`: restartedAt patch → 새 파드 모두 준비까지 확인(최대 3분). 카탈로그 켬(auto_exec, target api, 60분 2회). dev-act 자격 `--check` 실행으로 권한 확인(변경 없음, 세대 9→9).
+- ops-agent: `rolling-restart`를 실제 경로(exectools)로 옮기고 가짜 재시작·가짜 상한 카운터를 지움. 실행 경로 키가 없으면 가짜로 대신하지 않고 실패로 닫는다. 역할 검사는 실행 경로 확인보다 먼저(권한 없는 요청은 키와 무관하게 거절). SOUL 재시작 절을 실제 흐름(요청 → 이어보기 → 결과 확인)으로.
+- 시험: ops-agent 전체 통과(`test_exectools` 10건), ops-exec 47건.

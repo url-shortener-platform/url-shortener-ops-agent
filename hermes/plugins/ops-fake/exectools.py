@@ -24,6 +24,8 @@ BOT = "github-actions[bot]"
 # 실제 경로로 실행하는 playbook(ops-exec playbooks/catalog.json에서 켠 것). 나머지는 아직 가짜 경로다.
 PLAYBOOKS: Dict[str, Dict[str, Any]] = {
     "noop": {"roles": ["admin"], "title": "실행 경로 시험(noop)", "args": {}},
+    # 결정 4 자동 실행(A1, 3단계-4). 같은 대상 60분 2회 상한은 ops-run이 실행 장부로 센다(정본 하나)
+    "rolling-restart": {"roles": ["auto_exec"], "title": "api 재시작", "args": {"target": "api"}},
 }
 
 
@@ -46,8 +48,6 @@ def is_real(playbook: Optional[str]) -> bool:
 # ---------- 1. 실행 요청 ----------
 def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_request) -> str:
     entry = PLAYBOOKS[playbook]
-    if not ghapp.exec_available():
-        return _err("exec_unavailable", "실행 경로(hermes-exec 키)가 연결되지 않음. 실행 0건")
     data = ledger.load(rid)
     if data and data.get("exec"):
         ex = data["exec"]
@@ -62,13 +62,20 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
     if not set(entry["roles"]) & set((people.find(requester) or {}).get("roles") or []):
         names = ", ".join(people.label(p) for p in people.people()
                           if p.get("kind") == "human" and set(entry["roles"]) & set(p.get("roles") or [])) or "없음"
+        auto = entry["roles"] == ["auto_exec"]
+        who = "자동 실행 권한이 있는 사람" if auto else f"{'·'.join(entry['roles'])} 역할"
+        code = "no_auto_exec_permission" if auto else "role_required"
 
         def deny(d):
-            _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 거절: 역할 없음")
-            d["reject"] = {"reason": "role_required", "holders": names}
-            ledger.settle(d, "rejected", f"🚫 거절: {entry['title']} — {'·'.join(entry['roles'])} 역할만 요청할 수 있음")
+            _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 거절: {who}만 가능")
+            d["reject"] = {"reason": code, "holders": names}
+            ledger.settle(d, "rejected", f"🚫 거절: {entry['title']} — {who}만 요청할 수 있음")
         ledger.update(rid, deny)
-        return _err("role_required", f"🚫 이 조치는 {'·'.join(entry['roles'])} 역할만 요청할 수 있습니다(권한 보유: {names}). 실행 0건.")
+        return _err(code, f"🚫 이 조치는 {who}만 요청할 수 있습니다(권한 보유: {names}). 실행 0건.")
+    if not ghapp.exec_available():
+        ledger.update(rid, lambda d: (_step(d, "ops_run_ansible_playbook", goal, "실행 경로 키 없음"),
+                                      ledger.settle(d, "failed", f"❌ 실패: {entry['title']} — 실행 경로가 연결되지 않음")))
+        return _err("exec_unavailable", "실행 경로(hermes-exec 키)가 연결되지 않음. 실행 0건")
 
     def put(d):
         d["exec_request"] = {"playbook": playbook, "args": dict(entry["args"])}

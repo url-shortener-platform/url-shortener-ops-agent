@@ -227,14 +227,11 @@ class FlowTest(Base):
         self.assertIn(f"<@{A}>", r["message"])
         self.assertEqual(self.ledger.load(self.rid())["settled"]["outcome"], "rejected")
 
-    def test_restart_allowed_and_rate_limited(self):
-        outcomes = []
-        for i in range(3):
-            thread = f"17646400{i:02d}.000100"
-            self.context.set_provider(lambda t=thread: {"actor": A, "chat": CHAN, "thread": t, "message": t, "platform": "slack"})
-            r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2 api 재시작")
-            outcomes.append(r.get("status") or r.get("error"))
-        self.assertEqual(outcomes, ["restarted", "restarted", "rate_limited"])
+    def test_restart_without_exec_path_fails_closed(self):
+        # 3단계-4부터 api 재시작은 실제 경로(ops-run)뿐이다. 실행 경로 키가 없으면 가짜로 대신하지 않고 실패로 닫는다
+        r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2 api 재시작")
+        self.assertEqual(r["error"], "exec_unavailable")
+        self.assertEqual(self.ledger.load(self.rid())["settled"]["outcome"], "failed")
 
     def test_infra_off_settles_failed(self):
         (Path(self.tmp) / "scenario.json").write_text(json.dumps({"infra": "off"}))

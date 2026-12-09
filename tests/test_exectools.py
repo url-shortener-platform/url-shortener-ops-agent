@@ -128,6 +128,30 @@ class ExecTest(base.Base):
         self.assertIn("정지 표시", out["reason"])
         self.assertIn("정지 표시", self.ledger.load(self.rid())["settled"]["summary"])
 
+    def test_restart_dispatches_target_api_for_auto_exec(self):
+        out = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2 api 재시작")
+        self.assertEqual(out["status"], "queued")
+        self.assertEqual(self.ledger.load(self.rid())["exec_request"], {"playbook": "rolling-restart", "args": {"target": "api"}})
+
+    def test_alert_bot_may_restart_but_b_may_not(self):
+        self.actor = base.ALERT
+        self.assertEqual(self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")["status"], "queued")
+        thread = "1764640099.000100"
+        self.context.set_provider(lambda: {"actor": base.B, "chat": base.CHAN, "thread": thread, "message": thread, "platform": "slack"})
+        r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")
+        self.assertEqual(r["error"], "no_auto_exec_permission")
+        self.assertIn(f"<@{base.A}>", r["message"])
+        self.assertEqual(len(self.fake.run_dispatches), 1)
+
+    def test_rate_limit_comes_back_as_rejection(self):
+        self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")
+        self.fake.comments = [c("<!-- ops-run-accept:555 -->⏳ 정해진 실행 접수: `rolling-restart` · run 555 · x"),
+                              c("🚫 조치 직전 검사에서 멈춤: 같은 대상(target=api) 60분 2회 상한을 넘음. 화면 승인이 필요함. 조치 0회 · run 555 · x")]
+        out = self.call("ops_exec_run_status", goal="2/2")
+        self.assertEqual(out["status"], "rejected")
+        self.assertIn("60분 2회 상한", out["reason"])
+        self.assertIn("api 재시작", self.ledger.load(self.rid())["settled"]["summary"])
+
     def test_duplicate_note_is_not_a_rejection(self):
         ex = sys.modules["ops_fake_under_test.exectools"]
         state, _ = ex.judge([c("🚫 조치 직전 검사에서 멈춤: 이미 실행한 요청(run 1). 조치 0회 · run 555 · x")], "555")

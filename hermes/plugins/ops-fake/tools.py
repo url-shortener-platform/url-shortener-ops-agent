@@ -18,8 +18,7 @@ PR_CHECKS_PASS_S = 15     # PR을 연 뒤 검사가 통과하기까지
 PR_MERGED_S = 20          # 자동 병합까지
 PLAN_S = 10               # 병합 뒤 plan까지
 APPLY_S = 10              # 승인 뒤 apply 완료까지
-AUTO_ACTIONS = {"register-access-ip", "rolling-restart"}  # 결정 4의 자동 실행 4종 중 시연에 있는 2개
-RESTART_LIMIT = (2, 3600)  # 같은 대상 60분 2회
+AUTO_ACTIONS = {"register-access-ip"}  # 결정 4의 자동 실행 4종 중 가짜 경로에 남은 것(api 재시작은 3단계-4부터 실제 경로 exectools)
 ALIAS = "home-mac"
 
 
@@ -165,14 +164,9 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
         return err
     if exectools.is_real(pb):  # 정해진 실행 경로(ops-exec ops-run.yml, 3단계-3)
         return exectools.request(rid, ctx, pb, goal, _open)
-    if pb == "rolling-restart":
-        data, err = _open(rid, ctx, "restart")
-        if err:
-            return err
-    else:
-        data = ledger.load(rid)
-        if not data:
-            return _err("no_request", "이 스레드에 열린 요청이 없음. 먼저 ops_aws_get_service(kind=change)로 요청을 열 것")
+    data = ledger.load(rid)
+    if not data:
+        return _err("no_request", "이 스레드에 열린 요청이 없음. 먼저 ops_aws_get_service(kind=change)로 요청을 열 것")
     if _closed(data):
         return _err("settled", "이미 끝난 요청", outcome=(data.get("settled") or {}).get("outcome"))
     requester = data["requester"]
@@ -184,7 +178,7 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
         def deny(d):
             _step(d, "ops_run_ansible_playbook", goal, f"{pb} 거절: 자동 실행 권한 없음")
             d["reject"] = {"reason": "no_auto_exec_permission", "holders": names}
-            ledger.settle(d, "rejected", f"🚫 거절: {'api 재시작' if pb == 'rolling-restart' else pb} — 자동 실행 권한 없음")
+            ledger.settle(d, "rejected", f"🚫 거절: {pb} — 자동 실행 권한 없음")
         ledger.update(rid, deny)
         return _err("no_auto_exec_permission", msg)
 
@@ -234,29 +228,6 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
             ledger.settle(d, "success", "✅ 네트워크 허용과 읽기 전용 임시 계정 발급 완료 — 확인해 주세요.")
         ledger.update(rid, make)
         return _ok(request_id=rid, account=name, password="SSM에만 있음(가짜)", status="created")
-
-    if pb == "rolling-restart":
-        limit, window = RESTART_LIMIT
-
-        def bump(v):
-            t = time.time()
-            recent = [x for x in (v or []) if t - x < window]
-            if len(recent) >= limit:
-                return False, recent
-            return True, recent + [t]
-        if not _counter("restart:api", bump):
-            msg = "⚠️ 같은 대상 60분 2회 상한을 넘어 자동 실행하지 않음. 화면 승인이 필요함. 실행 0건."
-            ledger.update(rid, lambda d: (_step(d, "ops_run_ansible_playbook", goal, "상한 초과"),
-                                          ledger.settle(d, "rejected", "🚫 거절: api 재시작 — 같은 대상 60분 2회 상한 초과")))
-            return _err("rate_limited", msg)
-        run = "run-" + str(_counter("run", lambda v: ((v or 4100) + 1, (v or 4100) + 1)))
-
-        def done(d):
-            d["run"] = {"id": run, "target": "api"}
-            _step(d, "ops_run_ansible_playbook", goal, "api 재시작(가짜)")
-            ledger.settle(d, "success", "✅ api 재시작 완료(가짜) — 확인해 주세요.")
-        ledger.update(rid, done)
-        return _ok(request_id=rid, run=run, target="api", status="restarted")
 
     return _err("bad_playbook", "알 수 없는 playbook")
 
@@ -472,7 +443,7 @@ TOOLS = [
         required=("target", "goal")), aws_get_service, "⚙️"),
     ("ops_run_ansible_playbook", _schema(
         "ops_run_ansible_playbook",
-        "정해진 playbook 실행을 요청한다. noop은 실제 실행 경로(ops-exec ops-run, 조치 없음)로, 나머지는 아직 가짜로 돈다. "
+        "정해진 playbook 실행을 요청한다. noop·rolling-restart는 실제 실행 경로(ops-exec ops-run)로, 나머지는 아직 가짜로 돈다. "
         "IP 인자는 없다. 접속 IP는 서버가 요청자 원문에서 직접 읽는다.",
         {"playbook": {"type": "string", "enum": ["register-access-ip", "rds-temp-user", "rolling-restart", "noop"]},
          "alias": {"type": "string", "enum": [ALIAS]},
