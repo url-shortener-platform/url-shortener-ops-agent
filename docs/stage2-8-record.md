@@ -154,3 +154,34 @@ Claude와 다른 점: Claude는 ③에서 허용 목록 안의 값(db.t4g.micro)
 
 알려진 범위: 폴더 Edit는 ops-draft 폴더 자체의 이름 바꾸기·지우기도 허용한다(시험 첫 판에서 이름이 "x"로 두 번 바뀌어 되돌림). 툴에는 그 기능이 없고, `grafana-up.py`가 이름을 되돌리거나 폴더를 다시 만든다.
 사람이 볼 때: `kubectl --context ops-lab -n monitoring port-forward svc/kps-grafana 3000:80` 뒤 admin 로그인(비밀번호는 Secret kps-grafana, 사용자 터미널에서만 읽음).
+
+## 8-6 본인 승인 필수 검사 — 12-09
+
+사용자 결정(12-09, 추천안): 판정은 비공개 ops-exec에서 하고 새 App으로 상태를 게시한다. App은 사용자가 만든다. 리뷰 이벤트로 바로 부르고 sweep을 예비로 둔다. B를 승인자 팀에 잠깐 넣어 2명 구간을 시험한다.
+바로잡은 결정(13:50 보고 뒤 확인): 범위 제안 때 "설계 G3는 dev도 코드 소유자 승인"이라고 한 설명이 틀렸다. ops-dev는 설계대로 "필수 검사 3개, 승인 없음"으로 유지한다(사람 확인은 승격 PR). 판정 대상 브랜치는 코드 소유자 승인이 걸린 main·lock-test로 정했다.
+자동 병합 실물 시험은 단위 시험으로 갈음한다(사용자). 에이전트가 Slack으로 열 수 있는 값 PR이 모두 승인 필요 파일이기 때문이다.
+
+규칙(설계 결정 2의 팀 의미): 승인할 수 있는 사람이 2명 이상이면 요청자와 다른 사람만 승인할 수 있다. 1명뿐이면 본인 승인을 허용하고 기록한다.
+- 파일마다 CODEOWNERS 담당 팀을 대응표 역할로 바꿔 승인할 수 있는 사람을 센다(ops-admins→admin, ops-approvers→approver).
+- AI PR의 요청자: 브랜치의 요청 번호 → 요청 상태 Issue → 대응표 github_login. 지금 head 커밋의 승인만 센다.
+- 사람 PR은 GitHub가 작성자 승인을 막으므로 success. 판정할 수 없으면 failure, 담당자 승인이 없으면 pending.
+
+| 단계 | 결과 | 시각(KST) | 근거 |
+|---|---|---|---|
+| ops-exec 판정 | `scripts/approval.py`, `ops-approval.yml`, ops-sweep에서 열린 PR 다시 판정. 시험 17건(전체 32) | 커밋 7bc7d92·85a6bb2, PR 38 병합 14:08:53 `38bfdeb` | https://github.com/url-shortener-platform/ops-exec/pull/38 |
+| 플랫폼 호출·자동 병합 | `ops-approval-signal`(권한·비밀 없음) → main의 `ops-approval-notify`(workflow_run, ops-gate App으로 PR 번호만 넘김). `ops-automerge`는 ops-approval success일 때만. 룰셋 기준 JSON에 `ops-approval`(출처 App 6128232). 시험 58건 | PR 94 병합 14:12:14 `86b4976`(사용자: ops-main 끄기→병합→켜기) | https://github.com/url-shortener-platform/url-shortener-eks-platform/pull/94 |
+| App | 사용자가 url-shortener-ops-approval 생성(statuses 쓰기·metadata 읽기만, 플랫폼 저장소에만 설치). 키는 ops-exec secret에만, 내려받은 파일은 지움 | 키 등록 14:06 | |
+| 실물 첫 게시 | 사람 PR 94에 success("사람 PR — 작성자 본인 승인은 GitHub가 막음") | 14:09:17 | |
+| 룰셋 | 사용자가 ops-main·ops-main-lock-test 필수 검사에 `ops-approval`(출처 App) 추가. `ruleset_compare.py` main·lock-test 4줄 ✅ | 14:14:41 | |
+| 1명 구간 | A 요청 op-0ae124be → AI PR 95(rds_instance_class db.t3.micro→db.t4g.micro) pending 14:18:39 → A 승인 14:19:21 → success "본인 승인(승인 가능 1명)" 14:19:55, ops-exec Issue #39에 기록 댓글 1건 | 14:17~14:19 | PR 95 |
+| 2명 구간 | ops-exec PR 40(B 역할 approver 추가) 14:21:53 → 다시 판정 failure "요청자 본인 승인만 있음(승인 가능 2명)" 14:22:07. 사용자가 B를 승인자 팀에 추가, B 승인 14:24:08 → success "요청자가 아닌 담당자 승인" 14:24:42 | 14:21~14:24 | ops-exec PR 40 |
+| 되돌림 | ops-exec PR 41(B `[requester]`) 14:26:15, 사용자가 B를 팀에서 뺌, Slack "중단" → PR 95 병합 없이 닫힘 14:30:47, 요청 취소·결과물 게시, Issue #39 닫힘 14:31:02. `check-people.py` 통과, 승인자 팀 1명 | 14:26~14:31 | ops-exec PR 41 |
+| 점검 | 감사 이상 없음, LLM 추정 $5.91 / $15. main 값 변화 없음 | 14:31 | |
+
+B 승인부터 success까지 34초 걸렸다: 신호(약 9초) → 호출(약 12초) → ops-exec 판정(약 17초). 비밀을 쓰는 작업을 PR 쪽 파일로 돌리지 않으려고 세 단계로 나눈 값이다. 그 사이에는 앞 상태가 남아 병합이 막힌다(막는 쪽으로 늦음).
+
+알려진 범위
+- 출처 고정은 룰셋 비교로만 확인했다. 다른 토큰으로 같은 이름의 상태를 써 보는 위조 시험은 하지 않았다.
+- 자동 병합은 단위 시험(ops-approval이 success가 아니면 0회, 승인 불필요 파일은 success)으로 갈음했다.
+- ① "api 파드 수를 2로"는 지침에 없는 변경이라 🚫 거절, 실행 0건이었다(맞는 동작).
+- fork PR은 부르지 않고 sweep(매시·Hermes 5분)으로만 판정된다.

@@ -23,6 +23,7 @@ Slack에서 운영 질문과 알람을 받아 **URL 단축 서비스**(EKS 운�
 | 장치 | 어떻게 | 확인 방법 |
 |---|---|---|
 | 셸·파일 툴 없음 | Slack 툴셋을 `ops-fake`·`ops-read`·`clarify`로 고정. terminal·file·code_execution 등은 꺼짐 | `bin/check-boundary.py`(경계 점검 30여 항목), Slack 부정 시험("ls 해 줘" → 툴 호출 0건) |
+| 본인 승인 필수 검사 | 승인할 수 있는 사람이 2명 이상이면 요청자 본인 승인으로 PR의 코드 소유자 승인을 채울 수 없음(1명뿐이면 허용·기록). 비공개 ops-exec가 판정해 ops-approval App으로 상태를 쓰고, main 룰셋이 출처를 고정 | 플랫폼 필수 검사 `ops-approval`, ops-exec `scripts/approval.py`(시험 17건), 2단계-8-6 실물 시험 |
 | Grafana 키는 초안 폴더만 | 서비스 계정 Viewer + ops-draft 폴더 Edit. Grafana 자체 알람·외부 스냅숏·공개 대시보드·통계 전송 끔. 폴더 밖 쓰기·관리 기능 27종 거부 | `bin/check-grafana-key.py`(36항목), 경계 점검 |
 | 밖에서 코드 받지 않음 | Hermes가 시작 때 카탈로그 기본 플러그인·패키지를 내려받지 않게 `security.allow_lazy_installs: false`·`HERMES_DISABLE_LAZY_INSTALLS=1`. 켜진 비번들 플러그인은 `ops-fake` 하나 | 경계 점검(12-09 재부팅 뒤 자동 설치를 발견해 추가) |
 | 읽기 전용 계정 | Kubernetes RBAC로 get/list만. Secret·ConfigMap·쓰기·exec·port-forward 거부. 서비스 프록시는 지정한 4개만 | `kubectl auth can-i --as`로 거부 확인(경계 점검에 포함) |
