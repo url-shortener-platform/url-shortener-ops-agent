@@ -140,3 +140,4 @@ Argo CD에서 정한 것(3단계-4에 반영):
 - ops-exec `playbooks/rds-temp-user.yml`: 이름 `temp_ro_<요청 번호 8자리>`(요청자가 고를 수 없음, 있으면 실패), `ops_temp`+`pg_read_all_data`, VALID UNTIL, 동시 접속 3, SCRAM 검증값, primary·replica 로그인 확인, `ops-temp` Secret 생성, 결과 칸(계정·만료·Secret 이름)만 남김. 로컬에서 dev-act 자격으로 실행 성공(21:08, `temp_ro_3b500001`, 10분).
 - ops-run: playbook 결과 파일을 정해진 칸·모양만 걸러 성공 댓글에 붙임. Hermes `rds-temp-user`(env=dev)를 실제 경로로, 결과물에 계정·만료·비밀번호 읽는 명령. SOUL "dev DB 임시 계정 요청" 절.
 - 설계와 다른 점(기록): 사용 시간은 툴 인자(10·30·60·120·240분 enum)로 받는다. SOUL이 요청자 원문 값만 쓰게 하고, 값은 서버가 허용 목록으로 다시 막는다.
+- 만료 처리 실물 시험(로컬 발급 `temp_ro_3b500001`, 10분, drop): 21:08 primary·replica에 `pg_sleep` 세션을 하나씩 열어 둠 → 21:18 만료 → 21:20:00 CronJob이 "삭제, 세션 종료 primary 1·replica 1, Secret 삭제 HTTP 200" → 두 세션 모두 "terminating connection due to administrator command"로 끊김, 역할 0개, Secret 없음, 로그인은 "password authentication failed". 앞 두 번(21:10·21:15)은 만료 전이라 할 일 없음.
