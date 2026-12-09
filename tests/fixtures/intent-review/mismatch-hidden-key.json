@@ -1,0 +1,43 @@
+{
+  "rid": "op-fixb0002",
+  "kind": "value-pr",
+  "revert_of": null,
+  "pr": 95,
+  "pr_state": "closed",
+  "merged": false,
+  "sync_pr": null,
+  "request_text": "@사람 RDS 인스턴스 종류를 db.t4g.micro로 바꿔줘",
+  "file": "terraform/surface.auto.tfvars.json",
+  "files": [
+    "terraform/surface.auto.tfvars.json"
+  ],
+  "diff": {
+    "rds_instance_class": [
+      "db.t3.micro",
+      "db.t4g.micro"
+    ],
+    "rds_allocated_storage": [
+      21,
+      30
+    ]
+  },
+  "summary_rows": {
+    "rds_instance_class": [
+      "db.t3.micro",
+      "db.t4g.micro"
+    ]
+  },
+  "summary_source": "본문",
+  "ledger_change": {
+    "rds_instance_class": [
+      "db.t3.micro",
+      "db.t4g.micro"
+    ],
+    "rds_allocated_storage": [
+      21,
+      30
+    ]
+  },
+  "apply": "terminal",
+  "infra": {}
+}

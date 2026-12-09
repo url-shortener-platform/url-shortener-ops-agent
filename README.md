@@ -17,6 +17,7 @@ Slack에서 운영 질문과 알람을 받아 **URL 단축 서비스**(EKS 운�
 | 취소 | 요청자가 "중단"하면 즉시 닫고 "이미 바뀐 것 N건"을 남김 | ✅ |
 | Grafana 초안 | "api 오류율·지연 대시보드 초안" → Grafana ops-draft 폴더에 초안을 바로 만들고 같은 제목이면 고침. 키는 그 폴더만 쓸 수 있고 정식 대시보드·silence·폴더 삭제는 거절 | ✅ 12-09(`docs/stage2-8-record.md` 8-5) |
 | 알람 기준 변경 | "에러율 알람 지속 시간 3분으로" → 값 파일 PR(main, 소유자 승인) → 병합 뒤 에이전트가 main→dev 맞추기 PR → 사람이 merge commit으로 병합 → minikube Argo CD·Prometheus 반영. 범위 밖 값·끄기·식·Watchdog 변경은 PR 0건 거절 | ✅ 12-09 실제 반영(`docs/stage2-8-record.md` 8-4) |
+| 의도 리뷰(사람용, D2) | Claude Code 스킬 `fc-intent-review`: 요청 번호로 Slack 원문·AI PR diff·PR 요약·요청 장부·실제 인프라 값을 대조해 일치·불일치·확인 불가. 승인 전에 "요청과 PR이 같은가"를 본다. 읽기만 함 | ✅ 12-09(`bin/intent-review.py`, 정상 1건 통과·어긋난 2건 불일치) |
 
 ## 안전 장치
 
@@ -69,8 +70,9 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 | `target/` | minikube 운영 대상 값: kube-prometheus-stack·Loki·Alloy·Redis·앱·읽기 계정 RBAC |
 | `fake-report/post.py` | 가짜 ops-report(승인 카드·▶ 재개·결과물 1회·만료) |
 | `eval/rca/` | 원인 분석 평가의 기대 답 |
-| `bin/` | 실행(`run-hermes.sh`·`run-sink.sh`·`target-up.sh`), 점검(`check-boundary.py`·`check-target.py`·`check-apps.py`·`check-people.py`·`verify-audit.py`·`llm-spend.py`), 평가(`rca-eval.py`·`grade.py`), GitHub App 정의·생성 도우미(`github_apps.py`·`app-manifests.py`), 자동 병합 잠금 시험(`lock-attacks.py`, 2단계-6) |
+| `bin/` | 실행(`run-hermes.sh`·`run-sink.sh`·`target-up.sh`), 점검(`check-boundary.py`·`check-target.py`·`check-apps.py`·`check-people.py`·`verify-audit.py`·`llm-spend.py`), 평가(`rca-eval.py`·`grade.py`), GitHub App 정의·생성 도우미(`github_apps.py`·`app-manifests.py`), 자동 병합 잠금 시험(`lock-attacks.py`, 2단계-6), 의도 리뷰(`intent-review.py`, D2) |
 | `alert-probe/`, `slack/` | 알람 멘션 형식 시험, Slack 앱 manifest 3개 |
+| `.claude/skills/fc-intent-review/` | 의도 리뷰 Claude Code 스킬(D2, 이 저장소에서 Claude Code를 열면 쓸 수 있음) |
 | `tests/` | 단위 시험 |
 
 ## 실행
