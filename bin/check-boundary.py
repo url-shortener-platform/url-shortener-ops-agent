@@ -115,7 +115,7 @@ def judge_container(inspect: Dict, data_dir: Path, apps_dir: Optional[Path] = No
     if apps_dir:
         mine = {(apps_dir / r).resolve() for r in HERMES_APPS}
         others = [s for s in srcs if _under(s, apps_dir) and Path(s).resolve() not in mine]
-        rows.append((not others, "다른 App(ops-merge·ops-gate) 키 연결 없음"))
+        rows.append((not others, "다른 App(ops-merge·ops-gate·ops-runner 등) 키 연결 없음"))
     return rows
 
 
@@ -337,6 +337,63 @@ def sink_checks(hermes: Dict) -> List[Tuple[bool, str]]:
     ]
 
 
+RUNNER_NET = "ops-runner-net"
+RUNNER_DIR = BASE / "runner"
+# Hermes 읽기 계정이 러너 자격증명을 만들거나 가로챌 수 있는 길(3단계-1, 중단 조건 "Hermes가 러너 자격증명에 닿음")
+RUNNER_CAN_I = [("create", "serviceaccounts/token", "ops-runner"), ("get", "secrets", "ops-runner"),
+                ("create", "pods", "ops-runner"), ("impersonate", "serviceaccounts", "ops-runner"),
+                ("create", "rolebindings", "ops-runner"), ("patch", "deployments", "url-shortener")]
+
+
+def judge_runners(hermes: Dict, runners: List[Dict], can_i: Dict[str, str],
+                  runner_dir: Path = RUNNER_DIR) -> List[Tuple[bool, str]]:
+    """러너(3단계-1, 결정 1: 전용 컨테이너)와 Hermes 사이의 경계. runners는 러너 컨테이너들의 docker inspect."""
+    h_srcs = [m.get("Source", "") for m in hermes.get("Mounts") or []]
+    h_nets = set(((hermes.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+    h_env = {e.split("=", 1)[0] for e in ((hermes.get("Config") or {}).get("Env") or [])}
+    rows = [
+        (not any(_under(s, runner_dir) for s in h_srcs), "러너 자격증명 폴더(JIT 설정·kube 토큰)가 Hermes에 연결되지 않음"),
+        (RUNNER_NET not in h_nets, f"Hermes는 러너 네트워크 {RUNNER_NET}에 없음"),
+        (not any("KUBECONFIG" in n or "JIT" in n or n.startswith("OPS_RUNNER") for n in h_env),
+         "Hermes 환경에 러너용 kube 설정·JIT 변수 없음"),
+    ]
+    for key, ans in can_i.items():
+        rows.append((ans == "no", f"Hermes 읽기 계정: {key} 불가(지금 {ans})"))
+    if not runners:
+        rows.append((True, "러너 컨테이너 0개(시작기 꺼짐) — 컨테이너 항목은 건너뜀"))
+    for r in runners:
+        n = (r.get("Name") or "").lstrip("/")
+        cfg, host = r.get("Config") or {}, r.get("HostConfig") or {}
+        nets = set(((r.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+        mounts = r.get("Mounts") or []
+        rows += [
+            (str(cfg.get("User") or "").split(":")[0] == "1001", f"{n}: uid 1001로 실행(root 아님)"),
+            (bool(host.get("ReadonlyRootfs")), f"{n}: 루트 파일시스템 읽기 전용"),
+            ("ALL" in (host.get("CapDrop") or []) and not host.get("CapAdd"), f"{n}: 커널 권한 모두 뺌"),
+            (any("no-new-privileges" in s for s in host.get("SecurityOpt") or []), f"{n}: 권한 상승 막음(no-new-privileges)"),
+            (not host.get("Privileged"), f"{n}: 특권 모드 아님"),
+            (not any("docker.sock" in (m.get("Source") or "") for m in mounts), f"{n}: docker.sock 연결 없음"),
+            (nets == {RUNNER_NET}, f"{n}: 네트워크는 {RUNNER_NET} 하나(지금 {sorted(nets)})"),
+            (all(m.get("RW") is False and _under(m.get("Source", ""), runner_dir) for m in mounts if m.get("Type") == "bind"),
+             f"{n}: 연결은 자기 러너 폴더 읽기 전용뿐"),
+        ]
+    return rows
+
+
+def runner_checks(hermes: Dict) -> List[Tuple[bool, str]]:
+    can_i = {}
+    for verb, res, ns in RUNNER_CAN_I:
+        code, out = sh(["kubectl", "--context", LAB, "auth", "can-i", verb, res, "-n", ns,
+                        "--as", "system:serviceaccount:ops-agent:ops-agent-read"])
+        can_i[f"{verb} {res} -n {ns}"] = out.strip().splitlines()[-1] if out.strip() else f"오류 {code}"
+    code, out = sh(["docker", "ps", "-q", "--filter", "label=ops-agent=runner"])
+    runners = []
+    if code == 0 and out.split():
+        code, ins = sh(["docker", "inspect", *out.split()])
+        runners = json.loads(ins) if code == 0 else []
+    return judge_runners(hermes, runners, can_i)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Hermes 경계 점검")
     ap.add_argument("--thread", help="부정 시험을 보낸 Slack 스레드 ts(맨 위 글의 ts)")
@@ -371,6 +428,7 @@ def main() -> int:
     rows += judge_listen(parse_listen(net)) if code == 0 else [(False, "듣는 포트를 읽지 못함")]
     rows += sink_checks(inspect)
     rows += read_account_checks(inspect)
+    rows += runner_checks(inspect)
     user = gateway_user()
     rows.append((bool(user) and user != "root", f"gateway 실행 계정 {user or '알 수 없음'}(root 아님)"))
     rows.append((same_config(ROOT / "hermes" / "config.yaml", DATA / "config.yaml", profile),

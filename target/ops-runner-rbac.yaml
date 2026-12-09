@@ -1,0 +1,112 @@
+# 실행 러너 계정(3단계-1, 설계 R1·A0). 러너 컨테이너만 이 계정의 토큰을 받는다(Hermes에는 없음).
+# - dev-wait: 기다리기·확인만(읽기). Argo CD 앱 상태와 앱 namespace의 배포 상태를 본다.
+# - dev-act: 조치. 3단계-1에서는 api 재시작(Deployment patch)까지만 준다. 단계 4~6에서 playbook이 늘 때 규칙을 더한다.
+# 토큰은 runner/launcher.py가 러너 하나마다 24시간짜리로 발급해 그 러너 폴더(0600)에만 둔다.
+# Hermes의 읽기 계정(ops-agent-read)은 이 namespace의 토큰을 만들거나 Secret을 읽을 수 없다(bin/check-boundary.py가 확인).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ops-runner
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ops-run-dev-wait
+  namespace: ops-runner
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ops-run-dev-act
+  namespace: ops-runner
+automountServiceAccountToken: false
+---
+# 읽기(두 러너 공통): 앱 namespace의 배포 상태
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ops-run-read
+  namespace: url-shortener
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints, events]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ops-run-read
+  namespace: url-shortener
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ops-run-read
+subjects:
+  - kind: ServiceAccount
+    name: ops-run-dev-wait
+    namespace: ops-runner
+  - kind: ServiceAccount
+    name: ops-run-dev-act
+    namespace: ops-runner
+---
+# Argo CD 앱 상태 읽기(Synced·Healthy·진행 중 작업 확인). 앱 이름을 고정한다.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ops-run-argocd-read
+  namespace: argocd
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    resourceNames: [url-shortener]
+    verbs: [get, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ops-run-argocd-read
+  namespace: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ops-run-argocd-read
+subjects:
+  - kind: ServiceAccount
+    name: ops-run-dev-wait
+    namespace: ops-runner
+  - kind: ServiceAccount
+    name: ops-run-dev-act
+    namespace: ops-runner
+---
+# 조치(dev-act만): api 재시작. 이름을 고정하고 patch만 준다(삭제·생성·스케일 없음).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ops-run-act
+  namespace: url-shortener
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [url-shortener-api]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ops-run-act
+  namespace: url-shortener
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ops-run-act
+subjects:
+  - kind: ServiceAccount
+    name: ops-run-dev-act
+    namespace: ops-runner

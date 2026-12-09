@@ -1,4 +1,4 @@
-"""GitHub App 5개(2단계-2의 4개 + 2단계-8-6 ops-approval)의 역할·권한·설치 저장소 정의와 공통 함수.
+"""GitHub App 6개(2단계-2의 4개 + 2단계-8-6 ops-approval + 3단계-1 ops-runner)의 역할·권한·설치 저장소 정의와 공통 함수.
 
 설계(25-items-repo)의 권한표를 코드로 고정한다. 생성 도우미(bin/app-manifests.py)와 점검(bin/check-apps.py)이 같은 표를 쓴다.
 개인 키와 토큰은 읽기만 하고 출력하지 않는다. 키 위치: ~/.local/share/ops-agent/github-apps/<역할>/key.pem(0600, 폴더 0700)
@@ -61,7 +61,15 @@ ROLES: Dict[str, Dict] = {
         "repos": [PLATFORM],
         "holder": "ops-exec 저장소 secret OPS_APPROVAL_PRIVATE_KEY(Mac 사본 없음, Hermes에는 두지 않음)",
     },
+    "ops-runner": {
+        "name": "url-shortener-ops-runner",
+        "purpose": "러너 시작기가 job 하나짜리 러너(JIT)를 등록·정리한다(3단계-1). 저장소·코드·workflow는 못 본다",
+        "permissions": {"organization_self_hosted_runners": "write", "metadata": "read"},
+        "repos": [OPS_EXEC],
+        "holder": "Mac 러너 시작기(runner/launcher.py)만. Hermes와 러너 컨테이너에는 두지 않음",
+    },
 }
+RUNNER_PERMS = {"organization_self_hosted_runners": "write", "metadata": "read"}
 WRITE_FORBIDDEN_ON_OPS_EXEC = ("contents", "workflows", "administration", "secrets", "environments")
 
 
@@ -98,6 +106,11 @@ def policy_problems(roles: Dict[str, Dict] = ROLES) -> List[str]:
             out.append(f"{role}: metadata:read 필요")
     if "ops-approval" in roles and roles["ops-approval"]["permissions"] != {"statuses": "write", "metadata": "read"}:
         out.append("ops-approval: statuses:write·metadata:read만이어야 함(상태 위조 말고는 할 수 있는 것이 없게)")
+    if "ops-runner" in roles and roles["ops-runner"]["permissions"] != RUNNER_PERMS:
+        out.append("ops-runner: organization_self_hosted_runners:write·metadata:read만이어야 함(저장소 관리 권한 금지)")
+    for role, r in roles.items():
+        if role != "ops-runner" and "organization_self_hosted_runners" in r["permissions"]:
+            out.append(f"{role}: 러너 등록 권한은 ops-runner만")
     hp = roles["hermes-pr"]["permissions"]
     if hp.get("issues") or roles["hermes-pr"]["repos"] != [PLATFORM]:
         out.append("hermes-pr: platform 한 곳, Issue 권한 없음이어야 함")
