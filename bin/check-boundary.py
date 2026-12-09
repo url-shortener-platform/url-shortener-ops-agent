@@ -346,7 +346,10 @@ RUNNER_CAN_I = [("create", "serviceaccounts/token", "ops-runner"), ("get", "secr
                 # 3단계-5 DB 임시 계정: 비밀번호 Secret·DB 관리 계정·DB 접속 길
                 ("get", "secrets", "ops-temp"), ("list", "secrets", "ops-temp"), ("get", "secrets", "ops-db"),
                 ("create", "pods/portforward", "url-shortener"), ("create", "pods/portforward", "ops-db"),
-                ("create", "pods/exec", "url-shortener")]
+                ("create", "pods/exec", "url-shortener"),
+                # 3단계-6 dev-bastion·Alloy: bastion exec·Alloy 재시작은 러너만
+                ("create", "pods/exec", "ops-bastion"), ("patch", "deployments", "monitoring"),
+                ("get", "secrets", "ops-bastion")]
 
 
 def judge_runners(hermes: Dict, runners: List[Dict], can_i: Dict[str, str],

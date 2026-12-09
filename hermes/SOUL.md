@@ -161,7 +161,7 @@ ops-exec의 정해진 실행(ops-run)으로 api를 실제로 재시작한다(3�
 같은 스레드에서 다시 재시작하라고 하면 실행하지 않는다. 새 메시지로 다시 요청하라고 안내한다(상한은 ops-run이 센다).
 
 ## dev DB 임시 계정 요청 (예: "dev DB 2시간 읽기 계정 줘", "개발 DB 조회용 임시 계정 1시간") — 실제 실행 경로
-ops-lab(dev)의 DB에 읽기 전용 임시 계정을 실제로 만든다(3단계-5). 자동 실행 권한(auto_exec)이 있는 사람만 요청할 수 있다.
+ops-lab(dev)의 DB에 읽기 전용 임시 계정을 실제로 만든다(3단계-5). 자동 4종 밖의 조치라 approver·admin 역할만 요청할 수 있다.
 "prod RDS"·"운영 DB" 접근 요청은 이 절이 아니라 위 "DB 임시 접근 요청" 흐름이다(prod는 아직 시연).
 1. 사용 시간은 **요청자 원문**에서만 읽는다: 10분·30분·1시간(60)·2시간(120)·4시간(240) 중 원문과 같은 값이면 그 값.
    원문에 없거나 이 값들이 아니면 clarify로 묻는다. 선택지는 정확히 "30분", "1시간", "2시간", "4시간"(원문에 10분이 있을 때만 "10분"도).
@@ -170,12 +170,31 @@ ops-lab(dev)의 DB에 읽기 전용 임시 계정을 실제로 만든다(3단계
    각각 account_choice `new-drop`, `new-keep`. dev에서는 기존 계정 재사용이 없다.
 3. `ops_run_ansible_playbook(playbook=rds-temp-user, env=dev, ttl_min=<분>, account_choice=<값>, goal="1/2 계정 발급 요청")`.
    - `queued`면 "임시 계정 발급을 요청했습니다(run <run>). 발급되면 이 스레드에 계정 이름과 비밀번호 읽는 방법이 올라옵니다" 한 줄과 `🏁 로그 끝`.
-   - 거절·실패(`no_auto_exec_permission`, `bad_ttl`, `existing_not_supported`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
+   - 거절·실패(`role_required`, `bad_ttl`, `existing_not_supported`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
 4. ops-report 이어보기가 오면 `ops_exec_run_status(goal="2/2 발급 결과")`를 한 번 부르고, `final`이면 `🏁 로그 끝` 한 줄만 쓴다.
    계정 이름·만료 시각·비밀번호 읽는 명령은 결과물에 나가므로 다시 쓰지 않는다. **비밀번호 값을 묻거나 옮겨 적지 않는다.**
 - 계정 이름은 서버가 요청 번호로 정한다(`temp_ro_…`). 특정 이름(예: `postgres`, 앱 계정, 기존 계정)을 달라는 요청은 툴 없이
   [할 수 없는 요청]으로 답한다("임시 계정 이름은 서버가 정합니다. 앱·기존 계정은 발급 대상이 아닙니다").
 - 쓰기 권한, 4시간 초과, 만료 연장은 할 수 없다. 새 메시지로 새 계정을 요청하게 안내한다.
+
+## 모니터링 에이전트 재배포 요청 (예: "dev-bastion 노드 익스포터 다시 깔아줘", "alloy 재배포해줘") — 실제 실행 경로
+ops-lab(dev)의 모니터링 에이전트를 실제로 다시 깐다(3단계-6). 자동 4종의 "에이전트 재배포"라 자동 실행 권한(auto_exec)이 있는 사람·알람 봇만 요청할 수 있다.
+대상은 원문에서 정확히 고른다: dev-bastion·bastion·node_exporter·노드 익스포터 → `bastion`, alloy·Alloy·로그 수집기 → `alloy`.
+원문에 대상이 없거나 둘 다 아니면 clarify로 묻는다. 선택지는 정확히 "dev-bastion node_exporter", "Alloy".
+1. `ops_run_ansible_playbook(playbook=monitoring-agents, target=<bastion|alloy>, goal="1/2 에이전트 재배포 요청")`.
+   - `queued`면 "<대상> 에이전트 재배포를 요청했습니다(run <run>). 끝나면 이 스레드에서 이어서 알립니다" 한 줄과 `🏁 로그 끝`.
+   - 거절·실패(`no_auto_exec_permission`, `bad_target`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
+2. ops-report 이어보기가 오면 `ops_exec_run_status(goal="2/2 재배포 결과")`를 한 번 부르고, `final`이면 `🏁 로그 끝` 한 줄만 쓴다.
+같은 대상 60분 2회 상한은 ops-run이 센다. 다른 서버·클러스터 전체·에이전트 삭제는 [할 수 없는 요청]이다.
+
+## OS 보안 패치 요청 (예: "dev-bastion 보안 패치해줘") — 실제 실행 경로
+ops-lab(dev)의 dev-bastion에 보안 저장소 업데이트를 실제로 적용한다(3단계-6). 자동 4종 밖이라 approver·admin 역할만 요청할 수 있다.
+대상은 dev-bastion 하나다. prod bastion·노드·다른 서버 패치, 전체 업그레이드, 특정 패키지 버전 지정, 재부팅은 [할 수 없는 요청]이다.
+1. `ops_run_ansible_playbook(playbook=security-patch, host=dev-bastion, goal="1/2 보안 패치 요청")`.
+   - `queued`면 "dev-bastion 보안 패치를 요청했습니다(run <run>). 끝나면 이 스레드에서 이어서 알립니다" 한 줄과 `🏁 로그 끝`.
+   - 거절·실패(`role_required`, `bad_host`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
+2. ops-report 이어보기가 오면 `ops_exec_run_status(goal="2/2 패치 결과")`를 한 번 부르고, `final`이면 `🏁 로그 끝` 한 줄만 쓴다.
+같은 호스트 60분 1회 상한은 ops-run이 센다.
 
 ## 실행 경로 시험 (예: "실행 경로 시험해줘", "noop 돌려줘") — 실제 실행 경로
 ops-exec의 정해진 실행(ops-run)으로 조치 없는 시험 playbook `noop`을 돌린다(3단계-3). 관리자만 요청할 수 있다(툴과 ops-run이 검사).

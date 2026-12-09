@@ -447,9 +447,13 @@ TOOLS = [
         required=("target", "goal")), aws_get_service, "⚙️"),
     ("ops_run_ansible_playbook", _schema(
         "ops_run_ansible_playbook",
-        "정해진 playbook 실행을 요청한다. noop·rolling-restart·rds-temp-user(env=dev)는 실제 실행 경로(ops-exec ops-run)로, 나머지는 아직 가짜로 돈다. "
+        "정해진 playbook 실행을 요청한다. noop·rolling-restart·monitoring-agents·security-patch·rds-temp-user(env=dev)는 실제 실행 경로(ops-exec ops-run)로, 나머지는 아직 가짜로 돈다. "
         "IP 인자는 없다. 접속 IP는 서버가 요청자 원문에서 직접 읽는다.",
-        {"playbook": {"type": "string", "enum": ["register-access-ip", "rds-temp-user", "rolling-restart", "noop"]},
+        {"playbook": {"type": "string", "enum": ["register-access-ip", "rds-temp-user", "rolling-restart",
+                                                  "monitoring-agents", "security-patch", "noop"]},
+         "target": {"type": "string", "enum": list(exectools.AGENT_TARGETS),
+                    "description": "monitoring-agents만: bastion = dev-bastion node_exporter, alloy = Alloy(로그 수집)"},
+         "host": {"type": "string", "enum": list(exectools.PATCH_HOSTS), "description": "security-patch만"},
          "alias": {"type": "string", "enum": [ALIAS]},
          "env": {"type": "string", "enum": ["dev", "prod"],
                  "description": "rds-temp-user만: dev = ops-lab DB 실제 임시 계정(3단계-5), prod 또는 생략 = prod RDS 접근 흐름(가짜)"},

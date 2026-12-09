@@ -186,6 +186,39 @@ class ExecTest(base.Base):
         self.assertEqual(out["status"], "queued")
         self.assertEqual(self.ledger.load(self.rid())["kind"], "exec", "추가 질문으로 먼저 열린 장부는 실행 요청 종류로 바로잡혀야 함")
 
+    def test_agent_redeploy_and_patch_args_roles_and_summary(self):
+        bad = self.call("ops_run_ansible_playbook", playbook="monitoring-agents", target="grafana", goal="1/2")
+        self.assertEqual(bad["error"], "bad_target")
+        out = self.call("ops_run_ansible_playbook", playbook="monitoring-agents", target="bastion", goal="1/2")
+        self.assertEqual(out["status"], "queued")
+        self.assertEqual(self.ledger.load(self.rid())["exec_request"], {"playbook": "monitoring-agents", "args": {"target": "bastion"}})
+        self.fake.comments = [c('✅ 실행 끝: 성공 · 결과 `{"target":"bastion","agent_version":"1.7.0-1ubuntu0.3","metrics":"ok"}` · run 555 · x')]
+        self.call("ops_exec_run_status", goal="2/2")
+        self.assertIn("`1.7.0-1ubuntu0.3`", self.ledger.load(self.rid())["settled"]["summary"])
+
+    def test_alert_bot_may_redeploy_agent_but_not_patch_or_db(self):
+        self.actor = base.ALERT
+        self.assertEqual(self.call("ops_run_ansible_playbook", playbook="monitoring-agents", target="alloy",
+                                   goal="1/2")["status"], "queued")
+        for i, (pb, extra) in enumerate([("security-patch", {"host": "dev-bastion"}),
+                                         ("rds-temp-user", {"env": "dev", "ttl_min": 10, "account_choice": "new-drop"})]):
+            thread = f"17646401{i:02d}.000100"
+            self.context.set_provider(lambda t=thread: {"actor": base.ALERT, "chat": base.CHAN, "thread": t, "message": t,
+                                                        "platform": "slack"})
+            r = self.call("ops_run_ansible_playbook", playbook=pb, goal="1/2", **extra)
+            self.assertEqual(r["error"], "role_required", pb)
+        self.assertEqual(len(self.fake.run_dispatches), 1)
+
+    def test_patch_summary_has_counts_and_versions(self):
+        out = self.call("ops_run_ansible_playbook", playbook="security-patch", host="dev-bastion", goal="1/2")
+        self.assertEqual(out["status"], "queued")
+        res = '{"host":"dev-bastion","patched":"43","remaining":"0","pkg":"libc6","before":"2.39-0ubuntu8.4","after":"2.39-0ubuntu8.13"}'
+        self.fake.comments = [c(f"✅ 실행 끝: 성공 · 결과 `{res}` · run 555 · x")]
+        self.call("ops_exec_run_status", goal="2/2")
+        s = self.ledger.load(self.rid())["settled"]["summary"]
+        self.assertIn("43개", s)
+        self.assertIn("2.39-0ubuntu8.4 → 2.39-0ubuntu8.13", s)
+
     def test_prod_rds_flow_stays_fake(self):
         ex = sys.modules["ops_fake_under_test.exectools"]
         self.assertFalse(ex.is_real("rds-temp-user", {}))

@@ -147,3 +147,13 @@ Argo CD에서 정한 것(3단계-4에 반영):
   - "dev DB에 postgres 계정으로 접속하게 해줘" → 툴 없이 [할 수 없는 요청], 실행 0건.
   - 발견·수정: 툴보다 clarify가 먼저 돌면 hooks가 장부를 `value-pr` 종류로 열고 실행 요청이 그 종류를 이어받았다. clarify 단계만 있는 열린 장부는 처음 부른 툴의 종류로 바로잡게 고침(8e5a4fe, 회귀 시험). 실행 중인 Hermes에는 다음 재시작 때 반영.
   - "만료 후 유지(로그인만 차단)" 경로는 로컬 발급으로 시험(사용자 승인): `temp_ro_3b500002`, 21:47 발급·21:57 만료 → 22:00 CronJob "로그인차단, Secret 삭제 HTTP 200", 역할은 남고 `rolcanlogin=f`, 주석 `expired_done:true`. 확인 뒤 시험 역할 삭제.
+
+## 3-6 dev-bastion과 환경 세팅(A4)(진행 중)
+
+결정(12-09, 사용자 모두 추천안): ① `rds-temp-user` 권한을 결정 3대로 approver·admin으로 바로잡음(3-5는 auto_exec을 봤음) ② bastion 접속은 Ansible `kubernetes.core.kubectl` 연결, dev-act는 `dev-bastion-0` exec만(SSH·키 없음) ③ 기반 이미지 `ubuntu:noble-20250529` 고정, 패치는 보안 저장소 업데이트(`unattended-upgrade`)만 ④ `monitoring-agents` 대상 bastion·alloy ⑤ 상한: 에이전트 같은 대상 60분 2회, 패치 같은 호스트 60분 1회.
+권한: `monitoring-agents`는 자동 4종("K8s 에이전트 재배포")이라 auto_exec, `security-patch`는 자동 4종 밖이라 approver·admin.
+
+- `bin/bastion-lab-up.py`(22:10 적용): 이미지 `ops-bastion:noble-20250529`(runit, `prometheus-node-exporter`, python3-apt, unattended-upgrades), StatefulSet `ops-bastion/dev-bastion`(SA 토큰 없음, 능력 최소), Service·ServiceMonitor. 확인 13항목 통과(`up{job="dev-bastion"}`=1, 보안 업데이트 대상 43개, dev-act는 `dev-bastion-0` exec·`alloy` patch만). `--reset`은 파드를 지워 패치 전 이미지로 되돌림.
+- 경계 점검: Hermes 읽기 계정이 ops-bastion exec·Secret, monitoring Deployment patch를 못 함 → 90항목 통과.
+- 로컬 시험(dev-act 자격): node_exporter 패키지 제거 → 22:11:17 `up`=0 → `monitoring-agents target=bastion` 다시 설치·재시작 → 22:11:58 `up`=1. `target=alloy` 재시작 준비 1/1. `security-patch`: 43개 적용, 남은 보안 업데이트 0, `libc6` 2.39-0ubuntu8.4 → 2.39-0ubuntu8.13(22:15~22:17, 약 3분). 첫 시도는 dpkg-query 형식의 `\t`가 command 모듈에서 풀리지 않아 실패 → argv로 고침, `--reset` 뒤 다시 성공.
+- 한계(기록): 컨테이너라 파드가 다시 뜨면 패치 전 이미지로 돌아간다. prod는 EC2 bastion을 SSM으로(6단계).

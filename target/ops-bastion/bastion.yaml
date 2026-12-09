@@ -1,0 +1,54 @@
+# dev-bastion(3단계-6, A4). ops-bastion namespace의 파드 하나. 서비스 계정 토큰을 붙이지 않는다.
+# Prometheus(kps)가 ServiceMonitor로 node_exporter(:9100)를 긁는다. up{job="dev-bastion"}이 끝 기준이다.
+apiVersion: v1
+kind: Namespace
+metadata: {name: ops-bastion}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: dev-bastion, namespace: ops-bastion}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: dev-bastion, namespace: ops-bastion, labels: {app: dev-bastion}}
+spec:
+  serviceName: dev-bastion
+  replicas: 1
+  selector: {matchLabels: {app: dev-bastion}}
+  template:
+    metadata: {labels: {app: dev-bastion}}
+    spec:
+      serviceAccountName: dev-bastion
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: bastion
+          image: ops-bastion:noble-20250529
+          imagePullPolicy: Never
+          ports: [{name: metrics, containerPort: 9100}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETUID, SETGID, KILL]
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: dev-bastion, namespace: ops-bastion, labels: {app: dev-bastion}}
+spec:
+  clusterIP: None
+  selector: {app: dev-bastion}
+  ports: [{name: metrics, port: 9100, targetPort: metrics}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: dev-bastion, namespace: ops-bastion}
+spec:
+  jobLabel: app
+  selector: {matchLabels: {app: dev-bastion}}
+  endpoints: [{port: metrics, interval: 15s}]

@@ -1,0 +1,6 @@
+#!/bin/sh
+# runit 서비스: node_exporter. 패키지가 지워졌으면 5초마다 다시 본다(monitoring-agents가 다시 깔면 살아난다).
+exec 2>&1
+[ -x /usr/bin/prometheus-node-exporter ] || { echo "node_exporter 없음"; sleep 5; exit 1; }
+exec /usr/bin/prometheus-node-exporter --web.listen-address=:9100 --collector.disable-defaults \
+  --collector.cpu --collector.meminfo --collector.loadavg --collector.filesystem --collector.uname --collector.os --collector.time

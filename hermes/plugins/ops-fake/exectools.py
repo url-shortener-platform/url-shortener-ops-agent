@@ -26,9 +26,14 @@ PLAYBOOKS: Dict[str, Dict[str, Any]] = {
     "noop": {"roles": ["admin"], "title": "실행 경로 시험(noop)", "args": {}},
     # 결정 4 자동 실행(A1, 3단계-4). 같은 대상 60분 2회 상한은 ops-run이 실행 장부로 센다(정본 하나)
     "rolling-restart": {"roles": ["auto_exec"], "title": "api 재시작", "args": {"target": "api"}},
-    # 결정 4 자동 실행(A3, 3단계-5). dev(ops-lab) DB만. 인자는 툴 입력에서 허용 값만 받는다(build_args)
-    "rds-temp-user": {"roles": ["auto_exec"], "title": "dev DB 읽기 전용 임시 계정", "args": None},
+    # A3(3단계-5). dev(ops-lab) DB만. 자동 4종 밖이라 approver·admin만(결정 3). 인자는 툴 입력에서 허용 값만 받는다(build_args)
+    "rds-temp-user": {"roles": ["approver", "admin"], "title": "dev DB 읽기 전용 임시 계정", "args": None},
+    # A4(3단계-6). 에이전트 재배포는 결정 4 자동 4종("K8s 에이전트 재배포"), OS 패치는 자동 4종 밖(결정 3)
+    "monitoring-agents": {"roles": ["auto_exec"], "title": "모니터링 에이전트 재배포", "args": None},
+    "security-patch": {"roles": ["approver", "admin"], "title": "dev-bastion 보안 패치", "args": None},
 }
+AGENT_TARGETS = ("bastion", "alloy")
+PATCH_HOSTS = ("dev-bastion",)
 TTL_CHOICES = (10, 30, 60, 120, 240)
 ON_EXPIRE = {"new-drop": "drop", "new-keep": "nologin"}
 
@@ -57,6 +62,17 @@ def build_args(playbook: str, tool_args: Dict[str, Any]) -> Tuple[Optional[Dict[
     entry = PLAYBOOKS[playbook]
     if entry["args"] is not None:
         return dict(entry["args"]), None
+    if playbook == "monitoring-agents":
+        target = tool_args.get("target")
+        if target not in AGENT_TARGETS:
+            return None, _err("bad_target", "에이전트 재배포 대상은 bastion(dev-bastion node_exporter) 또는 alloy만. 실행 0건",
+                              allowed=list(AGENT_TARGETS))
+        return {"target": target}, None
+    if playbook == "security-patch":
+        host = tool_args.get("host")
+        if host not in PATCH_HOSTS:
+            return None, _err("bad_host", "보안 패치 대상은 dev-bastion만(dev). 실행 0건", allowed=list(PATCH_HOSTS))
+        return {"host": host}, None
     try:
         ttl = int(tool_args.get("ttl_min"))
     except (TypeError, ValueError):
@@ -209,6 +225,15 @@ def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
                 f"비밀번호: `kubectl --context ops-lab -n ops-temp get secret {res['secret']} -o jsonpath='{{.data.password}}' | base64 -d` "
                 f"· 접속: `kubectl --context ops-lab -n url-shortener port-forward svc/url-shortener-postgres-svc 5432` 뒤 "
                 f"`psql -h 127.0.0.1 -U {res['account']} -d postgres` — run {run}")
+    if playbook == "monitoring-agents" and res.get("target") == "bastion":
+        return (f"✅ {title}: dev-bastion node_exporter `{res.get('agent_version', '?')}` 다시 설치·재시작, 지표 확인 — run {run}. "
+                f"수집 회복은 Prometheus `up{{job=\"dev-bastion\"}}`로 확인")
+    if playbook == "monitoring-agents" and res.get("target") == "alloy":
+        return f"✅ {title}: Alloy 재시작, 새 파드 준비 — run {run}"
+    if playbook == "security-patch" and res.get("patched"):
+        rep = (f" (예: `{res['pkg']}` {res.get('before', '?')} → {res.get('after', '?')})" if res.get("pkg") else "")
+        return (f"✅ {title}: 보안 업데이트 {res['patched']}개 적용, 남은 보안 업데이트 {res.get('remaining', '?')}개{rep}. "
+                f"재부팅 없음. 컨테이너라 파드가 다시 뜨면 패치 전 이미지로 돌아감 — run {run}")
     return f"✅ {title} 완료 — run {run}"
 
 

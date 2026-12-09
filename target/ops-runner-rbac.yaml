@@ -1,6 +1,6 @@
 # 실행 러너 계정(3단계-1, 설계 R1·A0). 러너 컨테이너만 이 계정의 토큰을 받는다(Hermes에는 없음).
 # - dev-wait: 기다리기·확인만(읽기). Argo CD 앱 상태와 앱 namespace의 배포 상태를 본다.
-# - dev-act: 조치. api 재시작(Deployment patch, 3단계-1·4)과 DB 임시 계정(3단계-5, 맨 아래). 단계 6에서 playbook이 늘 때 규칙을 더한다.
+# - dev-act: 조치. api 재시작(Deployment patch, 3단계-1·4), DB 임시 계정(3단계-5), dev-bastion·Alloy(3단계-6, 맨 아래).
 # 토큰은 runner/launcher.py가 러너 하나마다 24시간짜리로 발급해 그 러너 폴더(0600)에만 둔다.
 # Hermes의 읽기 계정(ops-agent-read)은 이 namespace의 토큰을 만들거나 Secret을 읽을 수 없다(bin/check-boundary.py가 확인).
 apiVersion: v1
@@ -171,4 +171,36 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: {name: ops-run-temp-secret, namespace: ops-temp}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ops-run-temp-secret}
+subjects: [{kind: ServiceAccount, name: ops-run-dev-act, namespace: ops-runner}]
+---
+# ---------- 3단계-6 dev-bastion과 환경 세팅(A4), dev-act만 ----------
+# bastion에는 파드 하나(dev-bastion-0)에 대한 exec로만 닿는다(Ansible kubernetes.core.kubectl 연결, SSH·키 없음).
+# Alloy 재배포는 Deployment alloy 하나의 patch만(삭제·생성·스케일 없음). 진행 확인은 읽기만.
+apiVersion: v1
+kind: Namespace
+metadata: {name: ops-bastion}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ops-run-bastion, namespace: ops-bastion}
+rules:
+  - {apiGroups: [""], resources: [pods], resourceNames: [dev-bastion-0], verbs: [get]}
+  - {apiGroups: [""], resources: [pods/exec], resourceNames: [dev-bastion-0], verbs: [create, get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ops-run-bastion, namespace: ops-bastion}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ops-run-bastion}
+subjects: [{kind: ServiceAccount, name: ops-run-dev-act, namespace: ops-runner}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ops-run-alloy, namespace: monitoring}
+rules:
+  - {apiGroups: [apps], resources: [deployments], resourceNames: [alloy], verbs: [get, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ops-run-alloy, namespace: monitoring}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ops-run-alloy}
 subjects: [{kind: ServiceAccount, name: ops-run-dev-act, namespace: ops-runner}]
