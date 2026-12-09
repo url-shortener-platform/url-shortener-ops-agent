@@ -151,5 +151,36 @@ class ContainerTest(unittest.TestCase):
         self.assertFalse(cb.same_config(d / "a.yaml", d / "f.yaml"), "Hermes 관리 키가 아닌 변경은 잡아야 함")
 
 
+PLUGINS = """⚠ install out of sync
+┏━━━━━━┳━━━━━━┳━━━━━━┳━━━━━━┳━━━━━━┓
+┃ Name ┃ Status ┃ Version ┃ Description ┃ Source ┃
+│ browser-firecrawl │ enabled     │ 1.0.0 │ Firecrawl │ bundled │
+│                   │             │       │ backend.  │         │
+│ hermes-mobile-app-connector │ not enabled │ 2.0.3 │ Mobile │ catalog:official@49283ed8 │
+│ ops-fake │ enabled │ 0.1 │ 가짜 │ user │
+"""
+
+
+class PluginTest(unittest.TestCase):
+    """12-09 재부팅 뒤 Hermes가 카탈로그 기본 플러그인을 스스로 설치한 일."""
+    ENV = {"Config": {"Env": ["HERMES_DISABLE_LAZY_INSTALLS=1"]}}
+
+    def test_ok_when_catalog_plugin_installed_but_off(self):
+        p = cb.parse_plugins(PLUGINS)
+        self.assertEqual(p["hermes-mobile-app-connector"], (False, "catalog:official@49283ed8"))
+        self.assertTrue(all(ok for ok, _ in cb.judge_plugins(p, self.ENV)))
+
+    def test_enabled_catalog_plugin_fails(self):
+        p = cb.parse_plugins(PLUGINS.replace("│ not enabled │ 2.0.3", "│ enabled │ 2.0.3"))
+        bad = [m for ok, m in cb.judge_plugins(p, self.ENV) if not ok]
+        self.assertTrue(any("hermes-mobile-app-connector" in m for m in bad))
+
+    def test_lazy_installs_env_and_unreadable(self):
+        p = cb.parse_plugins(PLUGINS)
+        self.assertFalse(all(ok for ok, _ in cb.judge_plugins(p, {"Config": {"Env": []}})))
+        self.assertFalse(all(ok for ok, _ in cb.judge_plugins({}, self.ENV)))
+        self.assertFalse(all(ok for ok, _ in cb.judge_plugins(cb.parse_plugins(PLUGINS.replace("│ ops-fake │ enabled", "│ ops-fake │ not enabled")), self.ENV)))
+
+
 if __name__ == "__main__":
     unittest.main()

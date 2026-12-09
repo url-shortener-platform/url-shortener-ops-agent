@@ -46,7 +46,7 @@ fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   --env-file "$ENVF" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \
-  -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" \
+  -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" -e HERMES_DISABLE_LAZY_INSTALLS=1 \
   -v "$BASE/hermes-data:/opt/data" \
   -v "$PEOPLE_DIR:/opt/people:ro" -e OPS_PEOPLE_FILE=/opt/people/people.yaml \
   ${APP_ARGS[@]+"${APP_ARGS[@]}"} \

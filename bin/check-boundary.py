@@ -174,6 +174,30 @@ def same_config(repo: Path, data: Path, profile: Optional[str] = None) -> bool:
     return body(repo, profile) == body(data)
 
 
+def parse_plugins(text: str) -> Dict[str, Tuple[bool, str]]:
+    """`hermes plugins list` 표에서 이름 → (켜짐, 출처). 줄바꿈된 설명 줄(이름 칸이 빈 줄)은 건너뛴다."""
+    out: Dict[str, Tuple[bool, str]] = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.split("│")]
+        if len(cells) < 6 or not cells[1] or cells[1] == "Name":
+            continue
+        out[cells[1]] = (cells[2] == "enabled", cells[5])
+    return out
+
+
+def judge_plugins(plugins: Dict[str, Tuple[bool, str]], inspect: Dict) -> List[Tuple[bool, str]]:
+    """밖에서 받은 코드가 들어오지 않게(12-09 재부팅 뒤 카탈로그 기본 플러그인 자동 설치 발견).
+    번들(이미지에 든 것)이 아닌 플러그인은 ops-fake 하나만 켜져 있어야 한다."""
+    env = dict(e.split("=", 1) for e in ((inspect.get("Config") or {}).get("Env") or []) if "=" in e)
+    extra = sorted(n for n, (on, src) in plugins.items() if on and src != "bundled" and n != "ops-fake")
+    mine = plugins.get("ops-fake", (False, ""))[0]
+    return [
+        (env.get("HERMES_DISABLE_LAZY_INSTALLS") == "1", "Hermes 자동 설치 끔(HERMES_DISABLE_LAZY_INSTALLS=1)"),
+        (bool(plugins) and mine and not extra,
+         f"켜진 비번들 플러그인은 ops-fake 하나{'' if not extra else ' — 추가: ' + ','.join(extra)}"),
+    ]
+
+
 def judge_llm_key(inspect: Dict, profile: str) -> Tuple[bool, str]:
     """LLM 키는 고른 공급자 것 하나만(전환 뒤 예전 키가 남지 않게)."""
     names = {e.split("=", 1)[0] for e in ((inspect.get("Config") or {}).get("Env") or [])}
@@ -323,6 +347,9 @@ def main() -> int:
                     "HERMES_HOME=/opt/data /opt/hermes/.venv/bin/hermes tools list --platform slack"])
     rows += judge_toolsets(parse_toolsets(out) if code == 0 else {})
     rows += judge_container(inspect, DATA, APPS)
+    code, out = sh(["docker", "exec", NAME, "sh", "-c",
+                    "COLUMNS=250 HERMES_HOME=/opt/data /opt/hermes/.venv/bin/hermes plugins list"])
+    rows += judge_plugins(parse_plugins(out) if code == 0 else {}, inspect)
     profile = llm_profile.active()
     rows.append(judge_llm_key(inspect, profile))
     stray = stray_keys([DATA, BASE / "people"])

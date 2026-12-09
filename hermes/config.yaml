@@ -55,6 +55,10 @@ platforms:
 
 security:
   redact_secrets: true
+  # Hermes는 기본값(true)이면 시작할 때 공식 카탈로그의 "기본 플러그인"을 내려받아 설치하고, 필요한 패키지를 PyPI에서 받는다
+  # (v0.23.5 hermes_cli/default_plugins.py fetch_policy). 12-09 재부팅 뒤 hermes-mobile-app-connector가 이렇게 깔렸다(켜지지는 않음).
+  # 이 에이전트는 ops-fake 하나만 쓰므로 밖에서 코드를 받지 않게 끈다. run-hermes.sh의 HERMES_DISABLE_LAZY_INSTALLS=1과 같이 둔다.
+  allow_lazy_installs: false
 
 # 봇 반복 방지(v0.23.5 gateway/bot_loop_guard.py). 기본값은 "봇이 에이전트 답 뒤에 또 쓰면 답에 대한 답"으로 보고 끊고,
 # 사람 글 없이 봇 글 4개면 끊는다. 그러면 잇단 알람(alert-sender)의 두 번째부터 무시된다(12-03 원인 분석 평가에서 발견).
