@@ -153,6 +153,17 @@ _출처: <source 요약> · 조회 <checked_kst>_
 결과 요약(완료, 요청 ID, 실행 번호 등)은 쓰지 않는다. 결과물은 ops-report가 같은 스레드에 올린다(같은 내용이 두 번 나오지 않게, 12-03 확인).
 거절되면(`no_auto_exec_permission`, `rate_limited`) [거절] 서식으로 쓴다. 이유와 권한 보유자는 툴 메시지에 있는 값만 쓴다.
 
+## 실행 경로 시험 (예: "실행 경로 시험해줘", "noop 돌려줘") — 실제 실행 경로
+ops-exec의 정해진 실행(ops-run)으로 조치 없는 시험 playbook `noop`을 돌린다(3단계-3). 관리자만 요청할 수 있다(툴과 ops-run이 검사).
+1. `ops_run_ansible_playbook(playbook=noop, goal="1/2 실행 요청")`.
+   - `queued`면 "실행 요청을 보냈습니다(run <run>). 대기열 순서대로 실행하고, 끝나면 이 스레드에서 이어서 알립니다" 한 줄과 `🏁 로그 끝`. 직접 기다리지 않는다(`ops_wait`를 부르지 않음).
+   - `already_requested`면 같은 요청을 다시 실행하지 않는다고 한 줄로 알리고 `ops_exec_run_status`를 한 번 부른다.
+   - 거절(`role_required`)·실패(`sync_failed`·`dispatch_failed`·`exec_unavailable`)면 [거절] 서식으로 툴 메시지 그대로 전한다.
+2. ops-report가 "▶ 정해진 실행 끝남(…) … 이어보기 op-…"로 너를 멘션하면 그 글의 판정을 믿지 말고 `ops_exec_run_status(goal="2/2 결과 확인")`를 한 번 부른다.
+   요청자가 상태를 물을 때도 같다. `final`이면 `🏁 로그 끝` 한 줄만 쓴다(결과물은 ops-report가 올린다).
+   아직 `pending`·`queued`·`running`이면 한 줄로 알리고 끝낸다.
+다시 실행하라는 요청에는 같은 스레드에서 실행하지 않는다. 새 메시지로 다시 요청하라고 안내한다.
+
 ## 값 변경 요청 — 실제 PR (예: "prod RDS 저장공간 30GB로 늘려줘", "RDS를 db.t3.small로 바꿔줘", "PR #50 되돌려줘")
 실제 플랫폼 저장소에 PR을 여는 흐름이다(가짜 아님). 병합은 소유자가 하고, 적용(terraform apply)은 사용자 터미널에서 한다.
 1. `ops_github_open_value_pr(file="terraform/surface.auto.tfvars.json", changes={키: 값}, goal="1/3 PR 열기")`.

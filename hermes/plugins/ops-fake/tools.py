@@ -12,7 +12,7 @@ import os
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from . import context, guard, ledger, people, slackread, waits
+from . import context, exectools, guard, ledger, people, slackread, waits
 
 PR_CHECKS_PASS_S = 15     # PR을 연 뒤 검사가 통과하기까지
 PR_MERGED_S = 20          # 자동 병합까지
@@ -163,6 +163,8 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
     rid, ctx, err = _rid(args)
     if err:
         return err
+    if exectools.is_real(pb):  # 정해진 실행 경로(ops-exec ops-run.yml, 3단계-3)
+        return exectools.request(rid, ctx, pb, goal, _open)
     if pb == "rolling-restart":
         data, err = _open(rid, ctx, "restart")
         if err:
@@ -257,6 +259,13 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
         return _ok(request_id=rid, run=run, target="api", status="restarted")
 
     return _err("bad_playbook", "알 수 없는 playbook")
+
+
+def exec_run_status(args: Dict[str, Any], **_kw: Any) -> str:
+    rid, _ctx, err = _rid(args)
+    if err:
+        return err
+    return exectools.status(rid, args.get("goal", ""))
 
 
 # ---------- 3. ops_github_open_tfvars_pr ----------
@@ -463,12 +472,17 @@ TOOLS = [
         required=("target", "goal")), aws_get_service, "⚙️"),
     ("ops_run_ansible_playbook", _schema(
         "ops_run_ansible_playbook",
-        "정해진 playbook 실행을 요청한다(가짜). IP 인자는 없다. 접속 IP는 서버가 요청자 원문에서 직접 읽는다.",
-        {"playbook": {"type": "string", "enum": ["register-access-ip", "rds-temp-user", "rolling-restart"]},
+        "정해진 playbook 실행을 요청한다. noop은 실제 실행 경로(ops-exec ops-run, 조치 없음)로, 나머지는 아직 가짜로 돈다. "
+        "IP 인자는 없다. 접속 IP는 서버가 요청자 원문에서 직접 읽는다.",
+        {"playbook": {"type": "string", "enum": ["register-access-ip", "rds-temp-user", "rolling-restart", "noop"]},
          "alias": {"type": "string", "enum": [ALIAS]},
          "account_choice": {"type": "string", "enum": ["new-drop", "new-keep", "existing"],
                             "description": "new-drop: 새 계정·만료 후 삭제(권장), new-keep: 새 계정·만료 후 로그인만 차단, existing: 기존 유효 계정"}},
         required=("playbook", "goal")), run_playbook, "⚙️"),
+    ("ops_exec_run_status", _schema(
+        "ops_exec_run_status",
+        "이 스레드의 정해진 실행(ops-run) 결과를 읽는다. 끝났으면 요청을 닫는다. ops-report 이어보기를 받았거나 요청자가 상태를 물을 때 한 번만 부른다.",
+        {}), exec_run_status, "⚙️"),
     ("ops_github_open_tfvars_pr", _schema(
         "ops_github_open_tfvars_pr",
         "AI 수정 허용 설정 파일의 값 PR을 연다(가짜). 값은 별칭만 쓴다.",

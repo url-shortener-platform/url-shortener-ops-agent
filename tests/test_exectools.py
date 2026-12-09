@@ -1,0 +1,138 @@
+"""정해진 실행(exectools, 3단계-3) 시험. 네트워크 없이 hermes-exec 호출을 흉내 낸다."""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_ops_fake as base  # noqa: E402
+
+BOT = "github-actions[bot]"
+
+
+class FakeExec:
+    def __init__(self):
+        self.state_dispatches, self.run_dispatches = [], []
+        self.comments, self.issue = [], {"number": 77, "title": None}
+        self.run_status = 200
+
+    def api(self, method, path, body=None):
+        if method == "POST" and path.endswith("/actions/workflows/ops-state.yml/dispatches"):
+            self.state_dispatches.append(body)
+            return 204, None
+        if method == "POST" and path.endswith("/actions/workflows/ops-run.yml/dispatches"):
+            self.run_dispatches.append(body)
+            return self.run_status, ({"workflow_run_id": 555} if self.run_status == 200 else None)
+        if method == "POST" and path.endswith("/actions/workflows/ops-sweep.yml/dispatches"):
+            return 204, None
+        if method == "GET" and "/issues?" in path:
+            return 200, ([self.issue] if self.issue.get("title") and "page=1" in path else [])
+        if method == "GET" and path.endswith("/comments?per_page=100&page=1"):
+            return 200, list(self.comments)
+        if method == "GET" and "/comments?" in path:
+            return 200, []
+        raise AssertionError(f"모르는 호출 {method} {path}")
+
+
+def c(body, user=BOT):
+    return {"user": {"login": user}, "body": body}
+
+
+class ExecTest(base.Base):
+    def setUp(self):
+        super().setUp()
+        self.ss = sys.modules["ops_fake_under_test.statesync"]
+        self.gh = sys.modules["ops_fake_under_test.ghapp"]
+        self.fake = FakeExec()
+        self._saved = (self.gh.exec_api, os.environ.get("OPS_GITHUB_EXEC_DIR"))
+        self.gh.exec_api = self.fake.api
+        keydir = Path(tempfile.mkdtemp())
+        (keydir / "key.pem").write_text("x")
+        (keydir / "app.json").write_text("{}")
+        os.environ["OPS_GITHUB_EXEC_DIR"] = str(keydir)
+        self.ss._remote.update(at=0.0, items=[])
+        self.fake.issue["title"] = f"[요청] {self.rid()}"
+
+    def tearDown(self):
+        self.gh.exec_api = self._saved[0]
+        if self._saved[1] is None:
+            os.environ.pop("OPS_GITHUB_EXEC_DIR", None)
+        else:
+            os.environ["OPS_GITHUB_EXEC_DIR"] = self._saved[1]
+        super().tearDown()
+
+    def test_noop_sends_state_then_dispatches_with_that_version(self):
+        out = self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["status"], "queued")
+        self.assertEqual(out["run"], "555")
+        d = self.ledger.load(self.rid())
+        self.assertEqual(d["exec_request"], {"playbook": "noop", "args": {}})
+        self.assertEqual(len(self.fake.run_dispatches), 1)
+        inputs = self.fake.run_dispatches[0]["inputs"]
+        self.assertEqual(set(inputs), {"request_id", "version"}, "ops-run 입력은 요청 번호·버전뿐")
+        ver = int(inputs["version"])
+        self.assertGreaterEqual(self.ss.synced_version(self.rid()), ver, "ops-run을 부르기 전에 그 버전 사본을 보냈어야 함")
+        sent = [int(x["inputs"]["version"]) for x in self.fake.state_dispatches]
+        self.assertIn(ver, sent)
+        st = self.ss.snapshot(d)
+        self.assertEqual(st["exec_request"]["playbook"], "noop")
+
+    def test_second_call_does_not_dispatch_again(self):
+        self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")
+        out = self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")
+        self.assertEqual(out["status"], "already_requested")
+        self.assertEqual(len(self.fake.run_dispatches), 1)
+
+    def test_requester_without_role_is_refused_before_dispatch(self):
+        self.actor = base.B
+        out = self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")
+        self.assertEqual(out["error"], "role_required")
+        self.assertEqual(self.fake.run_dispatches, [])
+        self.assertEqual(self.ledger.load(self.rid())["settled"]["outcome"], "rejected")
+
+    def test_dispatch_failure_settles_failed(self):
+        self.fake.run_status = 403
+        out = self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")
+        self.assertEqual(out["error"], "dispatch_failed")
+        self.assertEqual(self.ledger.load(self.rid())["settled"]["outcome"], "failed")
+
+    def test_status_reads_only_this_runs_actions_comments(self):
+        self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")
+        self.fake.comments = [
+            c("<!-- ops-run-accept:555 -->⏳ 정해진 실행 접수: `noop` · run 555 · x"),
+            c("✅ 실행 끝: 성공 · run 5550 · x"),                 # 다른 run
+            c("✅ 실행 끝: 성공 · run 555 · x", user="someone"),  # 사람이 흉내 낸 댓글
+        ]
+        out = self.call("ops_exec_run_status", goal="2/2 결과")
+        self.assertEqual(out["status"], "queued")
+        self.assertNotEqual(self.ledger.load(self.rid())["state"], "settled")
+        self.fake.comments.append(c("<!-- ops-run-claim:555 -->▶️ 실행 시작: `noop` · run 555 · x"))
+        self.fake.comments.append(c("✅ 실행 끝: 성공 · run 555 · x"))
+        out = self.call("ops_exec_run_status", goal="2/2 결과")
+        self.assertEqual((out["status"], out["final"]), ("success", True))
+        d = self.ledger.load(self.rid())
+        self.assertEqual(d["settled"]["outcome"], "success")
+        self.assertIn("run 555", d["settled"]["summary"])
+        again = self.call("ops_exec_run_status", goal="2/2 결과")
+        self.assertTrue(again["final"])
+
+    def test_status_rejected_reason(self):
+        self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")
+        self.fake.comments = [c("🚫 조치 직전 검사에서 멈춤: 정지 표시가 켜져 있음(OPS_EXEC_STOP=1). 조치 0회 · run 555 · x")]
+        out = self.call("ops_exec_run_status", goal="2/2 결과")
+        self.assertEqual(out["status"], "rejected")
+        self.assertIn("정지 표시", out["reason"])
+        self.assertIn("정지 표시", self.ledger.load(self.rid())["settled"]["summary"])
+
+    def test_duplicate_note_is_not_a_rejection(self):
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        state, _ = ex.judge([c("🚫 조치 직전 검사에서 멈춤: 이미 실행한 요청(run 1). 조치 0회 · run 555 · x")], "555")
+        self.assertEqual(state, "pending")
+
+
+if __name__ == "__main__":
+    unittest.main()

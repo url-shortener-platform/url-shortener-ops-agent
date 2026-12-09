@@ -64,7 +64,7 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 
 | 경로 | 내용 |
 |---|---|
-| `hermes/plugins/ops-fake/` | 가짜 운영 툴(변경 흐름 시연)·취소 툴, 읽기 툴 6개(`readtools.py`), 안전 훅, 감사 기록 보내기, 로그 가림, 기다림·시간 초과 |
+| `hermes/plugins/ops-fake/` | 가짜 운영 툴(변경 흐름 시연)·취소 툴, 정해진 실행 툴(`exectools.py`: noop을 ops-exec `ops-run`으로, 결과 읽기 `ops_exec_run_status`, 3단계-3), 읽기 툴 6개(`readtools.py`), 안전 훅, 감사 기록 보내기, 로그 가림, 기다림·시간 초과 |
 | `hermes/config.yaml`, `hermes/SOUL.md` | Hermes 설정(툴셋 고정·API 서버 끔·봇 반복 방지 등), 에이전트 지시문(조회·알람·원인 분석 규칙) |
 | `sink/audit_sink.py` | 감사 기록기(표준 라이브러리만) |
 | `target/` | minikube 운영 대상 값: kube-prometheus-stack·Loki·Alloy·Redis·앱·읽기 계정 RBAC |

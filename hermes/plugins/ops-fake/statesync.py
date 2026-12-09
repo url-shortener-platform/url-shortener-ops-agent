@@ -54,7 +54,7 @@ def _person_key(slack_id: Optional[str]) -> Optional[str]:
 def snapshot(d: Dict[str, Any]) -> Dict[str, Any]:
     """Issue에 둘 칸만 고른다. 값은 장부 그대로이며 IP·비밀값은 장부에도 없다(그래도 IPv4 모양이면 뺀다)."""
     keep = ("id", "version", "kind", "state", "chat_id", "thread_ts", "created_at", "created_kst", "updated_at",
-            "settled", "asking", "sg_applied", "run")
+            "settled", "asking", "sg_applied", "run", "exec_request", "exec")
     st: Dict[str, Any] = {k: d[k] for k in keep if k in d}
     st["requester_key"] = _person_key(d.get("requester"))
     st["steps"] = [{k: s.get(k) for k in ("kst", "tool", "goal", "outcome")} for s in (d.get("steps") or [])[-40:]]

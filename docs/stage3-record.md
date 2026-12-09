@@ -70,7 +70,7 @@ Argo CD에서 정한 것(3단계-4에 반영):
 
 완료 기준: 같은 id 2회에 실행 1회, re-run 조치 0회, 동시 3건 모두 최종 종료, 정지 표시 켜면 조치 0회.
 
-- ops-exec PR 44: `ops-run.yml`(check → act(dev-act 러너, `queue: max`) → finish), `scripts/opsrun.py`, `playbooks/catalog.json`(noop 켬, rolling-restart는 3-4에서), `playbooks/noop.yml`(읽기만). 단위 시험 49건, PR CI 통과.
+- ops-exec PR 44: `ops-run.yml`(check → act(dev-act 러너, `queue: max`) → finish), `scripts/opsrun.py`, `playbooks/catalog.json`(noop 켬, rolling-restart는 3-4에서), `playbooks/noop.yml`(읽기만). 단위 시험 45건(ops-exec 전체, 12-09 18:5x 재계산: 처음 49건으로 잘못 적었음), PR CI 통과.
 - 실행 기록은 요청 Issue 본문이 아니라(ops-state가 Hermes 장부 사본으로 덮어씀) github-actions 댓글·라벨과 실행 장부 Issue에 둔다. 실행 표시는 github-actions 댓글만 센다.
 - 정지 표시 `OPS_EXEC_STOP`가 없으면 정지로 본다(fail-closed).
 - 시험 방법: hermes-exec App(Hermes와 같은 신원)으로 시험용 요청 Issue를 만들고 ops-run을 부른다. Slack 스레드는 A가 시작한 op-0ae124be의 것을 읽기만 한다(ops-run은 Slack에 쓰지 않음).
@@ -86,3 +86,11 @@ Argo CD에서 정한 것(3단계-4에 반영):
 
 판정: 완료 기준 4개 모두 충족. 남은 손질: 중복 호출이 멈춘 요청에 `ops-run-refused` 라벨이 성공 라벨과 함께 붙는다(#45). 실행 결과에는 영향이 없고, 3-3 PR에서 "이미 실행"은 라벨을 바꾸지 않게 고친다.
 실행 장부 Issue #50은 열어 둔다(시험 noop 기록 5건, noop은 상한이 없어 이후 판정에 영향 없음).
+
+## 3-3 Hermes 실제 실행 툴(진행 중)
+
+- ops-agent `hermes/plugins/ops-fake/exectools.py`: `ops_run_ansible_playbook(playbook=noop)`은 실제 경로로 간다. 장부에 `exec_request`를 적고 → 그 버전 사본을 요청 상태 Issue로 보낸 뒤(보낸 버전 확인) → hermes-exec App으로 `ops-run.yml`(입력: 요청 번호·버전)을 부른다. 같은 스레드에서 두 번 부르면 다시 부르지 않는다. 역할(noop은 admin)이 없으면 부르기 전에 거절한다.
+- 새 툴 `ops_exec_run_status`: 요청 Issue의 github-actions 댓글 중 이번 run 번호가 있는 것만 읽어 성공·실패·거절을 정하고 장부를 마감한다(사람·다른 run 댓글 무시, 중복 안내는 거절로 보지 않음).
+- 장부 사본에 `exec_request`·`exec` 칸 추가. SOUL.md "실행 경로 시험" 절.
+- ops-exec PR 51: finish job을 항상 돌려 결과 라벨·댓글 뒤 ops-report로 같은 스레드에 이어보기 알림(run마다 1회), 중복 호출은 라벨 없이 댓글만, 결과물의 `exec` 진행 줄.
+- 시험: ops-agent 185건(`test_exectools` 7건 추가), ops-exec 47건.

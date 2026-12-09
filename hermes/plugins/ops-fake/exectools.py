@@ -1,0 +1,182 @@
+"""정해진 실행(3단계-3, 설계 P3). 카탈로그 playbook을 ops-exec의 `ops-run.yml`로 실행한다.
+
+흐름
+1. `ops_run_ansible_playbook(playbook=<실제 경로 playbook>)`: 장부에 실행 요청(exec_request)을 적고, 그 버전의 장부 사본을
+   요청 상태 Issue로 보낸 뒤(statesync.send) hermes-exec App으로 `ops-run.yml`을 부른다. 입력은 요청 번호·장부 버전뿐이다.
+2. ops-run이 끝나면 ops-report가 같은 스레드에서 "▶ 정해진 실행 끝남(…) … 이어보기 op-…"로 에이전트를 부른다.
+3. `ops_exec_run_status`: 요청 상태 Issue에 github-actions가 남긴 댓글(이번 run 번호가 있는 것만)을 읽어 결과를 정하고,
+   끝났으면 장부를 마감한다. 결과물은 ops-state가 장부 사본으로 게시한다.
+
+이 모듈은 아무것도 직접 실행하지 않는다. hermes-exec 권한은 actions 쓰기·issues 읽기뿐이다.
+무엇을 실행할지는 ops-exec의 카탈로그가 정하고, 요청자·역할·정지 표시·중복·상한은 ops-run이 다시 검사한다.
+아래 PLAYBOOKS는 Slack에서 미리 거절하기 위한 사본이다(ops-run이 정본).
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import context, ghapp, ledger, people, statesync
+
+WORKFLOW = "ops-run.yml"
+BOT = "github-actions[bot]"
+# 실제 경로로 실행하는 playbook(ops-exec playbooks/catalog.json에서 켠 것). 나머지는 아직 가짜 경로다.
+PLAYBOOKS: Dict[str, Dict[str, Any]] = {
+    "noop": {"roles": ["admin"], "title": "실행 경로 시험(noop)", "args": {}},
+}
+
+
+def _ok(**kw: Any) -> str:
+    return json.dumps({"ok": True, **kw}, ensure_ascii=False)
+
+
+def _err(code: str, message: str, **kw: Any) -> str:
+    return json.dumps({"ok": False, "error": code, "message": message, **kw}, ensure_ascii=False)
+
+
+def _step(d: Dict[str, Any], tool: str, goal: str, outcome: str) -> None:
+    d.setdefault("steps", []).append({"kst": ledger.kst(), "tool": tool, "goal": goal, "outcome": outcome})
+
+
+def is_real(playbook: Optional[str]) -> bool:
+    return playbook in PLAYBOOKS
+
+
+# ---------- 1. 실행 요청 ----------
+def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_request) -> str:
+    entry = PLAYBOOKS[playbook]
+    if not ghapp.exec_available():
+        return _err("exec_unavailable", "실행 경로(hermes-exec 키)가 연결되지 않음. 실행 0건")
+    data = ledger.load(rid)
+    if data and data.get("exec"):
+        ex = data["exec"]
+        return _ok(request_id=rid, status="already_requested", run=ex.get("run"),
+                   note="이 스레드는 이미 실행을 요청했다. 같은 요청은 다시 실행하지 않는다. ops_exec_run_status로 결과를 볼 것")
+    data, err = open_request(rid, ctx, "exec")
+    if err:
+        return err
+    if data.get("state") == "settled":
+        return _err("settled", "이미 끝난 요청")
+    requester = data["requester"]
+    if not set(entry["roles"]) & set((people.find(requester) or {}).get("roles") or []):
+        names = ", ".join(people.label(p) for p in people.people()
+                          if p.get("kind") == "human" and set(entry["roles"]) & set(p.get("roles") or [])) or "없음"
+
+        def deny(d):
+            _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 거절: 역할 없음")
+            d["reject"] = {"reason": "role_required", "holders": names}
+            ledger.settle(d, "rejected", f"🚫 거절: {entry['title']} — {'·'.join(entry['roles'])} 역할만 요청할 수 있음")
+        ledger.update(rid, deny)
+        return _err("role_required", f"🚫 이 조치는 {'·'.join(entry['roles'])} 역할만 요청할 수 있습니다(권한 보유: {names}). 실행 0건.")
+
+    def put(d):
+        d["exec_request"] = {"playbook": playbook, "args": dict(entry["args"])}
+        d["state"] = "running"
+        _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 실행 요청")
+    ledger.update(rid, put)
+    version = int(ledger.load(rid).get("version") or 0)
+    sent = statesync.send(rid)
+    if statesync.synced_version(rid) < version:
+        ledger.update(rid, lambda d: (_step(d, "ops_run_ansible_playbook", goal, f"요청 상태 보내기 실패({sent})"),
+                                      ledger.settle(d, "failed", f"❌ 실패: {entry['title']} — 요청 상태를 ops-exec로 보내지 못함")))
+        return _err("sync_failed", f"요청 상태를 ops-exec로 보내지 못함({sent}). 실행 0건")
+    try:
+        code, body = ghapp.exec_api("POST", f"/repos/{{repo}}/actions/workflows/{WORKFLOW}/dispatches",
+                                    {"ref": "main", "inputs": {"request_id": rid, "version": str(version)},
+                                     "return_run_details": True})
+    except Exception as e:  # 네트워크·키 오류. 메시지에 토큰은 없다
+        code, body = 0, {"error": type(e).__name__}
+    run = (body or {}).get("workflow_run_id") if isinstance(body, dict) else None
+    if code not in (200, 204):
+        ledger.update(rid, lambda d: (_step(d, "ops_run_ansible_playbook", goal, f"ops-run 호출 실패(HTTP {code})"),
+                                      ledger.settle(d, "failed", f"❌ 실패: {entry['title']} — 실행 경로 호출 실패")))
+        return _err("dispatch_failed", f"ops-run을 부르지 못함(HTTP {code}). 실행 0건")
+
+    def mark(d):
+        d["exec"] = {"run": str(run) if run else None, "playbook": playbook, "version": version,
+                     "requested_kst": ledger.kst(), "result": None}
+        _step(d, "ops_run_ansible_playbook", goal, f"ops-run 접수(run {run})")
+    ledger.update(rid, mark)
+    return _ok(request_id=rid, status="queued", run=str(run) if run else None, playbook=playbook,
+               note="실행은 ops-exec 대기열에서 한 건씩 돈다. 끝나면 ops-report가 이 스레드에서 이어보기로 부른다. 직접 기다리지 않는다")
+
+
+# ---------- 2. 결과 읽기 ----------
+def _find_issue(rid: str) -> Optional[Dict[str, Any]]:
+    title, found = f"[요청] {rid}", []
+    for page in range(1, 6):
+        code, items = ghapp.exec_api("GET", f"/repos/{{repo}}/issues?labels=ops-request&state=all&per_page=100&page={page}")
+        if code != 200 or not items:
+            break
+        found += [it for it in items if it.get("title") == title and "pull_request" not in it]
+    return max(found, key=lambda it: it.get("number") or 0) if found else None
+
+
+def _comments(number: int) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for page in range(1, 6):
+        code, items = ghapp.exec_api("GET", f"/repos/{{repo}}/issues/{number}/comments?per_page=100&page={page}")
+        if code != 200 or not items:
+            break
+        out += items
+    return out
+
+
+def judge(comments: List[Dict[str, Any]], run: str) -> Tuple[str, Optional[str]]:
+    """이번 run의 github-actions 댓글만 본다(사람·다른 봇·다른 run 댓글은 무시). (상태, 이유)."""
+    tag = f"run {run}"
+    mine = [c.get("body") or "" for c in comments
+            if (c.get("user") or {}).get("login") == BOT and re.search(re.escape(tag) + r"(?!\d)", c.get("body") or "")]
+    text = "\n".join(mine)
+    if "실행 끝: 성공" in text:
+        return "success", None
+    m = re.search(r"실행 끝: 실패[^·\n]*", text)
+    if m:
+        return "failed", m.group(0)
+    for line in mine:
+        if "이미 실행한 요청" in line:
+            continue
+        m = re.search(r"(?:정해진 실행 거절|조치 직전 검사에서 멈춤|실행 전에 멈춤)[:(]\s*([^·\n]*)", line)
+        if m:
+            return "rejected", re.sub(r"\.\s*조치 0회\.?$", "", m.group(1).strip()).strip(" .")
+    if "ops-run-claim" in text or "실행 시작" in text:
+        return "running", None
+    if "ops-run-accept" in text or "접수" in text:
+        return "queued", None
+    return "pending", None
+
+
+def status(rid: str, goal: str) -> str:
+    data = ledger.load(rid)
+    if not data or not data.get("exec"):
+        return _err("no_exec", "이 스레드에는 정해진 실행 요청이 없음")
+    ex = data["exec"]
+    if data.get("state") == "settled":
+        return _ok(request_id=rid, status=ex.get("result") or (data.get("settled") or {}).get("outcome"),
+                   run=ex.get("run"), final=True, note="이미 끝난 요청. 🏁 로그 끝 한 줄만 쓸 것")
+    if not ex.get("run"):
+        return _err("no_run", "실행 번호를 모름(호출 응답에 없었음). 사람이 ops-exec Actions에서 확인해야 함")
+    issue = _find_issue(rid)
+    if not issue:
+        return _ok(request_id=rid, status="pending", run=ex["run"], note="요청 상태 Issue가 아직 없음. 잠시 뒤 다시")
+    state, why = judge(_comments(issue["number"]), ex["run"])
+    if state in ("pending", "queued", "running"):
+        return _ok(request_id=rid, status=state, run=ex["run"],
+                   note="아직 끝나지 않음. 한 줄로 알리고 끝낸다. 끝나면 ops-report가 다시 부른다")
+    pb = PLAYBOOKS.get(ex.get("playbook"), {}).get("title", ex.get("playbook"))
+    outcome, summary = {
+        "success": ("success", f"✅ {pb} 완료 — run {ex['run']}"),
+        "failed": ("failed", f"❌ 실패: {pb} — run {ex['run']}"),
+        "rejected": ("rejected", f"🚫 거절: {pb} — {why or '검사에서 멈춤'}"),
+    }[state]
+
+    def fin(d):
+        if d.get("state") == "settled":
+            return
+        d["exec"]["result"] = state
+        _step(d, "ops_exec_run_status", goal, f"결과 {state}" + (f": {why}" if why else ""))
+        ledger.settle(d, outcome, summary)
+    ledger.update(rid, fin)
+    return _ok(request_id=rid, status=state, run=ex["run"], reason=why, final=True,
+               note="요청이 닫혔다. 결과물은 ops-report가 게시한다. 🏁 로그 끝 한 줄만 쓸 것")
