@@ -65,3 +65,12 @@ Argo CD에서 정한 것(3단계-4에 반영):
 | 점검 workflow 2차 run 48262271263(PR 43 병합 `766e2eb` 뒤) | 두 job 성공. uid 1001, `/`·`/usr/local/bin`·`/opt/actions-runner`·`/opt/ansible` 쓰기 불가, docker.sock 없음, sudo 불가. kube: dev-act만 api patch yes, 둘 다 삭제·Secret·토큰 발급 no | 17:35:27 |
 
 판정: 완료 기준 5개 모두 충족(러너 2개 online, 점검 job 2개 성공, job 뒤 등록 삭제·재충전, App·경계 점검 통과, 공개 저장소 허용 그룹 아님).
+
+## 3-2 ops-run.yml 골격과 대기열(진행 중)
+
+완료 기준: 같은 id 2회에 실행 1회, re-run 조치 0회, 동시 3건 모두 최종 종료, 정지 표시 켜면 조치 0회.
+
+- ops-exec PR 44: `ops-run.yml`(check → act(dev-act 러너, `queue: max`) → finish), `scripts/opsrun.py`, `playbooks/catalog.json`(noop 켬, rolling-restart는 3-4에서), `playbooks/noop.yml`(읽기만). 단위 시험 49건, PR CI 통과.
+- 실행 기록은 요청 Issue 본문이 아니라(ops-state가 Hermes 장부 사본으로 덮어씀) github-actions 댓글·라벨과 실행 장부 Issue에 둔다. 실행 표시는 github-actions 댓글만 센다.
+- 정지 표시 `OPS_EXEC_STOP`가 없으면 정지로 본다(fail-closed).
+- 시험 방법: hermes-exec App(Hermes와 같은 신원)으로 시험용 요청 Issue를 만들고 ops-run을 부른다. Slack 스레드는 A가 시작한 op-0ae124be의 것을 읽기만 한다(ops-run은 Slack에 쓰지 않음).
