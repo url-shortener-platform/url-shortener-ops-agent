@@ -203,3 +203,6 @@ Argo CD에서 정한 것(3단계-4에 반영):
 - Slack 시험 (가)(op-19bc7607, run 48472435927): 13:27:55 api 배포 일시정지(Argo CD `Synced Suspended`) → 13:30:13 요청 → 13:31:09 결과물 "❌ 실패: api 재시작 — 배포 중이라 시작하지 않음(`argo-health:Suspended rollout:paused`), 조치 0회". `restartedAt`·파드 그대로 ✅. 13:31:27 재개, Synced·Healthy.
 - Slack 시험 (나)(op-8a9bfba6, run 48472833746): 13:31:31~13:36:26 `bin/probe-api.py`(임시 파드, 서비스 주소 `/readyz`, 5초 간격 60회) 도중 13:33:20 요청 → 13:33:54 재시작, 새 파드로 교체 → 13:34:33 결과물 "✅ api 재시작 완료". **합성 요청 59/60 성공, 실패 1회(13:34:06 연결 거부)** ❌.
   - 원인: 옛 파드 종료(13:34:06경 "Stopping container api")와 겹침. api 파드에 preStop 대기가 없어, 종료 신호를 받자마자 연결을 닫는데 서비스 엔드포인트에서 빠지는 것보다 빠르다(replicas 1, grace 30초). 재시작 playbook이 아니라 앱 차트(`url-shortener/url-shortener-chart`)의 종료 설정 문제다.
+- 보강(사용자 결정 모두 추천): 플랫폼 PR 96(dev, 13:52 병합 203555c)으로 api 차트에 `api.preStopSleepSeconds: 5`·`lifecycle.preStop.sleep` 추가(helm lint·ops-lab server dry-run 통과, 필수 검사 통과). 13:54 Argo CD 반영(Synced·Healthy, 새 파드에 preStop 5초).
+- 재시험(op-9f2068a2, run 48480611071): 상한이 풀린 14:31 합성 요청 60회 시작(14:31:18~14:36:13) → 14:34:42 요청 → 14:35:22 재시작, 옛 파드 종료 14:35:36경(preStop 5초) → 14:35:58 결과물 "✅ api 재시작 완료". **합성 요청 60/60 성공** ✅(종료 구간 14:35:33~14:35:43도 모두 200).
+- 운영(main) 반영은 2단계 규칙(G2)대로 dev에서 배포된 커밋을 승격 PR로 따로 연다.
