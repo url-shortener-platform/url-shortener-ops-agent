@@ -238,6 +238,15 @@ def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
     return f"✅ {title} 완료 — run {run}"
 
 
+def failed_summary(title: str, run: str, why: Optional[str]) -> str:
+    """시작 전 확인에서 멈춘 실패(배포 중)는 이유와 조치 0회를 알린다. 그 밖의 실패는 run 번호만."""
+    m = re.search(r"시작 전 확인에서 멈춤, 배포 중 `([^`]+)`", why or "")
+    if m:
+        return (f"❌ 실패: {title} — 배포 중이라 시작하지 않음(`{m.group(1)}`), 조치 0회. "
+                f"배포가 끝난 뒤 새 메시지로 다시 요청 — run {run}")
+    return f"❌ 실패: {title} — run {run}"
+
+
 def status(rid: str, goal: str) -> str:
     data = ledger.load(rid)
     if not data or not data.get("exec"):
@@ -259,7 +268,7 @@ def status(rid: str, goal: str) -> str:
     pb = PLAYBOOKS.get(ex.get("playbook"), {}).get("title", ex.get("playbook"))
     outcome, summary = {
         "success": ("success", success_summary(ex.get("playbook"), ex["run"], result_of(comments, ex["run"]))),
-        "failed": ("failed", f"❌ 실패: {pb} — run {ex['run']}"),
+        "failed": ("failed", failed_summary(pb, ex["run"], why)),
         "rejected": ("rejected", f"🚫 거절: {pb} — {why or '검사에서 멈춤'}"),
     }[state]
 

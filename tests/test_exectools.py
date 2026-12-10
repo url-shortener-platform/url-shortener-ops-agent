@@ -238,6 +238,15 @@ class ExecTest(base.Base):
         state, _ = ex.judge([c("🚫 조치 직전 검사에서 멈춤: 이미 실행한 요청(run 1). 조치 0회 · run 555 · x")], "555")
         self.assertEqual(state, "pending")
 
+    def test_blocked_restart_says_why(self):
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        body = "❌ 실행 끝: 실패(시작 전 확인에서 멈춤, 배포 중 `argo-health:Suspended rollout:paused`, 조치 0회) · run 777 · x"
+        state, why = ex.judge([c(body)], "777")
+        self.assertEqual(state, "failed")
+        s = ex.failed_summary("api 재시작", "777", why)
+        self.assertIn("배포 중이라 시작하지 않음(`argo-health:Suspended rollout:paused`), 조치 0회", s)
+        self.assertEqual(ex.failed_summary("api 재시작", "778", "실행 끝: 실패(failure)"), "❌ 실패: api 재시작 — run 778")
+
 
 if __name__ == "__main__":
     unittest.main()
