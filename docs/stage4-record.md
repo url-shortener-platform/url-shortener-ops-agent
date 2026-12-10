@@ -60,3 +60,9 @@
 - 확인: 핵심 root가 이미 GitHub OIDC 공급자를 만든다(계정에 하나뿐). 저장소 sub 형식을 바꾸면 ECR push·ai-ops-* 역할 sub가 모두 바뀐다.
 - AWS STS가 2026-01부터 GitHub 클레임(job_workflow_ref·repository_id·ref·environment 등)을 조건 키로 검증(AWS IAM 조건 키 문서) → sub 형식은 그대로 두고 클레임 조건으로 apply.yml@main에 고정.
 - 플랫폼 PR 102(dev): `terraform/github-oidc`(공급자 + gha-dns-plan 읽기 + gha-dns-apply 하위 존 A·CNAME·TXT만), 핵심 root `removed`, `oidc-claims.yml`(dev 1회 시험 뒤 삭제). validate·CI 통과. AWS는 바꾸지 않음.
+- 클레임 확인(PR 103, 20:5x): dispatch는 기본 브랜치 workflow만 돼 PR 트리거로 1회 실행. job_workflow_ref는 `<owner>/<repo>/.github/workflows/<파일>@<ref>`(이름 형식), sub는 ID 형식 → 코드 기본 조합과 같음. 파일은 같은 PR에서 삭제.
+- 계정: 기본 CLI가 옛 계정(…2908)이라 처음 확인은 무효. 프로젝트 계정 …1194(`urlshortener-new`, root, `aws login` 임시 세션)로 다시 확인: 버킷 있음, 상위 존 있음, 하위 존·공급자 없음. 사용자가 root로 진행 결정.
+- apply는 사용자가 이번 건만 Claude에 위임("너가 해", 범위: zone·github-oidc plan·apply와 확인). Terraform은 `aws login` 세션을 못 읽어 명령 안에서만 `aws configure export-credentials`로 환경 변수 전달(값 출력 없음).
+- 21:28:33 zone apply: plan 생성 2(존·위임 NS)와 같음 → 2 added.
+- 21:29 github-oidc apply: 공급자만 생성, 역할 2개는 **한글 description이 IAM ValidationError**(Claude 실수) → PR 104로 ASCII 설명 → 22:02 다시 plan(역할 2·정책 2) → 4 added.
+- 확인(22:02): 믿는 workflow `…/.github/workflows/apply.yml@refs/heads/main`. plan 역할 조건 aud·job_workflow_ref·ref·repository_id·sub, apply 역할은 + environment(dns-apply). 위임 NS 4개가 하위 존과 같음. 환경 dns-apply: 승인자 joungGo, 자기 승인 방지 끔, 관리자 우회 끔, main만.
