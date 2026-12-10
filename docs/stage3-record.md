@@ -206,3 +206,4 @@ Argo CD에서 정한 것(3단계-4에 반영):
 - 보강(사용자 결정 모두 추천): 플랫폼 PR 96(dev, 13:52 병합 203555c)으로 api 차트에 `api.preStopSleepSeconds: 5`·`lifecycle.preStop.sleep` 추가(helm lint·ops-lab server dry-run 통과, 필수 검사 통과). 13:54 Argo CD 반영(Synced·Healthy, 새 파드에 preStop 5초).
 - 재시험(op-9f2068a2, run 48480611071): 상한이 풀린 14:31 합성 요청 60회 시작(14:31:18~14:36:13) → 14:34:42 요청 → 14:35:22 재시작, 옛 파드 종료 14:35:36경(preStop 5초) → 14:35:58 결과물 "✅ api 재시작 완료". **합성 요청 60/60 성공** ✅(종료 구간 14:35:33~14:35:43도 모두 200).
 - 운영(main) 반영은 2단계 규칙(G2)대로 dev에서 배포된 커밋을 승격 PR로 따로 연다.
+- 운영 승격(사용자 결정 A, 2단계 G2 경로): 14:46 Slack "dev 승격해줘"(op-4424c397) → main이 dev보다 3커밋 앞서 맞추기 PR #97(검사 통과) → 사용자가 merge commit으로 병합(23f6337, 부모 2개, Argo CD Synced·Healthy 14:51) → 14:53 다시 요청(op-d34df322) → 승격 PR #98(바뀐 파일은 차트 2개, 검사 16개 통과) → 사용자 코드 소유자 승인·병합(15:12:29, 8639b36) → 요청 success 마감. main `values.yaml`에 `preStopSleepSeconds: 5`. EKS 반영은 6단계 경로.
