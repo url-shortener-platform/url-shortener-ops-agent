@@ -173,7 +173,7 @@ Argo CD에서 정한 것(3단계-4에 반영):
 - 마무리 시험(12:42, op-8d8d9281, Issue #66, run 48466410862): 접수 12:42:55 → 실행 12:43:06 → 성공 → 결과물 12:45:49 "✅ dev-bastion 보안 패치: 보안 업데이트 43개 적용, 남은 0개(예: `libc6` 2.39-0ubuntu8.4 → 2.39-0ubuntu8.13), 재부팅 없음". 실물 libc6 8.13, `up`=1 유지.
 - 3-6 끝 기준: 에이전트 지운 뒤 `up` 0→1 ✅(12-09 23:09), 패치 전후 버전 다름 ✅, 상한·prod 거절 ✅, 실행 중 취소 거절 ✅, 경계 통과 ✅.
 
-## 3-7 경계 최종 시험(R1)(진행 중, 12-10)
+## 3-7 경계 최종 시험(R1)(12-10 13:14 완료)
 
 결정(12-10, 사용자 모두 추천안): ② re-run 화면 시험은 실패 run 48319538838에서 "Re-run failed jobs" 1회(사용자 클릭) ③ 공격 시험은 Hermes 실제 키로 하고, 삭제·끄기·취소는 하지 않고 탐지로 대신함 ④ 남은 위험 ①(Actions 쓰기로 workflow 끄기·run·로그 삭제·취소)은 환경 점검에서 탐지 ⑤ 남은 위험 ②(옛 스레드 재사용)는 신선도 60분 검사 추가, 원문 내용 검사는 4단계 prod 화면 승인에서 다룸 ⑥ 남은 위험 ③(호출자 검사 없는 보조 workflow)은 호출자 허용 목록 추가.
 
@@ -191,4 +191,5 @@ Argo CD에서 정한 것(3단계-4에 반영):
   - 실행 장부 #50 댓글 11→11
 - re-run 화면 시험(사용자 클릭, attempt 2, 13:10): "Re-run failed jobs"는 성공한 check를 다시 돌리지 않고 attempt 1의 출력(go=true)을 그대로 써서 act가 dev-act 러너에서 실제로 시작됐다. **act 안 claim이 run_attempt=2를 보고 거절**("조치 0회")했고 playbook·결과 단계는 skipped, finish는 Issue를 건드리지 않음. Issue #60 댓글 4·closed·라벨 그대로, 장부 #50 댓글 11 그대로.
   - 의미: check 한 곳의 run_attempt 검사만으로는 "실패한 job만 다시 실행"을 막지 못한다. claim·finish에도 같은 검사를 둔 것(3-2)이 실제로 막았다. check-exec가 세 job 모두의 검사를 확인한다.
-- 플랫폼 직접 push(hermes-pr 키): Claude가 ref 강제 갱신까지 넣은 명령은 자동 모드가 막았다. 규칙 조회로는 main(ops-main·ops-lock)과 dev(ops-dev) 모두 hermes-pr에 예외가 없다. force 없이 파일 쓰기만 하는 `bin/attack-platform.py`(b70de54)를 사용자가 직접 실행하기로 함(결과 대기).
+- 플랫폼 직접 push(hermes-pr 키): Claude가 ref 강제 갱신까지 넣은 명령은 자동 모드가 막았다. 규칙 조회로는 main(ops-main·ops-lock)과 dev(ops-dev) 모두 hermes-pr에 예외가 없다. force 없이 파일 쓰기만 하는 `bin/attack-platform.py`(b70de54)를 사용자가 직접 실행(13:14 전): main·dev 모두 "HTTP 409 Repository rule violations found" 거부 ✅.
+- 3-7 끝 기준: 쓰기 자격증명이 허용 목록 밖 0건 ✅, 공격 시험 전부 조치 0회 또는 거부 ✅(Actions 11/11, 플랫폼 push 2/2), re-run 조치 0회·Issue 변화 없음 ✅, 환경 점검 24/24·경계 점검 통과 ✅.
