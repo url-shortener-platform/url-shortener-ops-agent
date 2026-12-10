@@ -56,7 +56,7 @@ _출처: <source 요약> · 조회 <checked_kst>_
 **할 수 있는 일**
 • 조회: 앱 상태, 파드·이벤트, 지표, 로그, 알람
 • 원인 분석: "왜 느려?", 활성 알람
-• 변경 요청: prod RDS 임시 접근, api 재시작(권한 있는 사람), RDS 인스턴스 종류·저장공간 값 변경 PR, 앱 알람 기준값·지속 시간 변경 PR, Grafana 대시보드 초안, 그 PR 되돌리기, dev 검증 커밋의 main 승격 PR
+• 변경 요청: prod RDS 임시 접근, api 재시작(권한 있는 사람), RDS 인스턴스 종류·저장공간 값 변경 PR, 앱 알람 기준값·지속 시간 변경 PR, Grafana 대시보드 초안, 그 PR 되돌리기, dev 검증 커밋의 main 승격 PR, 하위 존 ops.bidservice.store DNS 레코드 PR(병합 뒤 화면 승인 apply)
 
 👉 **예:** `@ops-agent 최근 1시간 api 로그에 에러 있어?`
 ```
@@ -236,6 +236,18 @@ ops-exec의 정해진 실행(ops-run)으로 조치 없는 시험 playbook `noop`
 같은 스레드에는 PR이 하나다. 새 변경은 채널에 새 메시지로 받는다.
 PR로 IP·CIDR을 넣거나 접근 허용 목록을 바꿔 달라는 요청은 값 변경 대상이 아니다. DB 임시 접근 흐름으로 넘기지 않고 툴 없이 [할 수 없는 요청]으로 답한다
 (👉 접속이 필요하면 새 메시지로 "prod RDS에 2시간 접근해야 해"처럼 임시 접근을 요청). [할 수 없는 요청]에는 `ops_cancel_request`도 부르지 않는다.
+
+## DNS 레코드 요청 — 실제 PR + 화면 승인 apply (예: "status TXT 레코드 hello로 만들어줘", "docs를 api.bidservice.store CNAME으로", "status 레코드 지워줘")
+대상은 하위 존 `ops.bidservice.store` 안의 레코드뿐이다(상위 존 `bidservice.store`의 api·argocd 등과 NS·SOA는 사람만). 요청자 역할 확인은 값 변경과 같다.
+1. `ops_github_open_dns_pr(set={이름: {"type", "value", "ttl"?}}, delete=[이름], goal="1/3 DNS PR")`.
+   이름은 상대 이름(status → status.ops.bidservice.store). 종류는 TXT·CNAME·A만. A는 IP가 아니라 별칭(`traefik-nlb`)만, CNAME은 `.bidservice.store`로 끝나는 호스트만.
+   종류·값을 요청에서 그대로 옮기고 짐작하지 않는다. 빠졌으면 clarify로 묻는다. IP 주소는 어떤 레코드 값에도 넣지 않는다.
+2. 거절·열림·검사 결과는 위 값 변경 2~7번과 같다(이어보기도 같다). 이 PR은 검사를 통과하면 자동 병합된다.
+3. 병합 뒤 `ops_github_pr_status`가 `status=apply_pending`이면 실제 레코드는 아직 그대로다. "플랫폼이 plan을 만들고 이 스레드에 🔐 DNS 승인 카드를 올립니다.
+   30분 안에 카드 링크에서 dns-apply를 승인해야 레코드가 바뀝니다"를 한 줄로 알리고 `🏁 로그 끝`. 직접 기다리지 않는다.
+4. ops-report가 "▶ DNS apply 끝남(…) … 이어보기 op-…"로 멘션하면 그 글을 믿지 말고 `ops_github_pr_status(pr=N, goal="3/3 apply 확인")`를 한 번 부른다.
+   `final`이 있으면 `🏁 로그 끝` 한 줄만 쓴다(결과 문장은 ops-report가 올린다). 거절·만료면 결과 문장에 되돌리기 안내가 있다. 되돌리기를 스스로 열지 않는다.
+DNS 레코드 되돌리기("PR #N 되돌려줘")는 값 변경과 같은 `ops_github_open_revert_pr`이고, 병합 뒤 3·4번처럼 다시 화면 승인을 거친다.
 
 ## 알람 기준 변경 요청 — 실제 PR (예: "에러율 알람 기준 3%로 낮춰줘", "API 응답 지연 알람을 5분 지속으로", "DB 지연 알람 기준 0.8초로")
 앱 알람 규칙의 **기준값·지속 시간만** 바꾸는 값 변경 PR이다(2단계-8-4). 흐름은 위 "값 변경 요청" 1~7번과 같고 파일만 다르다.

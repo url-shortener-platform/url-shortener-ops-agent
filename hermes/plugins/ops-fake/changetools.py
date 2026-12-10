@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,6 +33,13 @@ REQUIRED = ("ops-scope", "ops-check", "C03 Main PR Gate")           # dev·main 
 FINDING_RUNS = ("ops-scope", "값 검사(스키마·늘리기만·terraform)", "비용 검사(Infracost)")
 CHECKS_WAIT_MIN = 30      # 검사 결과를 기다리는 한도
 MERGE_WAIT_MIN = 24 * 60  # 소유자 승인·병합을 기다리는 한도
+DNS_FILE = "terraform/dns/surface.auto.tfvars.json"
+DNS_KEY = "dns_records"
+DNS_ZONE = "ops.bidservice.store"
+# DNS 값 PR은 병합 뒤 플랫폼 apply.yml이 plan → 승인 카드 → dns-apply 화면 승인(30분) → apply를 한다(4단계-4).
+# 결과는 ops-exec가 요청 Issue에 남기고 이어보기로 부른다. 그동안 요청이 15분 무진행으로 닫히지 않게 기다림을 적는다.
+DNS_APPLY_WAIT_MIN = 45
+MARK_DNS_RESULT = re.compile(r"<!-- dns-apply-result:(\d+):(applied|rejected|expired|refused|failed|noop):([0-9a-f]{0,12}) -->")
 
 
 def _ok(**kw: Any) -> str:
@@ -57,8 +65,8 @@ def load_catalog() -> Dict[str, Any]:
     return cat
 
 
-def path_findings(cat: Dict[str, Any], file: str) -> List[Dict[str, Any]]:
-    """열기 전에 경로를 판정한다(ops-scope S3·S4와 같은 규칙, base main)."""
+def path_findings(cat: Dict[str, Any], file: str, dns: bool = False) -> List[Dict[str, Any]]:
+    """열기 전에 경로를 판정한다(ops-scope S3·S4와 같은 규칙, base main). dns=True는 DNS 툴·되돌리기에서만."""
     scope = cat.get("scope") or {}
     if not isinstance(file, str) or not file or file.startswith("/") or ".." in file.split("/"):
         return [_f("P2", "file", "경로 형식이 아님", sorted(cat["surfaces"]))]
@@ -68,9 +76,10 @@ def path_findings(cat: Dict[str, Any], file: str) -> List[Dict[str, Any]]:
         return [_f("V1", file, "카탈로그에 없는 값 파일", sorted(cat["surfaces"]))]
     if not oc.any_match(file, (scope.get("allowed") or {}).get(BASE) or []):
         return [_f("S3", file, f"base {BASE}에서 허용되지 않은 경로", sorted(cat["surfaces"]))]
-    if any((k or {}).get("type") == "object" for k in (cat["surfaces"][file].get("keys") or {}).values()):
-        # DNS 레코드 묶음은 apply 연결(apply.yml·화면 승인 클릭)과 함께 4단계 DNS 툴로 연다. 값 변경 툴로는 열지 않는다.
-        return [_f("P2", file, "DNS 레코드 값 파일은 아직 에이전트가 바꾸지 않음(4단계 DNS 툴)", None)]
+    is_dns = any((k or {}).get("type") == "object" for k in (cat["surfaces"][file].get("keys") or {}).values())
+    if is_dns and not dns:
+        # DNS 레코드 묶음은 apply 관문(apply.yml·dns-apply 화면 승인)과 이어진 DNS 툴로만 연다(4단계-4).
+        return [_f("P2", file, "DNS 레코드는 ops_github_open_dns_pr로 바꾼다", None)]
     return []
 
 
@@ -278,6 +287,83 @@ def open_value_pr(args: Dict[str, Any], **_kw: Any) -> str:
         return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
 
 
+# ---------- 1-2. ops_github_open_dns_pr (4단계-4) ----------
+def dns_names(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
+    b, a = before.get(DNS_KEY) or {}, after.get(DNS_KEY) or {}
+    return sorted(n for n in set(b) | set(a) if b.get(n) != a.get(n))
+
+
+def open_dns_pr(args: Dict[str, Any], **_kw: Any) -> str:
+    """하위 존 ops.bidservice.store의 레코드를 추가·변경(set)·삭제(delete)하는 값 PR. 병합 뒤 apply는 화면 승인을 거친다."""
+    goal, sets, dels = args.get("goal", ""), args.get("set") or {}, args.get("delete") or []
+    tool = "ops_github_open_dns_pr"
+    rid, data, err = _request(args, KIND_VALUE)
+    if err:
+        return err
+    try:
+        cat = load_catalog()
+        found = path_findings(cat, DNS_FILE, dns=True)
+        if found:
+            return _rejected(rid, found, goal, tool)
+        if not isinstance(sets, dict) or not isinstance(dels, list) or not (sets or dels):
+            return _rejected(rid, [_f("P2", "set·delete", "바꿀 레코드가 없음", None)], goal, tool)
+        if set(sets) & set(dels):
+            return _rejected(rid, [_f("P2", "set·delete", "같은 이름을 추가·삭제에 함께 넣음", sorted(set(sets) & set(dels)))], goal, tool)
+        text, _ = ghapp.get_file(DNS_FILE, BASE)
+        if text is None:
+            return _rejected(rid, [_f("V1", DNS_FILE, "main에 값 파일이 없음", None)], goal, tool)
+        current = _parse(cat, DNS_FILE, text)
+        recs = dict(current.get(DNS_KEY) or {})
+        missing = sorted(n for n in dels if n not in recs)
+        if missing:
+            return _rejected(rid, [_f("P2", "delete", "없는 레코드는 지울 수 없음", missing)], goal, tool)
+        for n in dels:
+            recs.pop(n, None)
+        recs.update(sets)
+        new = dict(current)
+        new[DNS_KEY] = recs
+        found = value_findings(cat, DNS_FILE, current, new)
+        if found:
+            return _rejected(rid, found, goal, tool)
+        if new == current:
+            return _err("no_change", "지금 레코드와 같아 바꿀 것이 없음")
+        return _open_pr(rid, KIND_VALUE, cat, DNS_FILE, current, new, goal)
+    except Exception as e:
+        return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
+
+
+def _dns_result(rid: str) -> Optional[Dict[str, str]]:
+    """ops-exec가 요청 Issue에 남긴 DNS apply 결과(github-actions 댓글만). 없으면 None."""
+    from . import exectools  # 순환 import를 피한다
+    issue = exectools._find_issue(rid)
+    if not issue:
+        return None
+    found = None
+    for c in exectools._comments(issue["number"]):
+        if (c.get("user") or {}).get("login") != exectools.BOT:
+            continue
+        m = MARK_DNS_RESULT.search(c.get("body") or "")
+        if m:
+            found = {"run": m.group(1), "outcome": m.group(2), "digest": m.group(3)}
+    return found
+
+
+def _dns_final(ch: Dict[str, Any], res: Dict[str, str]) -> Tuple[str, str]:
+    names = ", ".join(f"`{n}.{DNS_ZONE}`" for n in dns_names(ch.get("before") or {}, ch.get("after") or {})) or "없음"
+    run, pr = res["run"], ch["pr"]
+    return {
+        "applied": ("success", f"✅ DNS 레코드 반영: {names} (PR #{pr}, apply run {run}, 확인 코드 `{res['digest']}`)"),
+        "noop": ("success", f"✅ PR #{pr} 병합 — 실제 레코드가 이미 같은 값이라 바꿀 것이 없습니다(apply run {run})"),
+        "rejected": ("rejected", f"🚫 DNS 화면 승인 거절 — 레코드 변경 0건({names}). main에는 값이 남아 다음 DNS 변경이 막힙니다. "
+                                 f"되돌리려면 새 메시지로 `@ops-agent PR #{pr} 되돌려줘`"),
+        "expired": ("rejected", f"🚫 DNS 화면 승인 만료(30분) — 레코드 변경 0건({names}). main에는 값이 남아 다음 DNS 변경이 막힙니다. "
+                                f"되돌리려면 새 메시지로 `@ops-agent PR #{pr} 되돌려줘`"),
+        "refused": ("rejected", f"🚫 DNS plan 검사 거절(레코드 밖 변경이거나 이전에 거절·만료된 값이 남아 있음) — 변경 0건. "
+                                f"apply run {run}에서 이유 확인. 남은 값은 되돌리기 PR로 정리"),
+        "failed": ("failed", f"❌ DNS apply 실패 — 승인 뒤 plan이 카드와 다르거나 apply가 실패했습니다. apply run {run}에서 확인"),
+    }[res["outcome"]]
+
+
 # ---------- 2. ops_github_pr_status ----------
 def _latest_runs(sha: str) -> Dict[str, Dict[str, Any]]:
     st, d = ghapp.api("GET", f"/repos/{{repo}}/commits/{sha}/check-runs?per_page=100")
@@ -410,6 +496,8 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                 rb = {"error": f"다시 만들기 {MAX_REBUILDS}회를 넘김. 사람이 확인"}
             else:
                 rb = rebuild_branch(rid, ch)
+        dns_wait = bool(pr.get("merged") and ch.get("file") == DNS_FILE and not tools._closed(data))
+        dns_res = _dns_result(rid) if dns_wait else None
     except Exception as e:
         return _err("unavailable", f"GitHub 조회 실패({type(e).__name__})")
     if alert_sync and alert_sync.get("pr"):
@@ -466,12 +554,14 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     elif behind:
         final = ("rejected", f"🚫 PR #{ch['pr']} 닫음 — main이 앞서 나가 병합할 수 없습니다. 새 메시지로 승격을 다시 요청하면 "
                              "dev 맞추기부터 합니다. 변경 0건")
+    elif dns_res:
+        final = _dns_final(ch, dns_res)
     elif merged and ch.get("promote"):
         final = ("success", f"✅ PR #{ch['pr']} 병합 — dev 커밋 {str(ch.get('sha', ''))[:7]}이 main에 들어갔습니다. "
                             "EKS 반영은 6단계(ECR 이미지) 경로")
-    elif merged:
+    elif merged and not dns_wait:
         final = ("success", f"✅ PR #{ch['pr']} 병합 — 값 변경이 main에 들어갔습니다. 적용: {_surface_apply_text(ch)}")
-    elif closed:
+    elif closed and not merged:
         final = ("rejected", f"🚫 PR #{ch['pr']}이 병합되지 않고 닫혔습니다. 변경 0건")
     elif view["overall"] == "cancelled":
         final = ("failed", f"❌ PR #{ch['pr']} 검사 run이 취소되어 요청을 닫았습니다. 변경 0건")
@@ -488,6 +578,10 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
             waits.clear(d)
             tools._step(d, "ops_github_pr_status", args.get("goal", ""), final[1][:60])
             ledger.settle(d, final[0], final[1])
+        elif dns_wait:
+            if (d.get("asking") or {}).get("what") != "approval":
+                waits.start(d, "approval", DNS_APPLY_WAIT_MIN)
+                tools._step(d, "ops_github_pr_status", args.get("goal", ""), f"PR #{c['pr']} 병합, DNS apply 승인 대기")
         elif view["overall"] == "passed" and (d.get("asking") or {}).get("what") != "merge":
             waits.start(d, "merge", MERGE_WAIT_MIN)
             tools._step(d, "ops_github_pr_status", args.get("goal", ""), "검사 통과, 병합 대기")
@@ -500,6 +594,10 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                revisions_used=int(ch.get("revisions", 0)), revisions_left=max(0, left))
     if final:
         out.update(final=final[0], summary=final[1], note="요청이 닫혔다. 결과물은 ops-report가 같은 스레드에 낸다. 🏁 로그 끝 한 줄만 쓸 것(summary를 다시 쓰지 않음)")
+    elif dns_wait:
+        out.update(status="apply_pending", deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]),
+                   note="DNS 값 PR이 main에 병합됐다. 플랫폼 apply.yml이 plan을 만들고 이 스레드에 승인 카드를 올린다(30분 안에 "
+                        "dns-apply 승인). 레코드는 승인 뒤에만 바뀐다. 이 사실을 한 줄로 알리고 끝낸다. 결과는 ops-report 이어보기로 받는다")
     elif view["overall"] == "passed":
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
@@ -595,7 +693,7 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
         cat = load_catalog()
         st, files = ghapp.api("GET", f"/repos/{{repo}}/pulls/{src}/files?per_page=100")
         names = [f["filename"] for f in files or []]
-        if len(names) != 1 or path_findings(cat, names[0]):
+        if len(names) != 1 or path_findings(cat, names[0], dns=True):
             return _revert_rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다", names)], goal)
         file, merge_sha = names[0], pr["merge_commit_sha"]
         st, commit = ghapp.api("GET", f"/repos/{{repo}}/commits/{merge_sha}")
@@ -858,6 +956,17 @@ TOOLS = [
                                                  "url-shortener/url-shortener-chart/ops-alerts.json(앱 알람 기준값·지속 시간, 병합 뒤 dev 맞추기 PR)"},
          "changes": _CHANGES},
         required=("file", "changes", "goal")), open_value_pr, "🔧"),
+    ("ops_github_open_dns_pr", tools._schema(
+        "ops_github_open_dns_pr",
+        f"하위 존 {DNS_ZONE}의 DNS 레코드를 추가·변경(set)·삭제(delete)하는 PR을 플랫폼 main에 연다(4단계 DNS). 이름은 하위 존 안의 "
+        "상대 이름(status → status.ops.bidservice.store). 종류는 TXT·CNAME(.bidservice.store로 끝나는 호스트)·A(별칭 traefik-nlb만). "
+        "검사 통과 뒤 자동 병합되고, 실제 레코드는 apply 승인 카드에서 사람이 dns-apply를 승인해야 바뀐다.",
+        {"set": {"type": "object", "description": "추가·변경할 레코드. 예: {\"status\": {\"type\": \"TXT\", \"value\": \"hello\", \"ttl\": 300}}",
+                 "additionalProperties": {"type": "object", "properties": {
+                     "type": {"type": "string", "enum": ["A", "CNAME", "TXT"]}, "value": {"type": "string"},
+                     "ttl": {"type": "integer"}}, "required": ["type", "value"]}},
+         "delete": {"type": "array", "items": {"type": "string"}, "description": "지울 레코드 이름"}},
+        required=("goal",)), open_dns_pr, "🔧"),
     ("ops_github_pr_status", tools._schema(
         "ops_github_pr_status",
         "이 요청 PR의 필수 검사(ops-scope·ops-check·C03)·비용 등급·거절 이유·병합 여부를 조회한다. 병합·닫힘·3회째 거절이면 요청을 닫는다.",

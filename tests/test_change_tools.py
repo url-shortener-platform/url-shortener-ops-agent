@@ -385,13 +385,13 @@ class ChangeToolsTest(GhBase):
         self.assertEqual(self.gh.pulls, {})
         self.assertEqual([b for b in self.gh.branches if b != "main"], [])
 
-    def test_dns_records_are_not_opened_until_stage4(self):
+    def test_dns_records_only_through_dns_tool(self):
         dns = "terraform/dns/surface.auto.tfvars.json"
         self.gh.commits["c0"]["files"][dns] = json.dumps({"dns_records": {}})
         r = self.call(self.ct.open_value_pr, file=dns,
                       changes={"dns_records": {"status": {"type": "A", "value": "traefik-nlb"}}})
         self.assertEqual(r["error"], "rejected", r)
-        self.assertTrue(any(f["rule"] == "P2" and "4단계" in f["reason"] for f in r["findings"]), r)
+        self.assertTrue(any(f["rule"] == "P2" and "ops_github_open_dns_pr" in f["reason"] for f in r["findings"]), r)
         self.assertEqual(self.gh.pulls, {})
         # 사본의 DNS 규칙도 플랫폼과 같은 판정(NS 거절)을 낸다
         cat = self.ct.oc.parse_yaml(CATALOG)
@@ -800,6 +800,99 @@ class AlertValueTest(GhBase):
         st = self.call(self.ct.pr_status, pr=r["pr"])
         self.assertEqual(st["final"], "success")
         self.assertFalse(any(p["base"]["ref"] == "dev" for p in self.gh.pulls.values()))
+
+
+DNS = "terraform/dns/surface.auto.tfvars.json"
+EXEC_BOT = "github-actions[bot]"
+
+
+class DnsToolTest(GhBase):
+    """DNS 레코드 PR(4단계-4): 열기 → 병합 → apply 승인 대기 → ops-exec 결과 표시로 마무리."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh.commits["c0"]["files"][DNS] = json.dumps(
+            {"dns_records": {"old": {"type": "TXT", "value": "x", "ttl": 300}}}, indent=2) + "\n"
+        self.ex = sys.modules["ops_fake_under_test.exectools"]
+        self.issue_comments = []
+        self._saved_ex = (self.ex._find_issue, self.ex._comments)
+        self.ex._find_issue = lambda rid: {"number": 5}
+        self.ex._comments = lambda n: list(self.issue_comments)
+
+    def tearDown(self):
+        self.ex._find_issue, self.ex._comments = self._saved_ex
+        super().tearDown()
+
+    def open_dns(self, **kw):
+        kw.setdefault("set", {"status": {"type": "TXT", "value": "hello", "ttl": 300}})
+        return self.call(self.ct.open_dns_pr, **kw)
+
+    def merged(self):
+        r = self.open_dns()
+        self.assertTrue(r["ok"], r)
+        self.gh.merge(r["pr"])
+        return r
+
+    def test_opens_pr_with_set_and_delete(self):
+        r = self.open_dns(delete=["old"])
+        self.assertTrue(r["ok"], r)
+        written = json.loads(self.gh._files(self.gh.pulls[r["pr"]]["head"]["ref"])[DNS])
+        self.assertEqual(written, {"dns_records": {"status": {"type": "TXT", "value": "hello", "ttl": 300}}})
+
+    def test_rejects_before_pr(self):
+        for kw in ({"set": {"x": {"type": "NS", "value": "a.b"}}},                 # 종류
+                   {"set": {"x": {"type": "A", "value": "203.0.113.9"}}},          # A는 별칭만
+                   {"set": {"x": {"type": "CNAME", "value": "evil.example.com"}}},  # 접미사
+                   {"set": {}, "delete": ["nope"]},                                 # 없는 이름 지우기
+                   {"set": {"old": {"type": "TXT", "value": "y"}}, "delete": ["old"]},  # 같은 이름 둘 다
+                   {"set": {}}):                                                    # 바꿀 것 없음
+            r = self.open_dns(**kw)
+            self.assertEqual(r.get("error"), "rejected", (kw, r))
+        self.assertEqual(self.gh.pulls, {})
+
+    def test_merged_waits_for_apply_result(self):
+        r = self.merged()
+        s = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(s.get("status"), "apply_pending", s)
+        self.assertNotIn("final", s)
+        d = self.ledger.load(r["request_id"])
+        self.assertEqual(d["asking"]["what"], "approval")
+        self.assertFalse(d.get("settled"))
+
+    def _result(self, outcome, login=EXEC_BOT):
+        r = self.merged()
+        self.issue_comments.append({"user": {"login": login},
+                                    "body": f"<!-- dns-apply-result:48600000001:{outcome}:0123456789ab -->🌐 DNS apply 끝"})
+        return r, self.call(self.ct.pr_status, pr=r["pr"])
+
+    def test_applied_settles_success(self):
+        r, s = self._result("applied")
+        self.assertEqual(s["final"], "success", s)
+        self.assertIn("status.ops.bidservice.store", s["summary"])
+
+    def test_rejected_and_expired_point_to_revert(self):
+        for outcome in ("rejected", "expired"):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                r, s = self._result(outcome)
+                self.assertEqual(s["final"], "rejected", s)
+                self.assertIn(f"PR #{r['pr']} 되돌려줘", s["summary"])
+                self.tearDown()
+
+    def test_result_from_other_author_is_ignored(self):
+        r, s = self._result("applied", login="someone")
+        self.assertEqual(s.get("status"), "apply_pending", s)
+
+    def test_revert_of_dns_pr_is_allowed(self):
+        self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": "1764641111.000111",
+                                           "message": "1764641111.000111", "platform": "slack"})
+        src = self.merged()["pr"]
+        self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": base.THREAD,
+                                           "message": base.THREAD, "platform": "slack"})
+        r = self.call(self.ct.open_revert_pr, source_pr=src)
+        self.assertTrue(r["ok"], r)
+        written = json.loads(self.gh._files(self.gh.pulls[r["pr"]]["head"]["ref"])[DNS])
+        self.assertNotIn("status", written["dns_records"])
 
 
 class VendoredCatalogTest(unittest.TestCase):

@@ -778,9 +778,9 @@ class RegisterTest(Base):
         self.assertEqual(lang, "ko")
         self.assertEqual(sorted(msgs), ["gateway.clarify.expired", "gateway.clarify.skip_hint",
                                         "platform.slack.clarify.expired"])
-        self.assertEqual(len(calls["tools"]), 20)  # 3단계-3: ops_exec_run_status
+        self.assertEqual(len(calls["tools"]), 21)  # 4단계-4: ops_github_open_dns_pr
         from collections import Counter
-        self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 8, "ops-read": 6, "ops-change": 6}))
+        self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 8, "ops-read": 6, "ops-change": 7}))
         self.assertEqual(sorted(calls["hooks"]),
                          ["post_tool_call", "pre_gateway_dispatch", "pre_tool_call", "transform_llm_output"])
         for _n, schema, _h, _e in (self.tools.TOOLS + sys.modules["ops_fake_under_test.readtools"].TOOLS

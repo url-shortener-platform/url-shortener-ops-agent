@@ -28,6 +28,7 @@ provides_tools:
   - ops_alerts
   - ops_app_health
   - ops_github_open_value_pr
+  - ops_github_open_dns_pr
   - ops_github_pr_status
   - ops_github_revise_pr
   - ops_github_open_revert_pr
