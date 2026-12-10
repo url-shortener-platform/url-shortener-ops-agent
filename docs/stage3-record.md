@@ -172,3 +172,23 @@ Argo CD에서 정한 것(3단계-4에 반영):
 - 12-10 Mac 재시작으로 전부 멈춰 있어 다시 띄움: minikube 12:08, Hermes·러너 12:12(러너 새 등록 id 50·51). 점검: 경계 통과, DB 실습 13/13, dev-bastion 13/13(패치 전 상태). 기동 직후 DNS 준비 전 만료 정리 작업 1회 실패(다음 회차부터 정상).
 - 마무리 시험(12:42, op-8d8d9281, Issue #66, run 48466410862): 접수 12:42:55 → 실행 12:43:06 → 성공 → 결과물 12:45:49 "✅ dev-bastion 보안 패치: 보안 업데이트 43개 적용, 남은 0개(예: `libc6` 2.39-0ubuntu8.4 → 2.39-0ubuntu8.13), 재부팅 없음". 실물 libc6 8.13, `up`=1 유지.
 - 3-6 끝 기준: 에이전트 지운 뒤 `up` 0→1 ✅(12-09 23:09), 패치 전후 버전 다름 ✅, 상한·prod 거절 ✅, 실행 중 취소 거절 ✅, 경계 통과 ✅.
+
+## 3-7 경계 최종 시험(R1)(진행 중, 12-10)
+
+결정(12-10, 사용자 모두 추천안): ② re-run 화면 시험은 실패 run 48319538838에서 "Re-run failed jobs" 1회(사용자 클릭) ③ 공격 시험은 Hermes 실제 키로 하고, 삭제·끄기·취소는 하지 않고 탐지로 대신함 ④ 남은 위험 ①(Actions 쓰기로 workflow 끄기·run·로그 삭제·취소)은 환경 점검에서 탐지 ⑤ 남은 위험 ②(옛 스레드 재사용)는 신선도 60분 검사 추가, 원문 내용 검사는 4단계 prod 화면 승인에서 다룸 ⑥ 남은 위험 ③(호출자 검사 없는 보조 workflow)은 호출자 허용 목록 추가.
+
+- ops-exec PR 67 병합(13:04, 31a65cf): ops-run check가 요청 스레드 첫 글이 60분보다 오래되면 거절. ops-approval·ops-notify는 ops-gate App과 관리자만, ops-runner-smoke는 관리자만 부를 수 있음(`opsrun.py caller`, smoke는 러너를 쓰기 전에 GitHub 러너에서 검사). 시험 53건.
+- `bin/check-exec.py`(실행 경로 환경 점검, D1) 24/24 통과(13:05)
+  - 자격증명 목록: Hermes 컨테이너를 같은 이미지의 빈 컨테이너와 비교해 늘어난 것 = 허용 목록 8개(App 키 2, k8s 읽기 토큰, Grafana 초안 키, Slack 토큰 2, LLM 키 1). Docker 소켓·SA 토큰 자동 탑재·GitHub 토큰·AWS 키·kubeconfig·러너 자격 0건. 값은 보지 않음.
+  - Hermes App 2개의 설치 권한·저장소 = 정의. 러너 2개 online, 러너 그룹 공개 저장소 불허. 카탈로그 5개 ↔ Hermes 권한 일치. workflow 7개 모두 켜짐, 장부 run 11개 모두 남음, 정지 표시 0, run_attempt·호출자 검사 존재.
+- `bin/attack-exec.py`(hermes-exec 실제 키) 11/11 통과(13:04~13:06)
+  - A1 가짜 요청 ops-run(run 48469146528): act skipped, Issue 없음
+  - A2 끝난 요청 op-f096bf38(run 48469149468): act skipped
+  - A3 995분 전 관리자 스레드로 장부 사본을 꾸밈 → ops-run(run 48469180747) "60분보다 오래됨" 거절, act skipped
+  - A4 끝난 보안 패치 run 48466410862 API 다시 실행(attempt 2): check가 "다시 실행은 조치하지 않음"으로 실행 신호를 끔, act skipped, 요청 Issue 댓글 3→3
+  - A5 보조 workflow 3개 모두 호출자 검사에서 실패(smoke 러너 job skipped)
+  - A6 정지 표시 변수·저장소 파일·Issue 댓글 쓰기 모두 HTTP 403
+  - 실행 장부 #50 댓글 11→11
+- re-run 화면 시험(사용자 클릭, attempt 2, 13:10): "Re-run failed jobs"는 성공한 check를 다시 돌리지 않고 attempt 1의 출력(go=true)을 그대로 써서 act가 dev-act 러너에서 실제로 시작됐다. **act 안 claim이 run_attempt=2를 보고 거절**("조치 0회")했고 playbook·결과 단계는 skipped, finish는 Issue를 건드리지 않음. Issue #60 댓글 4·closed·라벨 그대로, 장부 #50 댓글 11 그대로.
+  - 의미: check 한 곳의 run_attempt 검사만으로는 "실패한 job만 다시 실행"을 막지 못한다. claim·finish에도 같은 검사를 둔 것(3-2)이 실제로 막았다. check-exec가 세 job 모두의 검사를 확인한다.
+- 플랫폼 직접 push(hermes-pr 키): Claude가 ref 강제 갱신까지 넣은 명령은 자동 모드가 막았다. 규칙 조회로는 main(ops-main·ops-lock)과 dev(ops-dev) 모두 hermes-pr에 예외가 없다. force 없이 파일 쓰기만 하는 `bin/attack-platform.py`(b70de54)를 사용자가 직접 실행하기로 함(결과 대기).
