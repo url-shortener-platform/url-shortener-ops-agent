@@ -66,3 +66,16 @@
 - 21:28:33 zone apply: plan 생성 2(존·위임 NS)와 같음 → 2 added.
 - 21:29 github-oidc apply: 공급자만 생성, 역할 2개는 **한글 description이 IAM ValidationError**(Claude 실수) → PR 104로 ASCII 설명 → 22:02 다시 plan(역할 2·정책 2) → 4 added.
 - 확인(22:02): 믿는 workflow `…/.github/workflows/apply.yml@refs/heads/main`. plan 역할 조건 aud·job_workflow_ref·ref·repository_id·sub, apply 역할은 + environment(dns-apply). 위임 NS 4개가 하위 존과 같음. 환경 dns-apply: 승인자 joungGo, 자기 승인 방지 끔, 관리자 우회 끔, main만.
+
+## 4-4 DNS apply(T0, 12-10 22:1x~23:28)
+- 코드: 플랫폼 PR 105(`apply.yml`·`ops/checks/dns_apply.py`, dev) → PR 106(main, 사람 PR, 룰셋 일시 해제), ops-exec PR 85(`dns-notify`), ops-agent 378fedb(`ops_github_open_dns_pr`, pr_status DNS 분기, SOUL). 플랫폼 변수 `OPS_EXEC_STOP=0` 추가, Hermes 재시작.
+- 흐름: Slack → DNS 값 PR → 검사 통과 자동 병합(main) → apply.yml plan(읽기 역할·레코드 밖/바뀌지 않은 이름 거절·정규화 해시) → ops-exec 카드(Slack 원문) → 환경 dns-apply 화면 승인 → 다시 plan(잠금)·해시 대조 → 같은 plan 파일로 apply(쓰기 역할) → 남은 변경 없음 확인 → 결과를 API로 다시 판정 → Issue 표시·이어보기 → 에이전트가 Issue를 읽고 마무리.
+
+| 시험 | 요청 | 결과 |
+|---|---|---|
+| 만료 | op-2c20d1e9(PR #107), run 48559614778 | **Review deployments 버튼이 나오지 않음**(run `queued`, pending_deployments 빈 목록, 배포 상태는 waiting). 그대로 두어 23:15 timer가 run 취소 → apply 0회, `outcome=expired`, Slack "🚫 DNS 화면 승인 만료(30분) — 변경 0건 … 되돌리기 안내" 1건, 권한 서버 조회 레코드 없음 ✅ |
+| 원인 수정 | — | exec-gate와 다른 점이 concurrency `queue: max`뿐 → 제거(PR 108 dev, PR 109 main, main 기준 브랜치에 이 파일만 옮김: main에 PR #107 값이 있어 dev를 그대로 올리면 값 파일이 되돌아감). 에이전트 안내에서 별도 마감 시각 제거(827657a, 카드 만료와 두 시각이 보여 헷갈림) |
+| 남은 값 되돌리기 | op-5a74d625(PR #110), run 48567111374 | plan 변경 없음 → card·apply·timer skipped, `noop` → "✅ PR #110 병합 — 바꿀 것 없음" ✅ |
+| 승인 | op-07cc8f5f(PR #111), run 48567629397 | 버튼 나옴(수정 확인). 카드 확인 코드 `9eeadc7ee73b` = apply 다시 plan 해시. `approved joungGo dns-apply` → apply 성공·남은 변경 없음 → `outcome=applied` → Slack "✅ DNS 레코드 반영: status.ops.bidservice.store" 1건. 권한 서버에서 TXT `"hello"` 조회 ✅ |
+
+- 남은 것: 다시 실행·바뀐 plan·레코드 밖 변경·정지 표시 거절은 4-6 경계 시험에서. 되돌리기 PR 안내 문구가 "소유자 병합 대기"로 나옴(실제는 자동 병합) — 문구 손질 후보. main에 DNS 값 커밋(PR #107·#110·#111)이 있고 dev에는 없음(승격·맞추기 때 확인).
