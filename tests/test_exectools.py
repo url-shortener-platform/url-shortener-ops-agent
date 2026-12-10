@@ -152,6 +152,18 @@ class ExecTest(base.Base):
         self.assertIn("60분 2회 상한", out["reason"])
         self.assertIn("api 재시작", self.ledger.load(self.rid())["settled"]["summary"])
 
+    def test_screen_playbook_records_approval_wait_so_idle_sweep_waits(self):
+        """12-10 ③: 화면 승인을 기다리는 30분 동안 15분 진행 없음으로 먼저 닫히면 안 된다."""
+        self.call("ops_run_ansible_playbook", playbook="rds-temp-user", env="dev", ttl_min=10,
+                  account_choice="new-drop", goal="1/2")
+        asking = self.ledger.load(self.rid())["asking"]
+        self.assertEqual(asking["what"], "approval")
+        self.assertGreater(asking["limit_min"], 30, "gate 30분보다 길어야 한다")
+
+    def test_auto_playbook_has_no_approval_wait(self):
+        self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")
+        self.assertIsNone(self.ledger.load(self.rid()).get("asking"))
+
     def test_dev_db_temp_user_args_and_summary(self):
         bad = self.call("ops_run_ansible_playbook", playbook="rds-temp-user", env="dev", ttl_min=300,
                         account_choice="new-drop", goal="1/2")

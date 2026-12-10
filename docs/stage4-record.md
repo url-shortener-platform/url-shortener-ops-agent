@@ -1,0 +1,50 @@
+# 4단계 기록: 화면 승인과 인프라·서버 연계
+
+설계 4단계 행: dns apply·followup·WAF, minikube Traefik, 승인 카드와 ▶, exec-gate. 항목 T0·T3·C1·C2.
+완료 기준: apply를 실패시키면 서버 작업 0회, 늦은 승인 클릭에도 결과물 1건. 중단 조건: 순서가 뒤집히거나 다른 리소스가 apply됨.
+계획: 설계 사이트 `63-stage4-plan.html`. 역할 이름만 쓴다. 시각은 KST.
+
+## 결정(12-10 15:40, 사용자, 모두 추천안)과 계획 검토 반영
+
+| 번호 | 결정 |
+|---|---|
+| 1 | DNS apply 대상은 실제 Route 53 하위 존 `ops.bidservice.store`(사용자 터미널) |
+| 2 | OIDC 역할 2개: plan 읽기, DNS 레코드 쓰기(환경 dns-apply + `apply.yml@main`으로 고정) |
+| 3 | 화면 승인 환경은 공개 플랫폼 저장소에 `exec-prod`·`dns-apply`. 승인자 사용자, main만, 자기 승인 방지 끔, **관리자 우회 끔**(15:5x 결정) |
+| 4 | dev 화면 승인 대상: `rds-temp-user`·`security-patch`(T3를 하면 60분 넘는 IP 차단) |
+| 5 | T3(IP 차단)는 조건부 → 0단계 결과 Traefik에 공식 거부 기능이 없어 **6단계로 미룸** |
+| 6 | 승인 카드는 ops-exec가 Slack 원문을 직접 읽어 만든다(에이전트가 넘긴 원문 안 씀). 공개 저장소에는 요청 번호·확인 코드만 |
+| 7 | 4단계 LLM 상한 $10 |
+
+계획 검토(다섯 관점 + 익명 상호 평가, 15:2x~15:3x): 승인은 넘겨받은 기록이 아니라 GitHub API 조회로 믿는다, apply·followup은 한 workflow 직렬, OIDC는 workflow까지 고정, 관문 파일은 자동 병합 밖.
+
+## 4-0 확인(15:45)
+
+공식 문서·실제 기록·로컬 시험. 승인 조회 API(`GET …/runs/{id}/approvals`, 시각 칸 없음), 관리자 우회 기본 켜짐, 플랫폼 저장소(12-01 생성)는 바뀌지 않는 ID 형식 OIDC sub 대상, App 토큰 push는 workflow 시작(12-04 ops-merge 기록), Terraform 저장 plan은 state가 바뀌면 `Saved plan is stale`로 거부(로컬 v1.14.7), Traefik v3.7.6(차트 41.0.2)에 IP 거부 미들웨어 없음. 자세한 표는 계획 페이지.
+
+## 4-1 화면 승인 관문(exec-gate)
+
+### 만든 것
+- 플랫폼 환경 `exec-prod`(사용자, 15:5x): 필수 승인자 1명, 자기 승인 방지 끔, 관리자 우회 끔, main만.
+- 플랫폼 `exec-gate.yml`(PR #99 dev → PR #101 main): 비밀·권한 없이 exec-prod 승인만 기다린다. run 이름 `exec-gate <요청 번호> <확인 코드>`.
+- ops-exec PR #75(b120223): 카탈로그 `auth.screen`, ops-run에 gate job. Slack 원문을 직접 읽어 카드(멘션 무력화, 200자) → ops-gate App으로 exec-gate 호출 → run(경로·main·dispatch·이름·run_attempt·부른 쪽)과 승인 기록(exec-prod, 대응표 승인자)을 10초마다 조회. 거절·30분 만료·남의 run·장부 변경이면 exec-gate run 취소, 조치 0회. claim은 이 run의 승인 표시(github-actions, 같은 확인 코드)가 있어야 조치. 시험 74건.
+- ops-agent 4afd49c: 화면 승인 대상 표시와 안내 문구. Hermes 재시작 16:18, 실행 점검 24/24, 경계 점검 통과.
+- 설정: ops-gate App은 이미 플랫폼·ops-exec 둘 다 설치돼 있었음. 새 개인 키(사용자 발급) → ops-exec secret `OPS_GATE_PRIVATE_KEY`(16:15), 변수 `OPS_GATE_CLIENT_ID`(16:18).
+
+### 반영 경로에서 본 것
+- 16:23 승격 요청: PR #99 병합(16:23:20) 19초 뒤라 Argo CD가 아직 옛 커밋 → "승격할 변경 없음". 16:26 맞추기 PR #100. 16:29 배포 중(Progressing) 거절.
+- 16:30 승격 요청이 **S4(.github/workflows)·S3(허용 경로 밖)로 거절** — AI 승격 경로가 관문 파일을 main에 못 올림(의도된 경계). 사람 PR #101로 반영.
+- 승인자가 한 명이라 사람 PR은 코드 소유자 승인을 스스로 못 함 → 사용자가 ops-main 룰셋의 코드 소유자 승인을 잠시 해제(16:37:33) → 병합(16:37:52) → 복구(16:38:08). 복구 확인(`require_code_owner_review: true`, 필수 검사 4개). PR #94(12-09)와 같은 절차. 팀(승인자 2명 이상)에서는 필요 없음.
+- 고칠 것: 승격 거절 안내의 "할 일"이 workflow 파일에도 "승격 대상에서 제외"라고 함 → "관리자가 main으로 사람 PR"로 바꾼다.
+
+### 시험(16:38~)
+
+| 시험 | 요청 | 결과 |
+|---|---|---|
+| ① 승인 | op-311ca906(30분) | 카드 원문 = Slack 원문, 확인 코드 `6d845900cd35` = exec-gate 48497894870 이름. 승인 `approved joungGo exec-prod` → ▶ 16:43:51 → ops-run 48497818175 check·gate·act·finish 성공 → 계정 `temp_ro_311ca906` 결과물 1건 ✅ |
+| ①′ 승인(②를 시도하다 승인을 누름) | op-17b78f0a(10분) | exec-gate 48498769042 승인 → 발급. 승인 경로 한 번 더 확인 |
+| ② 거절 | op-af83667e(10분) | exec-gate 48499242756 `rejected joungGo` → gate 거절, act skipped, Slack "🚫 거절 … 화면 승인 거절(joungGo)" 16:51 ✅ |
+| ④ 다시 실행 | ①의 ops-run attempt 2 | check만 돌고 run_attempt 검사로 끝, gate·act skipped, 새 exec-gate 없음, 조치 0회 ✅ |
+| ③ 만료 | op-0d4bbc49(10분), 클릭 안 함 | 관문 쪽은 기대대로: 17:12:05 exec-gate 48497859526 취소, 승인 기록 0건, act skipped, Issue에 "🚫 화면 승인 만료 … 조치 0회". **문제**: 그보다 먼저 16:59 ops-report sweep이 "⌛ 15분 진행 없음"으로 요청을 닫아 Slack에 결과물이 나갔다(조치 0회는 같음). 원인: 화면 승인 대기가 장부 asking에 없어 IDLE 15분 규칙에 걸림. 수정(ops-agent): screen 조치 요청 때 asking `approval` 40분(gate 30분 + 여유 10분) 기록, 시험 2건 |
+
+공개 run 로그에 요청 원문 0건. App 토큰으로 승인 조회 동작 확인(①②).

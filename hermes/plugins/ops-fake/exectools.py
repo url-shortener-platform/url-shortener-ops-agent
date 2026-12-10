@@ -17,9 +17,13 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import context, ghapp, ledger, people, statesync
+from . import context, ghapp, ledger, people, statesync, waits
 
 WORKFLOW = "ops-run.yml"
+# 화면 승인 대기(4단계-1). ops-run gate job은 30분 기다린 뒤 exec-gate를 취소하고 거절을 알린다.
+# 그동안 요청이 "15분 진행 없음"으로 닫히지 않게 장부에 승인 대기를 적는다(12-10 ③ 시험에서 16:59에 먼저 닫힘).
+# 마감은 gate 30분 + 승인 뒤 실행·알림 여유 10분
+APPROVAL_WAIT_MIN = 40
 BOT = "github-actions[bot]"
 # 실제 경로로 실행하는 playbook(ops-exec playbooks/catalog.json에서 켠 것). 나머지는 아직 가짜 경로다.
 PLAYBOOKS: Dict[str, Dict[str, Any]] = {
@@ -151,6 +155,8 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
     def mark(d):
         d["exec"] = {"run": str(run) if run else None, "playbook": playbook, "version": version,
                      "requested_kst": ledger.kst(), "result": None}
+        if entry.get("screen"):
+            waits.start(d, "approval", APPROVAL_WAIT_MIN)
         _step(d, "ops_run_ansible_playbook", goal, f"ops-run 접수(run {run})")
     ledger.update(rid, mark)
     if entry.get("screen"):
