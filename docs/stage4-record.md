@@ -52,3 +52,11 @@
 
 ### 4-1 판정
 계획 완료 기준 5개(클릭 뒤 1회, 미클릭·만료 0회, 승인 run 다시 실행 0회, 카드 원문 = Slack 원문, 공개 로그에 원문 없음) 모두 충족. 남은 후속: 승격 거절 안내 문구(workflow·허용 경로 밖이면 "관리자가 main으로 사람 PR").
+
+## 4-1 후속(12-10 20:4x)
+- 승격 경로 거절(S4·S3·S5)은 최종으로 닫고 할 일을 "관리자가 dev 커밋으로 main에 사람 PR"로 고정(bb13459, 시험 205건). Hermes 재시작 20:48.
+
+## 4-3 AWS 준비(12-10 20:5x~)
+- 확인: 핵심 root가 이미 GitHub OIDC 공급자를 만든다(계정에 하나뿐). 저장소 sub 형식을 바꾸면 ECR push·ai-ops-* 역할 sub가 모두 바뀐다.
+- AWS STS가 2026-01부터 GitHub 클레임(job_workflow_ref·repository_id·ref·environment 등)을 조건 키로 검증(AWS IAM 조건 키 문서) → sub 형식은 그대로 두고 클레임 조건으로 apply.yml@main에 고정.
+- 플랫폼 PR 102(dev): `terraform/github-oidc`(공급자 + gha-dns-plan 읽기 + gha-dns-apply 하위 존 A·CNAME·TXT만), 핵심 root `removed`, `oidc-claims.yml`(dev 1회 시험 뒤 삭제). validate·CI 통과. AWS는 바꾸지 않음.
