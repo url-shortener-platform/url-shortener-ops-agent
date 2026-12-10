@@ -634,6 +634,15 @@ class PromotionTest(GhBase):
         r = self.promote()
         self.assertEqual({f["rule"] for f in r["findings"]}, {"S4", "S3"})
         self.assertEqual(self.gh.pulls, {})
+        self.assertIn("사람 PR", r["next_step"], "할 일은 고정 문구(12-10: 모델이 '승격 대상에서 제외'를 안내)")
+        settled = self.ledger.load(self.rid())["settled"]
+        self.assertEqual(settled["outcome"], "rejected")
+        self.assertIn("사람 PR", settled["summary"])
+
+    def test_nothing_to_promote_when_main_has_dev_commit(self):
+        bad = "badc0de" + "e" * 33
+        self.gh.commit_branch("dev", {".github/workflows/x.yml": "on: push\n", "docs/a.md": "a\n"}, sha=bad)
+        self.argo["status"]["sync"]["revision"] = bad
         self.gh.branches["main"] = bad
         self.assertEqual(self.promote()["error"], "no_change")
 

@@ -231,6 +231,23 @@ def _revert_rejected(rid: Optional[str], findings: List[Dict[str, Any]], goal: s
     return out
 
 
+PROMOTE_HUMAN_PR = ("이 파일은 AI 승격으로 main에 올릴 수 없습니다. 관리자가 dev 커밋을 head로 main에 사람 PR을 열어 "
+                    "코드 소유자 승인 뒤 병합하세요(예: workflow 파일, dev·main 허용 경로 밖 파일)")
+
+
+def _promote_rejected(rid: Optional[str], findings: List[Dict[str, Any]], goal: str) -> str:
+    """승격 경로 거절은 요청자가 고쳐 다시 낼 값이 없는 최종 결과다. 할 일을 고정 문구로 정하고 바로 닫는다.
+    12-10 4단계-1: 모델이 "두 파일을 승격 대상에서 제외"라는 할 수 없는 일을 안내했다."""
+    out = json.loads(_rejected(rid, findings, goal, "ops_github_open_promotion_pr"))
+    out["hint"] = "최종 거절. 다시 부르지 말고 거절 사유와 next_step을 그대로 알린다"
+    out["next_step"] = PROMOTE_HUMAN_PR
+    if rid and ledger.load(rid):
+        why = "; ".join(f"{f.get('rule')} {f.get('field')}" for f in findings)[:200]
+        ledger.update(rid, lambda d: ledger.settle(
+            d, "rejected", f"🚫 거절: dev → main 승격 — 허용되지 않은 경로({why}). 변경 0건. 할 일: {PROMOTE_HUMAN_PR}"))
+    return json.dumps(out, ensure_ascii=False)
+
+
 # ---------- 1. ops_github_open_value_pr ----------
 def open_value_pr(args: Dict[str, Any], **_kw: Any) -> str:
     goal, file, changes = args.get("goal", ""), args.get("file"), args.get("changes")
@@ -785,7 +802,7 @@ def open_promotion_pr(args: Dict[str, Any], **_kw: Any) -> str:
         cat = load_catalog()
         found = promote_findings(cat, files)
         if found:
-            return _rejected(rid, found, goal, tool)
+            return _promote_rejected(rid, found, goal)
         branch = f"promote/{rid}-{sha[:7]}"
         st, _ = ghapp.api("POST", "/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
         if st != 201:

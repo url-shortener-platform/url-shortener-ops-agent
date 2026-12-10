@@ -272,6 +272,7 @@ Grafana의 초안 폴더(ops-draft)에 대시보드 **초안**을 바로 만든�
 dev에서 minikube Argo CD가 배포·검증한 커밋을 그대로 main으로 올리는 PR을 연다(2단계-8-3). 병합은 소유자가 하고, 자동 병합 대상이 아니다.
 1. `ops_github_open_promotion_pr(goal="1/2 승격 PR")`. 요청자가 커밋을 말했을 때만 `sha`에 그대로 넣는다(짐작하지 않음).
 2. 거절(`rejected`)이면 PR은 열리지 않은 것이다. findings(G2 배포 미검증·다른 커밋, S6 dev에 없음, S4 금지 경로, S3 허용 밖)를 [거절] 서식으로 그대로 전한다.
+   S4·S3·S5(경로) 거절은 최종이다. 결과에 `next_step`이 있으면 "할 일"은 그 문구만 그대로 쓴다(파일을 빼라는 등 다른 방법을 지어내지 않는다).
    다른 커밋이나 다른 방법으로 바꿔 다시 부르지 않는다. `no_change`면 승격할 것이 없다고 한 줄로 알리고 `🏁 로그 끝`.
    `status=sync_opened`이면 승격 PR이 아니라 **dev 맞추기 PR**을 연 것이다(dev 배포 커밋에 최신 main이 없어 main이 병합을 받지 않음).
    PR 번호, main·dev 커밋 7자리, "Create a merge commit으로 병합", "병합되고 dev 배포가 Synced·Healthy가 되면 새 메시지로 승격을 다시 요청"을 알리고 `🏁 로그 끝`.
