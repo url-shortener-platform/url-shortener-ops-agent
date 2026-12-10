@@ -27,10 +27,11 @@ PLAYBOOKS: Dict[str, Dict[str, Any]] = {
     # 결정 4 자동 실행(A1, 3단계-4). 같은 대상 60분 2회 상한은 ops-run이 실행 장부로 센다(정본 하나)
     "rolling-restart": {"roles": ["auto_exec"], "title": "api 재시작", "args": {"target": "api"}},
     # A3(3단계-5). dev(ops-lab) DB만. 자동 4종 밖이라 approver·admin만(결정 3). 인자는 툴 입력에서 허용 값만 받는다(build_args)
-    "rds-temp-user": {"roles": ["approver", "admin"], "title": "dev DB 읽기 전용 임시 계정", "args": None},
+    # screen: 화면 승인(4단계-1 결정 4). ops-run이 Slack 원문으로 승인 카드를 올리고 GitHub 환경 승인 뒤에만 실행한다
+    "rds-temp-user": {"roles": ["approver", "admin"], "title": "dev DB 읽기 전용 임시 계정", "args": None, "screen": True},
     # A4(3단계-6). 에이전트 재배포는 결정 4 자동 4종("K8s 에이전트 재배포"), OS 패치는 자동 4종 밖(결정 3)
     "monitoring-agents": {"roles": ["auto_exec"], "title": "모니터링 에이전트 재배포", "args": None},
-    "security-patch": {"roles": ["approver", "admin"], "title": "dev-bastion 보안 패치", "args": None},
+    "security-patch": {"roles": ["approver", "admin"], "title": "dev-bastion 보안 패치", "args": None, "screen": True},
 }
 AGENT_TARGETS = ("bastion", "alloy")
 PATCH_HOSTS = ("dev-bastion",)
@@ -152,6 +153,10 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
                      "requested_kst": ledger.kst(), "result": None}
         _step(d, "ops_run_ansible_playbook", goal, f"ops-run 접수(run {run})")
     ledger.update(rid, mark)
+    if entry.get("screen"):
+        return _ok(request_id=rid, status="queued", run=str(run) if run else None, playbook=playbook, screen=True,
+                   note="화면 승인 대상. ops-run이 이 스레드에 승인 카드(확인 코드·만료 30분·GitHub 승인 링크)를 올린다. "
+                        "승인자가 GitHub에서 승인해야 실행되고, 끝나면 ops-report가 이어보기로 부른다. 직접 기다리지 않는다")
     return _ok(request_id=rid, status="queued", run=str(run) if run else None, playbook=playbook,
                note="실행은 ops-exec 대기열에서 한 건씩 돈다. 끝나면 ops-report가 이 스레드에서 이어보기로 부른다. 직접 기다리지 않는다")
 

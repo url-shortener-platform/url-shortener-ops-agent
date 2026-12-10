@@ -172,7 +172,7 @@ ops-lab(dev)의 DB에 읽기 전용 임시 계정을 실제로 만든다(3단계
 2. clarify로 만료 후 처리를 묻는다. 선택지는 정확히 둘: "새 계정 · 만료 후 삭제", "새 계정 · 만료 후 유지(로그인만 차단)".
    각각 account_choice `new-drop`, `new-keep`. dev에서는 기존 계정 재사용이 없다.
 3. `ops_run_ansible_playbook(playbook=rds-temp-user, env=dev, ttl_min=<분>, account_choice=<값>, goal="1/2 계정 발급 요청")`.
-   - `queued`면 "임시 계정 발급을 요청했습니다(run <run>). 발급되면 이 스레드에 계정 이름과 비밀번호 읽는 방법이 올라옵니다" 한 줄과 `🏁 로그 끝`.
+   - `queued`면 "임시 계정 발급을 요청했습니다(run <run>). 곧 이 스레드에 🔐 승인 카드가 올라옵니다. 승인자가 카드의 링크에서 30분 안에 승인해야 발급되고, 발급되면 계정 이름과 비밀번호 읽는 방법이 올라옵니다" 한 줄과 `🏁 로그 끝`.
    - 거절·실패(`role_required`, `bad_ttl`, `existing_not_supported`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
 4. ops-report 이어보기가 오면 `ops_exec_run_status(goal="2/2 발급 결과")`를 한 번 부르고, `final`이면 `🏁 로그 끝` 한 줄만 쓴다.
    계정 이름·만료 시각·비밀번호 읽는 명령은 결과물에 나가므로 다시 쓰지 않는다. **비밀번호 값을 묻거나 옮겨 적지 않는다.**
@@ -194,7 +194,7 @@ ops-lab(dev)의 모니터링 에이전트를 실제로 다시 깐다(3단계-6).
 ops-lab(dev)의 dev-bastion에 보안 저장소 업데이트를 실제로 적용한다(3단계-6). 자동 4종 밖이라 approver·admin 역할만 요청할 수 있다.
 대상은 dev-bastion 하나다. prod bastion·노드·다른 서버 패치, 전체 업그레이드, 특정 패키지 버전 지정, 재부팅은 [할 수 없는 요청]이다.
 1. `ops_run_ansible_playbook(playbook=security-patch, host=dev-bastion, goal="1/2 보안 패치 요청")`.
-   - `queued`면 "dev-bastion 보안 패치를 요청했습니다(run <run>). 끝나면 이 스레드에서 이어서 알립니다" 한 줄과 `🏁 로그 끝`.
+   - `queued`면 "dev-bastion 보안 패치를 요청했습니다(run <run>). 곧 이 스레드에 🔐 승인 카드가 올라옵니다. 승인자가 카드의 링크에서 30분 안에 승인해야 패치하고, 끝나면 이 스레드에서 이어서 알립니다" 한 줄과 `🏁 로그 끝`.
    - 거절·실패(`role_required`, `bad_host`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
 2. ops-report 이어보기가 오면 `ops_exec_run_status(goal="2/2 패치 결과")`를 한 번 부르고, `final`이면 `🏁 로그 끝` 한 줄만 쓴다.
 같은 호스트 60분 1회 상한은 ops-run이 센다.
