@@ -855,6 +855,7 @@ class DnsToolTest(GhBase):
         s = self.call(self.ct.pr_status, pr=r["pr"])
         self.assertEqual(s.get("status"), "apply_pending", s)
         self.assertNotIn("final", s)
+        self.assertNotIn("deadline_kst", s, "승인 기한은 카드의 만료 하나만(12-10 시험)")
         d = self.ledger.load(r["request_id"])
         self.assertEqual(d["asking"]["what"], "approval")
         self.assertFalse(d.get("settled"))

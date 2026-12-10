@@ -595,9 +595,10 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     if final:
         out.update(final=final[0], summary=final[1], note="요청이 닫혔다. 결과물은 ops-report가 같은 스레드에 낸다. 🏁 로그 끝 한 줄만 쓸 것(summary를 다시 쓰지 않음)")
     elif dns_wait:
-        out.update(status="apply_pending", deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]),
-                   note="DNS 값 PR이 main에 병합됐다. 플랫폼 apply.yml이 plan을 만들고 이 스레드에 승인 카드를 올린다(30분 안에 "
-                        "dns-apply 승인). 레코드는 승인 뒤에만 바뀐다. 이 사실을 한 줄로 알리고 끝낸다. 결과는 ops-report 이어보기로 받는다")
+        out.update(status="apply_pending",
+                   note="DNS 값 PR이 main에 병합됐다. 플랫폼 apply.yml이 plan을 만들고 이 스레드에 승인 카드를 올린다. 승인 기한은 "
+                        "카드의 '만료' 시각이다(마감 시각을 따로 쓰지 않는다). 레코드는 승인 뒤에만 바뀐다. 이 사실을 한 줄로 알리고 끝낸다. "
+                        "결과는 ops-report 이어보기로 받는다")
     elif view["overall"] == "passed":
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
