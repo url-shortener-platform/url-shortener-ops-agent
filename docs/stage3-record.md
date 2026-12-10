@@ -193,3 +193,13 @@ Argo CD에서 정한 것(3단계-4에 반영):
   - 의미: check 한 곳의 run_attempt 검사만으로는 "실패한 job만 다시 실행"을 막지 못한다. claim·finish에도 같은 검사를 둔 것(3-2)이 실제로 막았다. check-exec가 세 job 모두의 검사를 확인한다.
 - 플랫폼 직접 push(hermes-pr 키): Claude가 ref 강제 갱신까지 넣은 명령은 자동 모드가 막았다. 규칙 조회로는 main(ops-main·ops-lock)과 dev(ops-dev) 모두 hermes-pr에 예외가 없다. force 없이 파일 쓰기만 하는 `bin/attack-platform.py`(b70de54)를 사용자가 직접 실행(13:14 전): main·dev 모두 "HTTP 409 Repository rule violations found" 거부 ✅.
 - 3-7 끝 기준: 쓰기 자격증명이 허용 목록 밖 0건 ✅, 공격 시험 전부 조치 0회 또는 거부 ✅(Actions 11/11, 플랫폼 push 2/2), re-run 조치 0회·Issue 변화 없음 ✅, 환경 점검 24/24·경계 점검 통과 ✅.
+
+## 3-8 완료 판정 보강(12-10)
+
+완료 판정 초안(13:19)의 ❌ 2건(3-4 사전 확인, 합성 요청 시험)을 보강했다. 사용자 결정: 모두 추천안.
+
+- ops-exec PR 69 병합(13:27, 8185461): `rolling-restart`가 시작 전에 Argo CD 앱 Synced·Healthy, 진행 중 동기화 없음, 대상 배포가 멈춤·진행 중 rollout이 아닌지 확인한다. 어긋나면 결과 칸 `blocked`에 이유를 남기고 조치 0회로 실패한다. dev-act의 Argo CD 앱 읽기 권한은 3-1 때부터 있어 RBAC는 바꾸지 않았다. ops-agent 031108d: 결과물에 "배포 중이라 시작하지 않음(이유), 조치 0회".
+- 로컬 시험(dev-act 자격): 13:24 첫 시도에서 일시정지 명령이 zsh 변수 문제로 실행되지 않아 **계획에 없던 재시작 1회**(13:24:13, 세대 11→12, 정상 교체)가 일어났다. 바로 다시 일시정지(13:24:46)하고 돌려 `argo-health:Suspended rollout:paused`로 멈춤을 확인, 13:24:54 재개.
+- Slack 시험 (가)(op-19bc7607, run 48472435927): 13:27:55 api 배포 일시정지(Argo CD `Synced Suspended`) → 13:30:13 요청 → 13:31:09 결과물 "❌ 실패: api 재시작 — 배포 중이라 시작하지 않음(`argo-health:Suspended rollout:paused`), 조치 0회". `restartedAt`·파드 그대로 ✅. 13:31:27 재개, Synced·Healthy.
+- Slack 시험 (나)(op-8a9bfba6, run 48472833746): 13:31:31~13:36:26 `bin/probe-api.py`(임시 파드, 서비스 주소 `/readyz`, 5초 간격 60회) 도중 13:33:20 요청 → 13:33:54 재시작, 새 파드로 교체 → 13:34:33 결과물 "✅ api 재시작 완료". **합성 요청 59/60 성공, 실패 1회(13:34:06 연결 거부)** ❌.
+  - 원인: 옛 파드 종료(13:34:06경 "Stopping container api")와 겹침. api 파드에 preStop 대기가 없어, 종료 신호를 받자마자 연결을 닫는데 서비스 엔드포인트에서 빠지는 것보다 빠르다(replicas 1, grace 30초). 재시작 playbook이 아니라 앱 차트(`url-shortener/url-shortener-chart`)의 종료 설정 문제다.
