@@ -9,7 +9,10 @@
 5. ops-exec workflow가 모두 켜져 있다(남은 위험 ①: Actions 쓰기로 끌 수 있음 → 탐지).
 6. 실행 장부(Issue #50)의 run이 모두 남아 있다(남은 위험 ①: run 삭제 → 탐지).
 7. 정지 표시 OPS_EXEC_STOP이 있고 0 또는 1이다.
-8. 다시 실행·호출자 검사가 main의 workflow에 들어 있다.
+8. 다시 실행·호출자 검사가 main의 workflow에 들어 있다(dns-notify 포함).
+9. 4단계 관문(4단계-6): 화면 승인 환경 exec-prod·dns-apply는 소유자 승인·main만·관리자 우회 없음,
+   CODEOWNERS가 관문 파일(workflow·ops/checks·OIDC 역할)을 관리자 팀에 묶음(DNS 값 파일만 소유자 없음),
+   apply.yml에 다시 실행·정지·해시·verify 검사가 있고 queue를 쓰지 않음, OIDC 역할 신뢰 조건(main·workflow·환경)이 코드에 있음.
 
   python3 bin/check-exec.py
 """
@@ -203,10 +206,73 @@ def guard_checks() -> List[Tuple[bool, str]]:
     run = gh(f"repos/{EXEC}/contents/.github/workflows/ops-run.yml?ref=main")
     text = base64.b64decode(run["content"]).decode() if run else ""
     rows.append((text.count("RUN_ATTEMPT: ${{ github.run_attempt }}") >= 3, "ops-run: check·claim·finish 모두 run_attempt를 넘겨 검사"))
-    for w in ("ops-approval", "ops-notify", "ops-runner-smoke"):
+    for w in ("ops-approval", "ops-notify", "ops-runner-smoke", "dns-notify"):
         f = gh(f"repos/{EXEC}/contents/.github/workflows/{w}.yml?ref=main")
         t = base64.b64decode(f["content"]).decode() if f else ""
         rows.append((f"opsrun.py caller {w}" in t, f"{w}: 호출자 검사 있음"))
+    return rows
+
+
+PLATFORM = "url-shortener-platform/url-shortener-eks-platform"
+OWNER_LOGIN = "joungGo"
+ADMINS = "@url-shortener-platform/ops-admins"
+GATE_PATHS = [".github/workflows/apply.yml", ".github/workflows/exec-gate.yml", ".github/CODEOWNERS",
+              "ops/checks/dns_apply.py", "ops/checks/catalog.py", "terraform/github-oidc/main.tf"]
+UNOWNED_OK = ["terraform/dns/surface.auto.tfvars.json"]
+
+
+def plat_file(path: str) -> str:
+    f = gh(f"repos/{PLATFORM}/contents/{path}?ref=main")
+    return base64.b64decode(f["content"]).decode() if f else ""
+
+
+def codeowners_of(text: str, path: str) -> List[str] | None:
+    """마지막으로 맞는 줄의 소유자(GitHub 규칙: 뒤 줄이 이긴다). 맞는 줄이 없으면 None."""
+    import fnmatch
+    owners = None
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        pat, *who = line.split()
+        p = pat.lstrip("/")
+        hit = (pat == "*") or (p.endswith("/") and path.startswith(p)) or fnmatch.fnmatch(path, p) \
+            or (not p.endswith("/") and path.startswith(p + "/"))
+        if hit:
+            owners = who
+    return owners
+
+
+def judge_env(name: str, env: Dict[str, Any] | None, branches: List[str]) -> List[Tuple[bool, str]]:
+    env = env or {}
+    rules = env.get("protection_rules") or []
+    reviewers = [r["reviewer"].get("login") for x in rules for r in (x.get("reviewers") or []) if r.get("reviewer")]
+    pol = env.get("deployment_branch_policy") or {}
+    return [(OWNER_LOGIN in reviewers, f"환경 {name}: 화면 승인자에 소유자"),
+            (env.get("can_admins_bypass") is False, f"환경 {name}: 관리자 우회 없음"),
+            (bool(pol.get("custom_branch_policies")) and branches == ["main"], f"환경 {name}: main 브랜치만({branches})")]
+
+
+def stage4_checks() -> List[Tuple[bool, str]]:
+    rows: List[Tuple[bool, str]] = []
+    for name in ("exec-prod", "dns-apply"):
+        env = gh(f"repos/{PLATFORM}/environments/{name}")
+        pols = gh(f"repos/{PLATFORM}/environments/{name}/deployment-branch-policies") or {}
+        rows += judge_env(name, env, sorted(b["name"] for b in pols.get("branch_policies") or []))
+    co = plat_file(".github/CODEOWNERS")
+    for path in GATE_PATHS:
+        rows.append((ADMINS in (codeowners_of(co, path) or []), f"CODEOWNERS: {path} → 관리자 팀"))
+    for path in UNOWNED_OK:
+        rows.append((codeowners_of(co, path) == [], f"CODEOWNERS: {path}만 소유자 없음(자동 병합 값)"))
+    ap = plat_file(".github/workflows/apply.yml")
+    for needle, text in (("run_attempt", "다시 실행 검사"), ("OPS_EXEC_STOP", "정지 표시"), ("--want", "승인 뒤 해시 대조"),
+                         ("environment: dns-apply", "쓰기 job은 화면 승인 환경"), ("  verify:", "반영 확인 job")):
+        rows.append((needle in ap, f"apply.yml: {text}"))
+    rows.append(("queue:" not in ap.replace("queue: max는", ""), "apply.yml: queue 안 씀(승인 버튼 숨김 방지)"))
+    oidc = plat_file("terraform/github-oidc/main.tf")
+    for needle, text in ((":job_workflow_ref", "workflow 경로"), (":ref\"", "main ref"), (":repository_id", "저장소 ID"),
+                         (":environment:${var.apply_environment}", "쓰기 역할은 환경 sub")):
+        rows.append((needle in oidc, f"OIDC 역할 신뢰: {text}"))
     return rows
 
 
@@ -214,7 +280,7 @@ def main() -> int:
     rows: List[Tuple[bool, str]] = []
     for title, fn in [("자격증명", cred_checks), ("GitHub App", app_checks), ("러너", runner_checks),
                       ("카탈로그", catalog_checks), ("workflow", workflow_checks), ("실행 장부", ledger_checks),
-                      ("정지 표시", stop_checks), ("다시 실행·호출자 검사", guard_checks)]:
+                      ("정지 표시", stop_checks), ("다시 실행·호출자 검사", guard_checks), ("4단계 관문", stage4_checks)]:
         print(f"[{title}]", flush=True)
         part = fn()
         for good, text in part:
