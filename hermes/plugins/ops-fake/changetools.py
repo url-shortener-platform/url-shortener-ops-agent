@@ -215,7 +215,8 @@ def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[
         d["state"] = "running"
         d["change"] = {"pr": pr["number"], "url": pr["html_url"], "branch": branch, "file": file, "revisions": 0,
                        "before": current, "after": new, "revert_of": revert_of, "opened_kst": ledger.kst(),
-                       "apply": cat["surfaces"][file].get("apply")}
+                       "apply": cat["surfaces"][file].get("apply"),
+                       "auto_merge": cat["surfaces"][file].get("approval") != "owner"}
         waits.start(d, "checks", CHECKS_WAIT_MIN)
         tools._step(d, "ops_github_open_revert_pr" if revert_of else "ops_github_open_value_pr", goal, f"PR #{pr['number']} 열림")
     ledger.update(rid, fn)
@@ -599,6 +600,9 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                    note="DNS 값 PR이 main에 병합됐다. 플랫폼 apply.yml이 plan을 만들고 이 스레드에 승인 카드를 올린다. 승인 기한은 "
                         "카드의 '만료' 시각이다(마감 시각을 따로 쓰지 않는다). 레코드는 승인 뒤에만 바뀐다. 이 사실을 한 줄로 알리고 끝낸다. "
                         "결과는 ops-report 이어보기로 받는다")
+    elif view["overall"] == "passed" and ch.get("auto_merge") and not (ch.get("promote") or ch.get("sync")):
+        out.update(merge="auto", note="검사 통과. 승인 불필요 값이라 ops-merge가 곧 자동 병합한다(사람 병합·마감 안내 없음). "
+                                      "그 사실을 한 줄로 알리고 끝낸다. 병합 결과는 ops-report 이어보기로 받는다")
     elif view["overall"] == "passed":
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))

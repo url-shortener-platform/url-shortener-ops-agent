@@ -850,6 +850,13 @@ class DnsToolTest(GhBase):
             self.assertEqual(r.get("error"), "rejected", (kw, r))
         self.assertEqual(self.gh.pulls, {})
 
+    def test_checks_passed_says_auto_merge_without_deadline(self):
+        r = self.open_dns()
+        self.gh.set_checks(self.head_sha(r["pr"]), ALL_PASS)
+        s = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual((s.get("checks"), s.get("merge")), ("passed", "auto"), s)
+        self.assertNotIn("deadline_kst", s)
+
     def test_merged_waits_for_apply_result(self):
         r = self.merged()
         s = self.call(self.ct.pr_status, pr=r["pr"])
