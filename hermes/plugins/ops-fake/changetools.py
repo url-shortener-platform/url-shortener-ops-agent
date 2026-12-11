@@ -332,6 +332,11 @@ def dns_busy(rid: str) -> List[Dict[str, Any]]:
         fresh = bool(reserved and (now - reserved).total_seconds() < DNS_RESERVE_MIN * 60)
         if (d.get("change") or {}).get("file") != DNS_FILE and not fresh:
             continue
+        pr_no = (d.get("change") or {}).get("pr")
+        if pr_no:  # 사람이 병합하지 않고 닫은 PR은 알림이 오지 않아 장부가 열린 채 남는다(12-11 #117)
+            st, pr = ghapp.api("GET", f"/repos/{{repo}}/pulls/{pr_no}")
+            if st == 200 and isinstance(pr, dict) and pr.get("state") == "closed" and not pr.get("merged"):
+                continue
         if not tools._closed(d):
             found.append(_f("Q1", "순서", f"앞 DNS 요청 {d.get('id')}이(가) 아직 끝나지 않음(DNS 변경은 한 번에 하나). "
                                         "그 요청이 끝난 뒤 채널에 새 메시지로 다시 요청", None))

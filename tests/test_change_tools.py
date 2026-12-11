@@ -929,6 +929,12 @@ class DnsToolTest(GhBase):
         rid = [p.stem for p in self.ct.ledger._dir().glob("op-*.json")][0]
         self.assertNotIn("dns_reserved", self.ct.ledger.load(rid))
 
+    def test_pr_closed_without_merge_does_not_block(self):
+        first = self.open_dns()
+        self.gh.pulls[first["pr"]].update(state="closed")
+        self._other_thread("1764645555.000555")
+        self.assertTrue(self.open_dns(set={"docs": {"type": "TXT", "value": "b", "ttl": 300}}).get("ok"))
+
     def test_unfinished_apply_run_blocks(self):
         self.gh.apply_runs = [{"id": 1, "status": "waiting"}]
         self.assertFalse(self.open_dns().get("ok"))
