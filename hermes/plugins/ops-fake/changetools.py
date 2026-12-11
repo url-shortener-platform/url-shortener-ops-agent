@@ -295,6 +295,28 @@ def dns_names(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
 
 
 DNS_APPLY_WORKFLOW = "apply.yml"
+DNS_RESERVE_MIN = 10  # 검사를 통과한 요청이 PR을 열기까지 자리를 잡아 두는 시간(PR이 열리면 change.file이 이어받는다)
+
+
+def _dns_reserve(rid: str) -> List[Dict[str, Any]]:
+    """한 번에 하나 검사와 자리 잡기를 잠금 하나로 묶는다(12-11 겹침 시험: 9초 차이 두 요청이 모두 통과한 결함).
+    통과하면 장부에 dns_reserved를 적고 빈 목록, 아니면 거절 사유."""
+    with ledger._locked("dns-slot"):
+        found = dns_busy(rid)
+        if not found and ledger.load(rid):
+            ledger.update(rid, lambda d: d.__setitem__("dns_reserved", ledger.iso()))
+        return found
+
+
+def _dns_release(rid: str, out: str) -> str:
+    """PR을 열지 못하고 끝난 호출이면 자리를 돌려준다."""
+    try:
+        ok = bool(json.loads(out).get("ok"))
+    except (ValueError, AttributeError):
+        ok = False
+    if not ok and ledger.load(rid):
+        ledger.update(rid, lambda d: d.pop("dns_reserved", None))
+    return out
 
 
 def dns_busy(rid: str) -> List[Dict[str, Any]]:
@@ -302,8 +324,13 @@ def dns_busy(rid: str) -> List[Dict[str, Any]]:
     GitHub가 시작 전에 취소한다(결과 job도 돌지 않아 요청이 기록 없이 남는다). 그래서 PR을 열기 전에 막는다.
     끝나지 않은 다른 DNS 요청(장부)이나 끝나지 않은 apply run이 있으면, 또는 run 목록을 못 읽으면 거절 사유를 돌려준다."""
     found = []
+    now = ledger.now()
     for d in ledger.all_requests():
-        if d.get("id") == rid or d.get("state") == "settled" or (d.get("change") or {}).get("file") != DNS_FILE:
+        if d.get("id") == rid or d.get("state") == "settled":
+            continue
+        reserved = ledger.parse(d.get("dns_reserved"))
+        fresh = bool(reserved and (now - reserved).total_seconds() < DNS_RESERVE_MIN * 60)
+        if (d.get("change") or {}).get("file") != DNS_FILE and not fresh:
             continue
         if not tools._closed(d):
             found.append(_f("Q1", "순서", f"앞 DNS 요청 {d.get('id')}이(가) 아직 끝나지 않음(DNS 변경은 한 번에 하나). "
@@ -325,34 +352,42 @@ def open_dns_pr(args: Dict[str, Any], **_kw: Any) -> str:
         return err
     try:
         cat = load_catalog()
-        found = path_findings(cat, DNS_FILE, dns=True) or dns_busy(rid)
+        found = path_findings(cat, DNS_FILE, dns=True)
         if found:
             return _rejected(rid, found, goal, tool)
-        if not isinstance(sets, dict) or not isinstance(dels, list) or not (sets or dels):
-            return _rejected(rid, [_f("P2", "set·delete", "바꿀 레코드가 없음", None)], goal, tool)
-        if set(sets) & set(dels):
-            return _rejected(rid, [_f("P2", "set·delete", "같은 이름을 추가·삭제에 함께 넣음", sorted(set(sets) & set(dels)))], goal, tool)
-        text, _ = ghapp.get_file(DNS_FILE, BASE)
-        if text is None:
-            return _rejected(rid, [_f("V1", DNS_FILE, "main에 값 파일이 없음", None)], goal, tool)
-        current = _parse(cat, DNS_FILE, text)
-        recs = dict(current.get(DNS_KEY) or {})
-        missing = sorted(n for n in dels if n not in recs)
-        if missing:
-            return _rejected(rid, [_f("P2", "delete", "없는 레코드는 지울 수 없음", missing)], goal, tool)
-        for n in dels:
-            recs.pop(n, None)
-        recs.update(sets)
-        new = dict(current)
-        new[DNS_KEY] = recs
-        found = value_findings(cat, DNS_FILE, current, new)
+        found = _dns_reserve(rid)
         if found:
             return _rejected(rid, found, goal, tool)
-        if new == current:
-            return _err("no_change", "지금 레코드와 같아 바꿀 것이 없음")
-        return _open_pr(rid, KIND_VALUE, cat, DNS_FILE, current, new, goal)
+        return _dns_release(rid, _open_dns_change(rid, cat, sets, dels, goal, tool))
     except Exception as e:
+        _dns_release(rid, "{}")
         return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
+
+
+def _open_dns_change(rid: str, cat: Dict[str, Any], sets: Any, dels: Any, goal: str, tool: str) -> str:
+    if not isinstance(sets, dict) or not isinstance(dels, list) or not (sets or dels):
+        return _rejected(rid, [_f("P2", "set·delete", "바꿀 레코드가 없음", None)], goal, tool)
+    if set(sets) & set(dels):
+        return _rejected(rid, [_f("P2", "set·delete", "같은 이름을 추가·삭제에 함께 넣음", sorted(set(sets) & set(dels)))], goal, tool)
+    text, _ = ghapp.get_file(DNS_FILE, BASE)
+    if text is None:
+        return _rejected(rid, [_f("V1", DNS_FILE, "main에 값 파일이 없음", None)], goal, tool)
+    current = _parse(cat, DNS_FILE, text)
+    recs = dict(current.get(DNS_KEY) or {})
+    missing = sorted(n for n in dels if n not in recs)
+    if missing:
+        return _rejected(rid, [_f("P2", "delete", "없는 레코드는 지울 수 없음", missing)], goal, tool)
+    for n in dels:
+        recs.pop(n, None)
+    recs.update(sets)
+    new = dict(current)
+    new[DNS_KEY] = recs
+    found = value_findings(cat, DNS_FILE, current, new)
+    if found:
+        return _rejected(rid, found, goal, tool)
+    if new == current:
+        return _err("no_change", "지금 레코드와 같아 바꿀 것이 없음")
+    return _open_pr(rid, KIND_VALUE, cat, DNS_FILE, current, new, goal)
 
 
 def _dns_result(rid: str) -> Optional[Dict[str, str]]:
@@ -725,7 +760,7 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
         if len(names) != 1 or path_findings(cat, names[0], dns=True):
             return _revert_rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다", names)], goal)
         file, merge_sha = names[0], pr["merge_commit_sha"]
-        busy = dns_busy(rid) if file == DNS_FILE else []
+        busy = _dns_reserve(rid) if file == DNS_FILE else []
         if busy:
             return _revert_rejected(rid, busy, goal)
         st, commit = ghapp.api("GET", f"/repos/{{repo}}/commits/{merge_sha}")

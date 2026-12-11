@@ -911,6 +911,24 @@ class DnsToolTest(GhBase):
         self.assertIn(first["request_id"], json.dumps(r, ensure_ascii=False))
         self.assertEqual(len(self.gh.pulls), 1, "두 번째 PR을 열지 않음")
 
+    def test_fresh_reservation_blocks_until_pr_or_expiry(self):
+        """12-11 겹침 시험: 앞 요청이 검사를 통과하고 PR을 열기 전(9초 차이)에도 뒤 요청을 막는다."""
+        led = self.ct.ledger
+        led.create("op-0000aaaa", kind="value")
+        led.update("op-0000aaaa", lambda d: d.__setitem__("dns_reserved", led.iso()))
+        r = self.open_dns()
+        self.assertFalse(r.get("ok"), r)
+        self.assertIn("op-0000aaaa", json.dumps(r, ensure_ascii=False))
+        old = led.iso(led.now() - __import__("datetime").timedelta(minutes=self.ct.DNS_RESERVE_MIN + 1))
+        led.update("op-0000aaaa", lambda d: d.__setitem__("dns_reserved", old))
+        self.assertTrue(self.open_dns().get("ok"), "오래된 자리는 무시")
+
+    def test_failed_open_releases_reservation(self):
+        r = self.open_dns(set={}, delete=["nope"])
+        self.assertFalse(r.get("ok"))
+        rid = [p.stem for p in self.ct.ledger._dir().glob("op-*.json")][0]
+        self.assertNotIn("dns_reserved", self.ct.ledger.load(rid))
+
     def test_unfinished_apply_run_blocks(self):
         self.gh.apply_runs = [{"id": 1, "status": "waiting"}]
         self.assertFalse(self.open_dns().get("ok"))
