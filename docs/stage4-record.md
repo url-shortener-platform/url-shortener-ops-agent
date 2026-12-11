@@ -79,3 +79,9 @@
 | 승인 | op-07cc8f5f(PR #111), run 48567629397 | 버튼 나옴(수정 확인). 카드 확인 코드 `9eeadc7ee73b` = apply 다시 plan 해시. `approved joungGo dns-apply` → apply 성공·남은 변경 없음 → `outcome=applied` → Slack "✅ DNS 레코드 반영: status.ops.bidservice.store" 1건. 권한 서버에서 TXT `"hello"` 조회 ✅ |
 
 - 남은 것: 다시 실행·바뀐 plan·레코드 밖 변경·정지 표시 거절은 4-6 경계 시험에서. 되돌리기 PR 안내 문구가 "소유자 병합 대기"로 나옴(실제는 자동 병합) — 문구 손질 후보. main에 DNS 값 커밋(PR #107·#110·#111)이 있고 dev에는 없음(승격·맞추기 때 확인).
+
+## 4-5 apply 뒤 반영 확인(12-11 09:3x~10:13)
+- 범위 변경: 원안(DNS 뒤 서버 작업 연쇄, C1·C2)은 다섯 관점 검토 뒤 사용자 결정으로 6단계 T3로 옮김. 이유: 지금 DNS에 진짜 의존하는 서버 작업이 없어 job 순서만 증명되고, 승인 세탁·run 겹침·후속 기한 없음·재실행 함정이 생김.
+- 구현: 플랫폼 apply.yml verify job(하위 존 권한 네임서버 직접 조회, 최대 5분, 읽기 전용), 결과 `applied_unverified`. 이 저장소는 미확인 결과를 성공으로 닫고 다시 조회 경고를 붙임(5357c96).
+- 시험: op-057f0b90(status TXT hello → hello2), PR #114, run 48687751938. 승인 10:11, apply 10:13:01, verify "확인 1/1", outcome=applied, 결과물 1건.
+- 4-6에 넣을 것: apply run 겹침 때 앞 대기 run 취소로 요청이 기록 없이 사라질 수 있는지 확인·수정.
