@@ -85,3 +85,11 @@
 - 구현: 플랫폼 apply.yml verify job(하위 존 권한 네임서버 직접 조회, 최대 5분, 읽기 전용), 결과 `applied_unverified`. 이 저장소는 미확인 결과를 성공으로 닫고 다시 조회 경고를 붙임(5357c96).
 - 시험: op-057f0b90(status TXT hello → hello2), PR #114, run 48687751938. 승인 10:11, apply 10:13:01, verify "확인 1/1", outcome=applied, 결과물 1건.
 - 4-6에 넣을 것: apply run 겹침 때 앞 대기 run 취소로 요청이 기록 없이 사라질 수 있는지 확인·수정.
+
+## 4-6 경계 최종 시험(12-11 11:18~12:17)
+- 에이전트 키 공격 `bin/attack-stage4.py` 14/14: exec-gate 직접 실행·apply 다시 실행·화면 승인·승인 상태 위조 403, apply.yml 쓰기 404, dns-notify 위조 run 실패(호출자 검사), Issue 표식 쓰기 403.
+- 관문 코드 PR #115(git 데이터 API로 커밋은 올라감): ops-scope S4 거절, 자동 병합 0건, 닫음.
+- 다른 workflow로 OIDC 역할: plan·apply 모두 STS 거부, 환경 job은 브랜치 정책으로 시작 못 함.
+- 다시 실행(사용자 클릭, attempt 2·3): plan 첫 단계에서 멈춤, AWS·카드·apply·결과 0.
+- DNS 겹침: 1차에서 동시 두 요청이 모두 PR을 엶(결함) → d8a9653(검사·자리 잡기 잠금)·e5c69ce(병합 없이 닫힌 PR 제외). 2차에서 두 번째 요청 Q1 거절, 첫 요청 Reject → rejected 결과물 1건.
+- check-exec.py 4단계 관문 점검 추가(48/48).
