@@ -294,6 +294,28 @@ def dns_names(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
     return sorted(n for n in set(b) | set(a) if b.get(n) != a.get(n))
 
 
+DNS_APPLY_WORKFLOW = "apply.yml"
+
+
+def dns_busy(rid: str) -> List[Dict[str, Any]]:
+    """DNS 요청은 한 번에 하나(4단계-6). apply.yml은 승인 대기 run 뒤에 하나만 줄 세우고, 그 뒤에 또 오면 앞 대기 run을
+    GitHub가 시작 전에 취소한다(결과 job도 돌지 않아 요청이 기록 없이 남는다). 그래서 PR을 열기 전에 막는다.
+    끝나지 않은 다른 DNS 요청(장부)이나 끝나지 않은 apply run이 있으면, 또는 run 목록을 못 읽으면 거절 사유를 돌려준다."""
+    found = []
+    for d in ledger.all_requests():
+        if d.get("id") == rid or d.get("state") == "settled" or (d.get("change") or {}).get("file") != DNS_FILE:
+            continue
+        if not tools._closed(d):
+            found.append(_f("Q1", "순서", f"앞 DNS 요청 {d.get('id')}이(가) 아직 끝나지 않음(DNS 변경은 한 번에 하나). "
+                                        "그 요청이 끝난 뒤 채널에 새 메시지로 다시 요청", None))
+    st, runs = ghapp.api("GET", f"/repos/{{repo}}/actions/workflows/{DNS_APPLY_WORKFLOW}/runs?per_page=10")
+    if st != 200 or not isinstance(runs, dict):
+        found.append(_f("Q1", "순서", f"DNS apply run 목록을 읽지 못함(HTTP {st}). 잠시 뒤 새 메시지로 다시 요청", None))
+    elif any(r.get("status") != "completed" for r in runs.get("workflow_runs") or []):
+        found.append(_f("Q1", "순서", "끝나지 않은 DNS apply run이 있음(승인 대기·실행 중). 끝난 뒤 새 메시지로 다시 요청", None))
+    return found
+
+
 def open_dns_pr(args: Dict[str, Any], **_kw: Any) -> str:
     """하위 존 ops.bidservice.store의 레코드를 추가·변경(set)·삭제(delete)하는 값 PR. 병합 뒤 apply는 화면 승인을 거친다."""
     goal, sets, dels = args.get("goal", ""), args.get("set") or {}, args.get("delete") or []
@@ -303,7 +325,7 @@ def open_dns_pr(args: Dict[str, Any], **_kw: Any) -> str:
         return err
     try:
         cat = load_catalog()
-        found = path_findings(cat, DNS_FILE, dns=True)
+        found = path_findings(cat, DNS_FILE, dns=True) or dns_busy(rid)
         if found:
             return _rejected(rid, found, goal, tool)
         if not isinstance(sets, dict) or not isinstance(dels, list) or not (sets or dels):
@@ -703,6 +725,9 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
         if len(names) != 1 or path_findings(cat, names[0], dns=True):
             return _revert_rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다", names)], goal)
         file, merge_sha = names[0], pr["merge_commit_sha"]
+        busy = dns_busy(rid) if file == DNS_FILE else []
+        if busy:
+            return _revert_rejected(rid, busy, goal)
         st, commit = ghapp.api("GET", f"/repos/{{repo}}/commits/{merge_sha}")
         parent = commit["parents"][0]["sha"]
         before = _parse(cat, file, ghapp.get_file(file, parent)[0] or "{}")

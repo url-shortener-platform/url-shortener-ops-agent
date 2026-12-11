@@ -104,6 +104,7 @@ class FakeGitHub:
         self.pulls = {}
         self.checks = {}       # sha → [run]
         self.annotations = {}  # run id → [annotation]
+        self.apply_runs = []   # apply.yml run 목록(DNS 순서 검사)
         self.n = 0
         self.calls = []
         self.trees = {}
@@ -250,6 +251,8 @@ class FakeGitHub:
             merged = self.commits[pr["merge_commit_sha"]]
             before = self.commits[merged["parents"][0]]["files"]
             return 200, [{"filename": f} for f in merged["files"] if merged["files"][f] != before.get(f)]
+        if p == "actions/workflows/apply.yml/runs":
+            return (200, {"workflow_runs": self.apply_runs}) if self.apply_runs is not None else (403, None)
         m = re.fullmatch(r"commits/([^/]+)/check-runs", p)
         if m:
             return 200, {"check_runs": self.checks.get(m.group(1), [])}
@@ -896,10 +899,53 @@ class DnsToolTest(GhBase):
         r, s = self._result("applied", login="someone")
         self.assertEqual(s.get("status"), "apply_pending", s)
 
+    def _other_thread(self, ts):
+        self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": ts,
+                                           "message": ts, "platform": "slack"})
+
+    def test_second_dns_request_waits_for_first(self):
+        first = self.merged()
+        self._other_thread("1764642222.000222")
+        r = self.open_dns(set={"docs": {"type": "TXT", "value": "b", "ttl": 300}})
+        self.assertFalse(r.get("ok"), r)
+        self.assertIn(first["request_id"], json.dumps(r, ensure_ascii=False))
+        self.assertEqual(len(self.gh.pulls), 1, "두 번째 PR을 열지 않음")
+
+    def test_unfinished_apply_run_blocks(self):
+        self.gh.apply_runs = [{"id": 1, "status": "waiting"}]
+        self.assertFalse(self.open_dns().get("ok"))
+        self.gh.apply_runs = [{"id": 1, "status": "completed"}]
+        self._other_thread("1764643333.000333")
+        self.assertTrue(self.open_dns().get("ok"))
+
+    def test_unreadable_runs_fail_closed(self):
+        self.gh.apply_runs = None
+        r = self.open_dns()
+        self.assertFalse(r.get("ok"), r)
+        self.assertIn("읽지 못함", json.dumps(r, ensure_ascii=False))
+
+    def test_settled_dns_request_does_not_block(self):
+        first = self.merged()
+        self.issue_comments.append({"user": {"login": EXEC_BOT},
+                                    "body": "<!-- dns-apply-result:48600000001:applied:0123456789ab -->🌐 끝"})
+        self.assertEqual(self.call(self.ct.pr_status, pr=first["pr"])["final"], "success")
+        self._other_thread("1764644444.000444")
+        self.assertTrue(self.open_dns(set={"docs": {"type": "TXT", "value": "b", "ttl": 300}}).get("ok"))
+
+    def test_revert_of_unfinished_dns_pr_waits(self):
+        self._other_thread("1764641111.000111")
+        src = self.merged()["pr"]
+        self._other_thread(base.THREAD)
+        r = self.call(self.ct.open_revert_pr, source_pr=src)
+        self.assertFalse(r.get("ok"), r)
+
     def test_revert_of_dns_pr_is_allowed(self):
         self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": "1764641111.000111",
                                            "message": "1764641111.000111", "platform": "slack"})
         src = self.merged()["pr"]
+        self.issue_comments.append({"user": {"login": EXEC_BOT},  # 원래 요청이 거절로 끝난 뒤에만 되돌린다
+                                    "body": "<!-- dns-apply-result:48600000001:rejected:0123456789ab -->🌐 끝"})
+        self.assertEqual(self.call(self.ct.pr_status, pr=src)["final"], "rejected")
         self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": base.THREAD,
                                            "message": base.THREAD, "platform": "slack"})
         r = self.call(self.ct.open_revert_pr, source_pr=src)
