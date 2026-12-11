@@ -221,7 +221,7 @@ GATE_PATHS = [".github/workflows/apply.yml", ".github/workflows/exec-gate.yml", 
               "ops/checks/dns_apply.py", "ops/checks/catalog.py", "terraform/github-oidc/main.tf"]
 UNOWNED_OK = ["terraform/dns/surface.auto.tfvars.json"]
 RULESETS = ["ops-main", "ops-dev", "ops-lock", "ops-main-lock-test", "ops-lock-lock-test"]
-LOCK_BYPASS = sorted(["RepositoryRole:5", "Integration:6041217", "Team:20987998"])  # 관리자 역할·ops-merge App·관리자 팀(12-11 기준)
+LOCK_BYPASS = sorted(["RepositoryRole:5", "Integration:6041217", "Team:20987998"])  # 관리자 역할·ops-merge App·ops-approvers 팀(12-11 기준)
 
 
 def plat_file(path: str) -> str:
