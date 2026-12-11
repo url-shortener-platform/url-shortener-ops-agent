@@ -100,3 +100,6 @@
 - 겹침 2·3회차: 2초 간격(14:34), 카드 대기 중(14:46) 모두 Q1 거절·PR 0. 3회차 이유는 장부와 미완료 apply run 둘 다.
 - 바뀐 plan: op-4d11c275 PR #122 카드 `263846fecd4a` 대기 중 사용자 터미널에서 docs 값을 `drift`로 → 승인 → 다시 plan `bb5475c31e04`, 해시 대조 단계 실패, apply skipped, failed 결과물 1건(Issue #100), 레코드 `drift` 그대로.
 - 정리: op-05abb4f9 PR #123 docs 삭제 applied. main 값 `{}`, 권한 서버 docs·status 답 없음. 실패 결과 뒤 에이전트 안내 부족은 5단계로(사용자 결정).
+
+## 4단계 완료(12-11 15:03)
+- 사용자 선언. ❌ 0, ⚠️ 1(applied_unverified 단위 시험). 하위 존·OIDC 역할 유지.
