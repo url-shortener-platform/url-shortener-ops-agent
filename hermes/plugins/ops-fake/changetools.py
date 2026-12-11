@@ -39,7 +39,7 @@ DNS_ZONE = "ops.bidservice.store"
 # DNS 값 PR은 병합 뒤 플랫폼 apply.yml이 plan → 승인 카드 → dns-apply 화면 승인(30분) → apply를 한다(4단계-4).
 # 결과는 ops-exec가 요청 Issue에 남기고 이어보기로 부른다. 그동안 요청이 15분 무진행으로 닫히지 않게 기다림을 적는다.
 DNS_APPLY_WAIT_MIN = 45
-MARK_DNS_RESULT = re.compile(r"<!-- dns-apply-result:(\d+):(applied|rejected|expired|refused|failed|noop):([0-9a-f]{0,12}) -->")
+MARK_DNS_RESULT = re.compile(r"<!-- dns-apply-result:(\d+):(applied_unverified|applied|rejected|expired|refused|failed|noop):([0-9a-f]{0,12}) -->")
 
 
 def _ok(**kw: Any) -> str:
@@ -354,6 +354,8 @@ def _dns_final(ch: Dict[str, Any], res: Dict[str, str]) -> Tuple[str, str]:
     run, pr = res["run"], ch["pr"]
     return {
         "applied": ("success", f"✅ DNS 레코드 반영: {names} (PR #{pr}, apply run {run}, 확인 코드 `{res['digest']}`)"),
+        "applied_unverified": ("success", f"✅ DNS 레코드 반영(apply 성공): {names} (PR #{pr}, apply run {run}, 확인 코드 `{res['digest']}`). "
+                                          f"⚠️ 다만 5분 안에 권한 네임서버 조회로 새 값을 확인하지 못했습니다 — 몇 분 뒤 다시 조회해 보세요"),
         "noop": ("success", f"✅ PR #{pr} 병합 — 실제 레코드가 이미 같은 값이라 바꿀 것이 없습니다(apply run {run})"),
         "rejected": ("rejected", f"🚫 DNS 화면 승인 거절 — 레코드 변경 0건({names}). main에는 값이 남아 다음 DNS 변경이 막힙니다. "
                                  f"되돌리려면 새 메시지로 `@ops-agent PR #{pr} 되돌려줘`"),

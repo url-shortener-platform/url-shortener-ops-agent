@@ -878,6 +878,11 @@ class DnsToolTest(GhBase):
         self.assertEqual(s["final"], "success", s)
         self.assertIn("status.ops.bidservice.store", s["summary"])
 
+    def test_applied_unverified_settles_success_with_warning(self):
+        r, s = self._result("applied_unverified")
+        self.assertEqual(s["final"], "success", s)
+        self.assertIn("확인하지 못했습니다", s["summary"])
+
     def test_rejected_and_expired_point_to_revert(self):
         for outcome in ("rejected", "expired"):
             with self.subTest(outcome=outcome):
