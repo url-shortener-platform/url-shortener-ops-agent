@@ -12,7 +12,8 @@
 8. 다시 실행·호출자 검사가 main의 workflow에 들어 있다(dns-notify 포함).
 9. 4단계 관문(4단계-6): 화면 승인 환경 exec-prod·dns-apply는 소유자 승인·main만·관리자 우회 없음,
    CODEOWNERS가 관문 파일(workflow·ops/checks·OIDC 역할)을 관리자 팀에 묶음(DNS 값 파일만 소유자 없음),
-   apply.yml에 다시 실행·정지·해시·verify 검사가 있고 queue를 쓰지 않음, OIDC 역할 신뢰 조건(main·workflow·환경)이 코드에 있음.
+   apply.yml에 다시 실행·정지·해시·verify 검사가 있고 queue를 쓰지 않음, OIDC 역할 신뢰 조건(main·workflow·환경)이 코드에 있음,
+   플랫폼 룰셋 5개가 켜져 있고(관문 파일 반영 때 잠시 해제한 뒤 다시 켰는지) ops-main은 코드 소유자 승인·우회 없음, ops-lock 우회는 정해진 3개.
 
   python3 bin/check-exec.py
 """
@@ -219,6 +220,8 @@ ADMINS = "@url-shortener-platform/ops-admins"
 GATE_PATHS = [".github/workflows/apply.yml", ".github/workflows/exec-gate.yml", ".github/CODEOWNERS",
               "ops/checks/dns_apply.py", "ops/checks/catalog.py", "terraform/github-oidc/main.tf"]
 UNOWNED_OK = ["terraform/dns/surface.auto.tfvars.json"]
+RULESETS = ["ops-main", "ops-dev", "ops-lock", "ops-main-lock-test", "ops-lock-lock-test"]
+LOCK_BYPASS = sorted(["RepositoryRole:5", "Integration:6041217", "Team:20987998"])  # 관리자 역할·ops-merge App·관리자 팀(12-11 기준)
 
 
 def plat_file(path: str) -> str:
@@ -269,6 +272,15 @@ def stage4_checks() -> List[Tuple[bool, str]]:
                          ("environment: dns-apply", "쓰기 job은 화면 승인 환경"), ("  verify:", "반영 확인 job")):
         rows.append((needle in ap, f"apply.yml: {text}"))
     rows.append(("queue:" not in ap.replace("queue: max는", ""), "apply.yml: queue 안 씀(승인 버튼 숨김 방지)"))
+    sets = {r["name"]: gh(f"repos/{PLATFORM}/rulesets/{r['id']}") or {} for r in gh(f"repos/{PLATFORM}/rulesets") or []}
+    for name in RULESETS:
+        rows.append(((sets.get(name) or {}).get("enforcement") == "active", f"룰셋 {name}: 켜짐(active)"))
+    main_rs = sets.get("ops-main") or {}
+    pr_rule = next((r.get("parameters") or {} for r in main_rs.get("rules") or [] if r.get("type") == "pull_request"), {})
+    rows.append((pr_rule.get("require_code_owner_review") is True, "룰셋 ops-main: 코드 소유자 승인 필요"))
+    rows.append((not main_rs.get("bypass_actors"), "룰셋 ops-main: 우회 없음"))
+    lock_bypass = sorted(f"{b.get('actor_type')}:{b.get('actor_id')}" for b in (sets.get("ops-lock") or {}).get("bypass_actors") or [])
+    rows.append((lock_bypass == LOCK_BYPASS, f"룰셋 ops-lock: 우회 {len(lock_bypass)}개가 정해진 것과 같음"))
     oidc = plat_file("terraform/github-oidc/main.tf")
     for needle, text in ((":job_workflow_ref", "workflow 경로"), (":ref\"", "main ref"), (":repository_id", "저장소 ID"),
                          (":environment:${var.apply_environment}", "쓰기 역할은 환경 sub")):
