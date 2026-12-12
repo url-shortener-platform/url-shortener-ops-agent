@@ -17,3 +17,10 @@
 ### 계획에 주는 영향
 - **즉시 호출과 20분 호출의 합치기**: Alertmanager는 dedup_key를 그룹 키 해시로 정한다. Hermes는 이 값을 알 수 없어(Slack 알람 글·API에 없음) 두 경로를 사건 1건으로 합칠 수 없다. Hermes 호출은 alert fingerprint 기반 dedup_key로 자기 반복만 합치고, 20분 바닥은 "아직 안 풀림" 별도 사건 1건이 된다. 완료 기준을 "Hermes 반복 호출 1건 + 20분 바닥 1건(안 풀렸을 때만)"으로 바꾸기 제안(사용자 결정).
 - **heartbeat**: Watchdog 전용 route의 webhook_config url을 hc-ping 주소로(값은 비밀 파일), repeat_interval로 주기 핑. 묵음 절차 = Healthchecks pause API(다음 핑에 자동 재개). PagerDuty 연동은 Healthchecks 화면에서 통합 키 붙여넣기.
+
+## 5-0 보강: 비상 호출 서비스 변경(12-12)
+- PagerDuty Free(요금표 Incident Management 절에 있음)는 가입 첫 단계가 "Work Email"이라 개인 메일로 가입할 수 없다(사용자 확인, 가입 화면 실측). 결정 1을 바꿈(사용자 결정: 다른 온콜 서비스 문서 확인 후 결정).
+- **Grafana Cloud IRM**: Free 플랜 "Always free, No credit card", IRM 활성 사용자 월 3명(grafana.com/pricing). 가입은 Google·GitHub 로그인 가능(가입 화면 실측). Alertmanager 연동은 IRM 통합 URL을 `webhook_configs.url`에(끝 슬래시 필요), `send_resolved: true`면 Alertmanager의 그룹·해소를 그대로 따라 자동 해소, `max_alerts` 100 미만 권장(docs …/integrations/alert-sources/alertmanager). 커스텀 발신용 Incoming webhook 있음. 휴대폰 앱 푸시는 문서에 있으나 Free 포함 여부는 문서로 확인 못 함 → 가입 뒤 실측.
+- **ilert**(후보): Free 5명, 에스컬레이션·스케줄 1, 푸시 무제한, heartbeat 1, 인바운드 연동 포함(ilert.com/pricing). 가입 메일 조건은 확인 못 함.
+- **Healthchecks.io**: 사용자가 이미 가입.
+- 비상 호출 기준 변경(사용자 결정): "Hermes 반복 호출 1건 + 안 풀렸을 때만 20분 바닥 1건".
