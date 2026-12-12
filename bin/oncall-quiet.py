@@ -71,6 +71,19 @@ def kraw(verb: str, path: str, body: bytes = b"") -> str:
     return p.stdout.decode("utf-8", "replace")
 
 
+AM_POD = ["-n", "monitoring", "alertmanager-kps-kube-prometheus-stack-alertmanager-0", "-c", "alertmanager", "--"]
+AM_URL = "--alertmanager.url=http://localhost:9093"
+
+
+def amtool(*args: str) -> str:
+    """silence 만들기·끝내기는 Alertmanager 파드 안의 amtool로(API 프록시는 POST 본문을 받지 않음, 12-12 실측)."""
+    p = subprocess.run(["kubectl", "--context", CTX, "exec"] + AM_POD + ["amtool", AM_URL] + list(args),
+                       capture_output=True, timeout=30)
+    if p.returncode:
+        raise SystemExit(f"amtool 실패: {p.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return p.stdout.decode("utf-8", "replace").strip()
+
+
 def kst(iso: str) -> str:
     t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
     return (t + timedelta(hours=9)).strftime("%m-%d %H:%M")
@@ -79,6 +92,7 @@ def kst(iso: str) -> str:
 def cmd_on(a: argparse.Namespace) -> int:
     if not 1 <= a.hours <= 12:
         raise SystemExit("--hours는 1~12")
+    amtool("silence", "query")  # Alertmanager에 닿는지 먼저(실패하면 Healthchecks pause 전에 멈춤)
     out = {}
     u = hc_uuid()
     if u:
@@ -87,10 +101,8 @@ def cmd_on(a: argparse.Namespace) -> int:
     else:
         out["healthchecks"] = "체크 없음(건너뜀)"
     end = datetime.now(timezone.utc) + timedelta(hours=a.hours)
-    body = {"matchers": [{"name": "ai_ops", "value": "enabled", "isRegex": False, "isEqual": True}],
-            "startsAt": datetime.now(timezone.utc).isoformat(), "endsAt": end.isoformat(),
-            "createdBy": "ops-agent oncall-quiet", "comment": "쉬는 시간 묵음(bin/oncall-quiet.py)"}
-    sid = json.loads(kraw("create", f"{AM}/api/v2/silences", json.dumps(body).encode())).get("silenceID", "")
+    sid = amtool("silence", "add", "ai_ops=enabled", f"--duration={a.hours}h",
+                 "--author=ops-agent oncall-quiet", "--comment=쉬는 시간 묵음(bin/oncall-quiet.py)")
     ONCALL.mkdir(mode=0o700, parents=True, exist_ok=True)
     STATE.write_text(json.dumps({"silence": sid, "ends": end.isoformat()}), encoding="utf-8")
     out["alertmanager"] = f"silence ~{kst(end.isoformat())} KST"
@@ -103,7 +115,7 @@ def cmd_off(_: argparse.Namespace) -> int:
     if STATE.exists():
         sid = json.loads(STATE.read_text(encoding="utf-8")).get("silence", "")
         if sid:
-            kraw("delete", f"{AM}/api/v2/silence/{sid}")
+            amtool("silence", "expire", sid)
         STATE.unlink()
         out["alertmanager"] = "silence 끝"
     else:
