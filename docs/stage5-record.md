@@ -24,3 +24,11 @@
 - **ilert**(후보): Free 5명, 에스컬레이션·스케줄 1, 푸시 무제한, heartbeat 1, 인바운드 연동 포함(ilert.com/pricing). 가입 메일 조건은 확인 못 함.
 - **Healthchecks.io**: 사용자가 이미 가입.
 - 비상 호출 기준 변경(사용자 결정): "Hermes 반복 호출 1건 + 안 풀렸을 때만 20분 바닥 1건".
+
+## 5-0 끝: Grafana Cloud IRM 바닥 시험(12-12 KST)
+- 설정(사용자): Grafana Cloud Free(Google 가입), IRM 통합 `ops-lab`(Alertmanager 형식), 에스컬레이션 체인 `ops-lab-oncall`(Notify users → 본인, Default) 을 Default 경로에 연결, 휴대폰 IRM 앱 연결. 통합 URL은 `~/.local/share/ops-agent/oncall/irm-alertmanager.url`(600, 107바이트, 끝 슬래시, *.grafana.net) — 출력하지 않음.
+- 17:56:29·17:56:34 firing 2회 → 통합 화면 `2/1`(알람 2, 그룹 1). 체인이 없어서 푸시 없음 → 원인 확인 후 체인 연결.
+- 18:41:23 그룹 #1 resolved + 새 fingerprint로 firing → **18:41 휴대폰 푸시 도착**(무료 플랜 푸시 동작 확인).
+- 18:45:40 같은 알람 firing, 18:45:41 resolved → 그룹 #2 Resolved, Grouped alerts 3(firing 2 + resolved 1), 추가 푸시 없음. 모두 HTTP 200 "Ok.".
+- 남은 확인: 앱 목록에 #1이 보이지 않음(체인 없이 만든 그룹이라 앱 기본 목록에서 빠진 것으로 추정). 웹 Alert groups에서 5-2 때 확인.
+- 판정: ✅ 비상 호출 바닥(푸시·묶음·자동 해소) 확인. 결정 1을 "Grafana Cloud IRM Free"로 바꿈.
