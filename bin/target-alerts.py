@@ -5,6 +5,9 @@ B 형식(12-02 시연에서 정함): alert-sender 봇 토큰으로 chat.postMess
 발생(firing) 때만 멘션하고, 해소(resolved) 글은 멘션 없이 남긴다(에이전트가 해소 글에 반응하지 않게).
 보내는 알람: 앱 차트가 ai_ops="enabled" 이름표를 단 것만. 나머지(Watchdog·클러스터 기본 규칙)는 버린다.
 
+훈련 표시(5단계-1): ops-drill이 훈련 중 표시 파일(~/.local/share/ops-agent/drill/active.json)을 두면
+발생·해소 글 첫 줄에 "🧪 훈련 <id>"를 붙인다. 멘션은 그대로 맨 앞에 둔다(훈련도 실제 사슬을 지나야 하므로).
+훈련 중에는 같은 시간의 다른 AI 알람도 표시가 붙는다(한 번에 훈련 하나, 짧게 돌리는 이유).
 채널 ID·에이전트 ID·토큰은 키 파일(~/.local/share/ops-agent/.env)에서 읽어 클러스터 Secret으로만 넣는다.
 저장소와 화면에는 남기지 않는다. 사용: python3 bin/target-alerts.py [--check-only]
 """
@@ -13,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -44,11 +48,26 @@ def agent_id(token: str) -> str:
     return body["user_id"]
 
 
-def config(channel: str, aid: str) -> str:
+DRILL_ID = re.compile(r"^drill-[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,20}$")
+
+
+def drill_mark() -> str:
+    """훈련 중이면 표시 문구("🧪 훈련 <id> · "), 아니면 빈 문자열. id 형식이 어긋나면 표시하지 않는다(템플릿 주입 방지)."""
+    f = BASE / "drill" / "active.json"
+    if not f.exists():
+        return ""
+    did = str(json.loads(f.read_text(encoding="utf-8")).get("id", ""))
+    if not DRILL_ID.match(did):
+        raise SystemExit("훈련 표시 파일의 id 형식이 잘못됨")
+    return f"🧪 훈련 {did} · "
+
+
+def config(channel: str, aid: str, mark: str = "") -> str:
     """알람 글(12-03 서식): 발생은 멘션 + 굵은 첫 줄 + 위치·요약·시작(KST), 해소는 멘션 없이.
-    Alertmanager는 Slack에 직접 쓰므로 굵게는 *…*. KST 변환은 템플릿 함수 tz(v0.32에서 확인)."""
-    first = (f'{{{{ if eq .Status "firing" }}}}<@{aid}> *🚨 알람 발생: {{{{ .CommonLabels.alertname }}}}*'
-             f'{{{{ else }}}}*✅ 알람 해소: {{{{ .CommonLabels.alertname }}}}*{{{{ end }}}}')
+    Alertmanager는 Slack에 직접 쓰므로 굵게는 *…*. KST 변환은 템플릿 함수 tz(v0.32에서 확인).
+    mark: 훈련 표시(drill_mark). 멘션 바로 뒤, 굵은 제목 앞에 붙는다."""
+    first = (f'{{{{ if eq .Status "firing" }}}}<@{aid}> {mark}*🚨 알람 발생: {{{{ .CommonLabels.alertname }}}}*'
+             f'{{{{ else }}}}{mark}*✅ 알람 해소: {{{{ .CommonLabels.alertname }}}}*{{{{ end }}}}')
     start = '{{ ((index .Alerts 0).StartsAt | tz "Asia/Seoul").Format "15:04:05" }}'
     summary = '{{ (index .Alerts 0).Annotations.summary }}'
     return f"""route:
@@ -76,7 +95,7 @@ receivers:
           *시작:* {start} KST
         title: ''
         text: ''
-        fallback: '{{{{ .CommonLabels.alertname }}}} {{{{ .Status }}}}'
+        fallback: '{mark}{{{{ .CommonLabels.alertname }}}} {{{{ .Status }}}}'
         send_resolved: true
 """
 
@@ -95,7 +114,9 @@ def main() -> int:
     for k in ("ALERT_SENDER_BOT_TOKEN", "OPS_LAB_CHANNEL_ID", "SLACK_BOT_TOKEN"):
         if not e.get(k):
             raise SystemExit(f"키 파일에 {k}가 없음")
-    cfg = config(e["OPS_LAB_CHANNEL_ID"], agent_id(e["SLACK_BOT_TOKEN"]))
+    mark = drill_mark()
+    cfg = config(e["OPS_LAB_CHANNEL_ID"], agent_id(e["SLACK_BOT_TOKEN"]), mark)
+    print("훈련 표시:", mark.strip(" ·") or "없음")
     # 문법 검사: 실행 중인 Alertmanager 파드의 amtool로(설정 내용은 출력하지 않음).
     # 처음 설치 때는 파드가 없으므로(이 Secret이 있어야 뜬다) 검사를 건너뛰고 Secret부터 넣는다.
     if kubectl("-n", NS, "get", "pod", AM_POD).returncode:

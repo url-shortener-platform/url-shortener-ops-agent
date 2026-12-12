@@ -22,6 +22,7 @@ PROM = "/api/v1/namespaces/monitoring/services/kps-kube-prometheus-stack-prometh
 AM = "/api/v1/namespaces/monitoring/services/kps-kube-prometheus-stack-alertmanager:9093/proxy"
 LOKI = "/api/v1/namespaces/monitoring/services/loki:3100/proxy"
 APP_RULES = {"HighErrorRate", "CacheHitRateLow", "CacheOperationErrorHigh", "DBQueryLatencyHigh", "APIRequestLatencyHigh"}
+LAB_RULES = {"OpsApiMemoryHigh", "OpsTargetDown"}   # 5단계-1 target/ops-lab-rules.yaml
 
 
 def raw(path: str, body: bytes = b"") -> Any:
@@ -58,6 +59,7 @@ def main() -> int:
     rows.append((not down, f"Prometheus 수집 대상 {len(targets)}개 중 down {len(down)}개 {down or ''}"))
     rules = {r["name"] for g in raw(f"{PROM}/api/v1/rules?type=alert")["data"]["groups"] for r in g["rules"]}
     rows.append((APP_RULES <= rules, f"앱 알람 규칙 {len(APP_RULES & rules)}/{len(APP_RULES)}개"))
+    rows.append((LAB_RULES <= rules, f"ops-lab 알람 규칙(I8·I10) {len(LAB_RULES & rules)}/{len(LAB_RULES)}개"))
 
     lq = q({"query": '{namespace="url-shortener"}', "start": f"{int(time.time() - 900)}000000000", "limit": "500"})
     streams = raw(f"{LOKI}/loki/api/v1/query_range?{lq}")["data"]["result"]

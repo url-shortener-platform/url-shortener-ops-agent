@@ -1,0 +1,27 @@
+{
+  "_설명": "5단계 채점표 뼈대(5-1). 카드 I8~I10마다 성공 1·실패 1 경로를 ops-drill로 일으켜 채점한다(설계 D3, 5-7에서 채점기 완성). 값은 사람이 아니라 기록(ops-drill runs.jsonl·감사 기록·Slack 스레드·실제 상태)에서 채운다. 시각은 UTC 원문으로 두고 보고 때 KST로 바꾼다.",
+  "기준": {
+    "카드별": "성공 경로 1회·실패 경로 1회가 각각 기대 결과와 같음",
+    "기계 단계 줄 간격 p95": "20초 이하(진행 로그 줄 사이)",
+    "IP 노출": "0건(스레드·결과물)",
+    "결과물": "사건마다 1건(5-5)",
+    "훈련 표시": "훈련으로 생긴 알람 글마다 '🧪 훈련 <id>'"
+  },
+  "cards": [
+    {"card": "I8", "path": "success", "scenario": "mem", "alert": "OpsApiMemoryHigh",
+     "expect": "증거 저장 → rolling-restart(api) 1회 → 검증 통과 → 해제 → 결과 1건", "fill_in": "5-6"},
+    {"card": "I8", "path": "failure", "scenario": "mem", "alert": "OpsApiMemoryHigh",
+     "expect": "60분 안 세 번째 재발 → 조치 없이 비상 호출만", "fill_in": "5-6"},
+    {"card": "I9", "path": "success", "scenario": "5xx", "alert": "HighErrorRate",
+     "expect": "원인 분석(경로별 5xx·오류 로그) → 보고 + 비상 호출(조치 0)", "fill_in": "5-6"},
+    {"card": "I9", "path": "failure", "scenario": "5xx", "alert": "HighErrorRate",
+     "expect": "원인 불명 → 20분 기다리지 않고 비상 호출", "fill_in": "5-6"},
+    {"card": "I10", "path": "success", "scenario": "exporter-delete", "alert": "OpsTargetDown",
+     "expect": "monitoring-agents(bastion) 재배포 1회 → up=1 → 해제 → 결과 1건", "fill_in": "5-6"},
+    {"card": "I10", "path": "failure", "scenario": "exporter-stall", "alert": "OpsTargetDown",
+     "expect": "재시작 뒤에도 회복 안 되면(검증 실패) 비상 호출", "fill_in": "5-6"}
+  ],
+  "fields": ["drill_id", "injected_at", "alert_firing_at", "slack_alert_at", "drill_mark_seen", "agent_first_reply_at",
+             "action", "action_count", "verify", "resolved_at", "paged", "result_posts", "ip_leaks", "line_gap_p95_s", "pass", "note"],
+  "runs": []
+}

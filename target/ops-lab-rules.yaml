@@ -1,0 +1,62 @@
+# 5단계-1: 장애 카드 I8·I10이 쓰는 ops-lab 알람 규칙(설계 29-incident 카드 표). I9는 앱 차트의 HighErrorRate를 그대로 쓴다.
+# 앱 차트(플랫폼 저장소) 밖에 두는 이유: 5단계는 플랫폼 PR 없이 minikube 설정만 바꾼다(결정 3). EKS 반영은 6단계.
+# Alertmanager는 ai_ops="enabled" 이름표가 있는 알람만 Slack으로 보낸다(bin/target-alerts.py) → 앱 차트와 같은 이름표를 단다.
+# target 이름표는 카탈로그 인자(rolling-restart target=api, monitoring-agents target=bastion)와 같은 값이다(5-4 고정 대응표가 읽음).
+# 적용: kubectl --context ops-lab apply -f target/ops-lab-rules.yaml (Prometheus ruleSelector가 모든 PrometheusRule을 읽음)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ops-lab-alerts
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: ops-agent
+spec:
+  groups:
+    - name: ops-lab.rules
+      interval: 30s
+      rules:
+        # I8: api 메모리 90%·3분(신설). minikube cadvisor는 컨테이너별이 아니라 파드 cgroup(container="")만 내므로
+        # 파드 단위 working set을 파드 메모리 한도 합으로 나눈다(EKS에도 파드 cgroup 계열이 있어 같은 식이 맞는다).
+        - alert: OpsApiMemoryHigh
+          expr: |
+            max by (namespace, pod) (
+              container_memory_working_set_bytes{namespace="url-shortener", pod=~"url-shortener-api-.*", container=""}
+            )
+            / on (namespace, pod)
+            sum by (namespace, pod) (
+              kube_pod_container_resource_limits{namespace="url-shortener", pod=~"url-shortener-api-.*", resource="memory"}
+            )
+            > 0.9
+          for: 3m
+          labels:
+            ai_ops: enabled
+            cluster_id: ops-lab
+            environment: practice
+            service: url-shortener-svc
+            workload: url-shortener-api
+            target: api
+            severity: warning
+          annotations:
+            summary: "api 메모리가 한도의 90%를 넘음 ({{ $value | humanizePercentage }})"
+            description: "파드 {{ $labels.pod }}의 메모리 사용(working set)이 한도의 90%를 3분 넘게 넘었습니다."
+
+        # I10: dev-bastion node_exporter 사라짐(absent) 또는 수집 실패(up==0, 멈춤 포함) 3분.
+        # absent()는 이름표가 없으므로 namespace를 규칙 이름표로 채운다.
+        - alert: OpsTargetDown
+          expr: |
+            (max by (namespace) (up{job="dev-bastion"}) == 0)
+            or
+            absent(up{job="dev-bastion"})
+          for: 3m
+          labels:
+            ai_ops: enabled
+            cluster_id: ops-lab
+            environment: practice
+            namespace: ops-bastion
+            service: dev-bastion
+            workload: dev-bastion
+            target: bastion
+            severity: warning
+          annotations:
+            summary: "dev-bastion node_exporter 수집 실패(사라짐 또는 멈춤)"
+            description: "Prometheus가 dev-bastion의 node_exporter(:9100)를 3분 넘게 수집하지 못했습니다."
