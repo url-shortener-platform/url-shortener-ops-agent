@@ -44,6 +44,10 @@ if [ -f "$BASE/github-apps/hermes-exec/key.pem" ]; then
   APP_ARGS+=(-v "$BASE/github-apps/hermes-exec:/opt/github-app-exec:ro" -e OPS_GITHUB_EXEC_DIR=/opt/github-app-exec)
 fi
 # Grafana 초안 키(2단계-8-5 R5): bin/grafana-up.py가 만든 토큰 폴더만 읽기 전용으로. 주소는 minikube 네트워크 안 NodePort
+# 비상 호출(5단계-2): IRM 통합 URL 파일 하나만 읽기 전용으로 넘긴다(같은 폴더의 Healthchecks API 키는 넘기지 않음)
+if [ -f "$BASE/oncall/irm-alertmanager.url" ]; then
+  APP_ARGS+=(-v "$BASE/oncall/irm-alertmanager.url:/opt/oncall/irm-alertmanager.url:ro" -e OPS_ONCALL_DIR=/opt/oncall)
+fi
 if [ -f "$BASE/grafana-draft/token" ] && [ -n "$K8S_API" ]; then
   APP_ARGS+=(-v "$BASE/grafana-draft:/opt/grafana-draft:ro" -e OPS_GRAFANA_DIR=/opt/grafana-draft -e OPS_GRAFANA_URL="http://$LAB:30300")
 fi

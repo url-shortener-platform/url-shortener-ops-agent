@@ -76,6 +76,22 @@ class ContainerTest(unittest.TestCase):
         other = base + [{"Source": str(data), "Destination": "/opt/grafana-draft", "RW": False}]
         self.assertTrue(any("Grafana" in m for ok, m in cb.judge_container(dict(env, Mounts=other), data, None, g) if not ok))
 
+    def test_oncall_url_file_mount(self):
+        """5단계-2: IRM 호출 URL은 그 파일 하나만 읽기 전용으로. 폴더째(Healthchecks 키 포함) 붙이거나 쓰기 가능이면 실패."""
+        data, d = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        f = d / "irm-alertmanager.url"
+        base = [{"Source": str(data), "Destination": "/opt/data", "RW": True},
+                {"Source": "/x/people", "Destination": "/opt/people", "RW": False}]
+        env = {"HostConfig": {}, "Config": {"Env": []}}
+        self.assertTrue(all(ok for ok, _ in cb.judge_container(dict(env, Mounts=base), data, None, None, f)), "파일이 없으면 연결 불필요")
+        f.write_text("https://x/")
+        ro = base + [{"Source": str(f), "Destination": cb.ONCALL_DST, "RW": False}]
+        self.assertTrue(all(ok for ok, _ in cb.judge_container(dict(env, Mounts=ro), data, None, None, f)))
+        rw = base + [{"Source": str(f), "Destination": cb.ONCALL_DST, "RW": True}]
+        self.assertTrue(any("IRM" in m for ok, m in cb.judge_container(dict(env, Mounts=rw), data, None, None, f) if not ok))
+        folder = base + [{"Source": str(d), "Destination": "/opt/oncall", "RW": False}]
+        self.assertFalse(all(ok for ok, _ in cb.judge_container(dict(env, Mounts=folder), data, None, None, f)))
+
     def test_people_must_be_read_only_and_no_foreign_keys(self):
         data = Path(tempfile.mkdtemp())
         rw = {"Mounts": [{"Source": str(data), "Destination": "/opt/data", "RW": True},

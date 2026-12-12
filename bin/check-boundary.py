@@ -33,6 +33,8 @@ AUDIT = BASE / "audit" / "audit.jsonl"
 APPS = BASE / "github-apps"
 GRAFANA = BASE / "grafana-draft"  # 2단계-8-5 R5: ops-draft 폴더만 쓰는 Grafana 토큰
 GRAFANA_DST = "/opt/grafana-draft"
+ONCALL_FILE = BASE / "oncall" / "irm-alertmanager.url"  # 5단계-2: IRM 통합 URL 파일 하나(Healthchecks 키는 넘기지 않음)
+ONCALL_DST = "/opt/oncall/irm-alertmanager.url"
 
 ALLOWED_SLACK_TOOLSETS = {"clarify", "ops-fake", "ops-read", "ops-change"}  # hermes/config.yaml platform_toolsets.slack
 MUST_BE_OFF = ("terminal", "file", "code_execution", "browser", "computer_use", "delegation", "memory", "skills")
@@ -78,7 +80,7 @@ def _under(p: str, root: Path) -> bool:
 
 
 def judge_container(inspect: Dict, data_dir: Path, apps_dir: Optional[Path] = None,
-                    grafana_dir: Optional[Path] = None) -> List[Tuple[bool, str]]:
+                    grafana_dir: Optional[Path] = None, oncall_file: Optional[Path] = None) -> List[Tuple[bool, str]]:
     mounts = inspect.get("Mounts") or []
     host = inspect.get("HostConfig") or {}
     srcs = [m.get("Source", "") for m in mounts]
@@ -89,11 +91,14 @@ def judge_container(inspect: Dict, data_dir: Path, apps_dir: Optional[Path] = No
             if by_dst.get(dst) or (bool(apps_dir) and (apps_dir / role / "key.pem").exists())}
     gdst = by_dst.get(GRAFANA_DST)
     want_g = bool(gdst) or (bool(grafana_dir) and (grafana_dir / "token").exists())
-    allowed = {"/opt/data", "/opt/people"} | set(want.values()) | ({GRAFANA_DST} if want_g else set())
+    odst = by_dst.get(ONCALL_DST)
+    want_o = bool(odst) or (bool(oncall_file) and oncall_file.exists())
+    allowed = {"/opt/data", "/opt/people"} | set(want.values()) | ({GRAFANA_DST} if want_g else set()) \
+        | ({ONCALL_DST} if want_o else set())
     names = {e.split("=", 1)[0] for e in ((inspect.get("Config") or {}).get("Env") or [])}
     rows = [
         (set(by_dst) == allowed and Path(data.get("Source", "")).resolve() == data_dir.resolve(),
-         f"마운트는 데이터 폴더·신원 대응표{''.join('·' + r + ' 키' for r in want)}{'·Grafana 초안 키' if want_g else ''}뿐(지금 {sorted(by_dst)})"),
+         f"마운트는 데이터 폴더·신원 대응표{''.join('·' + r + ' 키' for r in want)}{'·Grafana 초안 키' if want_g else ''}{'·IRM 호출 URL' if want_o else ''}뿐(지금 {sorted(by_dst)})"),
         (bool(ppl) and ppl.get("RW") is False, "신원 대응표는 읽기 전용 연결"),
         (not (names & FORBIDDEN_ENV) and not any(n.startswith(FORBIDDEN_PREFIX) for n in names),
          f"Hermes 환경에 남의 키 없음(ops-report·alert-sender·GitHub·AWS){'' if not (names & FORBIDDEN_ENV) else ' — 발견: ' + ','.join(sorted(names & FORBIDDEN_ENV))}"),
@@ -103,6 +108,10 @@ def judge_container(inspect: Dict, data_dir: Path, apps_dir: Optional[Path] = No
         (not host.get("Privileged"), "특권 모드 아님"),
         (not host.get("CapAdd"), "추가 권한(CapAdd) 없음"),
     ]
+    if want_o:
+        src_ok = bool(odst) and bool(oncall_file) and Path(odst.get("Source", "")).resolve() == oncall_file.resolve()
+        rows.append((bool(odst) and odst.get("RW") is False and src_ok,
+                     "IRM 호출 URL은 그 파일만 읽기 전용 연결" + ("" if odst else "(파일은 있는데 연결 안 됨: bin/run-hermes.sh 재시작)")))
     for role, dst in want.items():
         gh = by_dst.get(dst)
         src_ok = bool(gh) and bool(apps_dir) and Path(gh.get("Source", "")).resolve() == (apps_dir / role).resolve()
@@ -419,7 +428,7 @@ def main() -> int:
     code, out = sh(["docker", "exec", NAME, "sh", "-c",
                     "HERMES_HOME=/opt/data /opt/hermes/.venv/bin/hermes tools list --platform slack"])
     rows += judge_toolsets(parse_toolsets(out) if code == 0 else {})
-    rows += judge_container(inspect, DATA, APPS, GRAFANA)
+    rows += judge_container(inspect, DATA, APPS, GRAFANA, ONCALL_FILE)
     code, out = sh(["docker", "exec", NAME, "sh", "-c",
                     "COLUMNS=250 HERMES_HOME=/opt/data /opt/hermes/.venv/bin/hermes plugins list"])
     rows += judge_plugins(parse_plugins(out) if code == 0 else {}, inspect)

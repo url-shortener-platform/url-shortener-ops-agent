@@ -8,6 +8,11 @@ B 형식(12-02 시연에서 정함): alert-sender 봇 토큰으로 chat.postMess
 훈련 표시(5단계-1): ops-drill이 훈련 중 표시 파일(~/.local/share/ops-agent/drill/active.json)을 두면
 발생·해소 글 첫 줄에 "🧪 훈련 <id>"를 붙인다. 멘션은 그대로 맨 앞에 둔다(훈련도 실제 사슬을 지나야 하므로).
 훈련 중에는 같은 시간의 다른 AI 알람도 표시가 붙는다(한 번에 훈련 하나, 짧게 돌리는 이유).
+비상 호출(5단계-2, 설계 I6): 키 폴더(~/.local/share/ops-agent/oncall/)에 파일이 있으면 경로를 더한다.
+  - irm-alertmanager.url: AI 알람이 20분 동안 안 풀리면 Grafana IRM(통합 ops-lab)으로 보낸다(바닥 경로, Hermes가 꺼져도 동작).
+    Slack 경로는 continue로 그대로 둔다. 20분 안에 풀리면 IRM에는 아무것도 가지 않는다(group_wait 20m).
+  - hc-watchdog.url: Watchdog(늘 발생)을 1분마다 Healthchecks로 보낸다. 끊기면(Prometheus·Alertmanager·노트북이 멈추면) Healthchecks가 호출.
+  URL은 alert-sender Secret의 키로만 넣고(url_file) 설정에는 파일 경로만 둔다. 적용 전에 IRM URL을 GET으로 확인한다(틀린 키면 403).
 채널 ID·에이전트 ID·토큰은 키 파일(~/.local/share/ops-agent/.env)에서 읽어 클러스터 Secret으로만 넣는다.
 저장소와 화면에는 남기지 않는다. 사용: python3 bin/target-alerts.py [--check-only]
 """
@@ -19,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -28,6 +34,9 @@ NS = "monitoring"
 CONFIG_SECRET = "alertmanager-ops"   # kps-values.yaml alertmanagerSpec.configSecret
 TOKEN_SECRET = "alert-sender"        # kps-values.yaml alertmanagerSpec.secrets → /etc/alertmanager/secrets/alert-sender/token
 AM_POD = "alertmanager-kps-kube-prometheus-stack-alertmanager-0"
+ONCALL = BASE / "oncall"
+SECRET_DIR = f"/etc/alertmanager/secrets/{TOKEN_SECRET}"
+PAGE_WAIT = "20m"   # 설계 I6: 원인 불명·조치 실패가 아니어도 20분 안 풀리면 사람을 부른다(처리 제한 시간 합 15분 + 여유 5분)
 
 
 def env() -> dict:
@@ -62,7 +71,31 @@ def drill_mark() -> str:
     return f"🧪 훈련 {did} · "
 
 
-def config(channel: str, aid: str, mark: str = "") -> str:
+def oncall_files() -> dict:
+    """있는 비상 호출 URL 파일만 {Secret 키: 값}. 형식이 어긋나면 멈춘다(값은 출력하지 않음)."""
+    out = {}
+    for key, name, prefix in (("irm-url", "irm-alertmanager.url", "https://"), ("hc-url", "hc-watchdog.url", "https://hc-ping.com/")):
+        f = ONCALL / name
+        if f.exists():
+            v = f.read_text(encoding="utf-8").strip()
+            if not v.startswith(prefix) or any(c.isspace() for c in v):
+                raise SystemExit(f"{name} 형식이 잘못됨({prefix}로 시작해야 함)")
+            out[key] = v
+    return out
+
+
+def check_irm(url: str) -> str:
+    """IRM 통합 URL을 GET으로 확인한다(알람을 만들지 않음). 맞으면 200, 틀린 키면 403(12-12 실측)."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=15) as r:
+            return "ok" if r.status == 200 else f"HTTP {r.status}"
+    except urllib.error.HTTPError as e:
+        return f"HTTP {e.code}"
+    except Exception as e:  # 연결 실패
+        return type(e).__name__
+
+
+def config(channel: str, aid: str, mark: str = "", irm: bool = False, hc: bool = False) -> str:
     """알람 글(12-03 서식): 발생은 멘션 + 굵은 첫 줄 + 위치·요약·시작(KST), 해소는 멘션 없이.
     Alertmanager는 Slack에 직접 쓰므로 굵게는 *…*. KST 변환은 템플릿 함수 tz(v0.32에서 확인).
     mark: 훈련 표시(drill_mark). 멘션 바로 뒤, 굵은 제목 앞에 붙는다."""
@@ -70,6 +103,40 @@ def config(channel: str, aid: str, mark: str = "") -> str:
              f'{{{{ else }}}}{mark}*✅ 알람 해소: {{{{ .CommonLabels.alertname }}}}*{{{{ end }}}}')
     start = '{{ ((index .Alerts 0).StartsAt | tz "Asia/Seoul").Format "15:04:05" }}'
     summary = '{{ (index .Alerts 0).Annotations.summary }}'
+    routes = ""
+    receivers = ""
+    if hc:
+        routes += """    - receiver: hc-watchdog
+      matchers: ['alertname="Watchdog"']
+      group_by: [alertname]
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
+"""
+        receivers += f"""  - name: hc-watchdog
+    webhook_configs:
+      - url_file: {SECRET_DIR}/hc-url
+        send_resolved: false
+        max_alerts: 1
+        timeout: 10s
+"""
+    routes += f"""    - receiver: slack-ops
+      matchers: ['ai_ops="enabled"']{chr(10) + "      continue: true" if irm else ""}
+"""
+    if irm:
+        routes += f"""    - receiver: irm-oncall
+      matchers: ['ai_ops="enabled"']
+      group_wait: {PAGE_WAIT}
+      group_interval: 5m
+      repeat_interval: 4h
+"""
+        receivers += f"""  - name: irm-oncall
+    webhook_configs:
+      - url_file: {SECRET_DIR}/irm-url
+        send_resolved: true
+        max_alerts: 50
+        timeout: 10s
+"""
     return f"""route:
   receiver: drop
   group_by: [alertname, namespace]
@@ -77,11 +144,9 @@ def config(channel: str, aid: str, mark: str = "") -> str:
   group_interval: 1m
   repeat_interval: 4h
   routes:
-    - receiver: slack-ops
-      matchers: ['ai_ops="enabled"']
-receivers:
+{routes}receivers:
   - name: drop
-  - name: slack-ops
+{receivers}  - name: slack-ops
     slack_configs:
       - api_url: https://slack.com/api/chat.postMessage
         http_config:
@@ -115,8 +180,14 @@ def main() -> int:
         if not e.get(k):
             raise SystemExit(f"키 파일에 {k}가 없음")
     mark = drill_mark()
-    cfg = config(e["OPS_LAB_CHANNEL_ID"], agent_id(e["SLACK_BOT_TOKEN"]), mark)
-    print("훈련 표시:", mark.strip(" ·") or "없음")
+    oc = oncall_files()
+    if "irm-url" in oc:
+        r = check_irm(oc["irm-url"])
+        if r != "ok":
+            raise SystemExit(f"IRM 통합 URL 확인 실패({r}) — 틀린 키이거나 통합이 지워짐. 적용하지 않음")
+    cfg = config(e["OPS_LAB_CHANNEL_ID"], agent_id(e["SLACK_BOT_TOKEN"]), mark, irm="irm-url" in oc, hc="hc-url" in oc)
+    print("훈련 표시:", mark.strip(" ·") or "없음", "· 비상 호출:", ", ".join(
+        n for n, k in (("IRM 20분", "irm-url"), ("Healthchecks Watchdog", "hc-url")) if k in oc) or "없음")
     # 문법 검사: 실행 중인 Alertmanager 파드의 amtool로(설정 내용은 출력하지 않음).
     # 처음 설치 때는 파드가 없으므로(이 Secret이 있어야 뜬다) 검사를 건너뛰고 Secret부터 넣는다.
     if kubectl("-n", NS, "get", "pod", AM_POD).returncode:
@@ -134,7 +205,7 @@ def main() -> int:
     print("설정 검사 통과(amtool):", " ".join(l.strip() for l in out.splitlines() if "SUCCESS" in l or "Found" in l)[:160])
     if "--check-only" in sys.argv:
         return 0
-    for name, data in ((TOKEN_SECRET, {"token": e["ALERT_SENDER_BOT_TOKEN"]}), (CONFIG_SECRET, {"alertmanager.yaml": cfg})):
+    for name, data in ((TOKEN_SECRET, {"token": e["ALERT_SENDER_BOT_TOKEN"], **oc}), (CONFIG_SECRET, {"alertmanager.yaml": cfg})):
         r = kubectl("apply", "-f", "-", stdin=secret(name, data))
         if r.returncode:
             raise SystemExit(f"Secret {name} 적용 실패: {r.stderr.decode()[:200]}")

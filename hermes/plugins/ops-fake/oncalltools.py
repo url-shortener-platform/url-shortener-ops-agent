@@ -1,0 +1,146 @@
+"""비상 호출 툴(5단계-2, 설계 I6, 툴셋 ops-change). Grafana Cloud IRM 통합(ops-lab)으로 사람 휴대폰을 부른다.
+
+지키는 것:
+- 보내는 곳은 IRM 통합 URL 하나($OPS_ONCALL_DIR/irm-alertmanager.url, 읽기 전용 연결). 모델 인자로 주소를 받지 않는다.
+- Alertmanager 형식으로 보낸다(통합 종류가 Alertmanager). IRM은 groupKey로 묶으므로 같은 스레드·같은 알람의 반복 호출은
+  IRM 알람 그룹 1건이 된다(5-0 실측: 같은 groupKey 2회 → 그룹 1건, 추가 푸시 없음). 해소(resolve)도 같은 groupKey로 보낸다.
+- 부를 수 있는 사람: 알람 봇 스레드(보낸 사람 역할 alert)와 관리자(admin). 사람의 잡담 요청으로 휴대폰을 울리지 않는다.
+- 같은 스레드·알람의 trigger는 10분에 1번만 실제로 보낸다(그 사이 반복은 이미 호출됨으로 답함).
+- 20분 바닥 경로(Alertmanager → IRM)는 이 툴과 별개로 늘 켜져 있다. 이 툴이 실패해도 바닥 경로가 남는다.
+- 응답이 200이 아니면 실패를 그대로 돌려준다. 403은 틀린 키(통합 삭제·키 교체, 12-12 실측: "Integration key was not found").
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from . import context, guard, ledger, people, readtools
+
+REASONS = ("unknown_cause", "action_failed", "verify_failed", "always_page", "repeat_limit", "llm_unavailable", "manual")
+ALERT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,59}$")
+RETRIGGER_SEC = 600
+
+_post: Optional[Callable[[Dict[str, Any]], Tuple[int, str]]] = None
+
+
+def set_post(fn: Optional[Callable[[Dict[str, Any]], Tuple[int, str]]]) -> None:
+    """시험용: 본문 → (상태 코드, 응답 글)을 돌려주는 함수로 바꿔 끼운다."""
+    global _post
+    _post = fn
+
+
+def _url() -> str:
+    f = Path(os.environ.get("OPS_ONCALL_DIR", "/opt/oncall")) / "irm-alertmanager.url"
+    if not f.exists():
+        raise RuntimeError("비상 호출 연결 없음(IRM URL 파일이 연결되지 않음)")
+    return f.read_text(encoding="utf-8").strip()
+
+
+def _http_post(body: Dict[str, Any]) -> Tuple[int, str]:
+    req = urllib.request.Request(_url(), method="POST", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, r.read(200).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(200).decode("utf-8", "replace")
+
+
+def _state_file() -> Path:
+    return ledger.home() / "oncall-pages.json"
+
+
+def _load() -> Dict[str, Any]:
+    f = _state_file()
+    try:
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    except ValueError:
+        return {}
+
+
+def _save(st: Dict[str, Any]) -> None:
+    f = _state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(f)
+
+
+def group_key(alertname: str, thread: str) -> str:
+    return "ops-agent/" + hashlib.sha256(f"{alertname}|{thread}".encode()).hexdigest()[:16]
+
+
+def payload(status: str, alertname: str, key: str, reason: str, summary: str, started: str) -> Dict[str, Any]:
+    labels = {"alertname": alertname, "source": "ops-agent", "cluster_id": "ops-lab", "reason": reason, "severity": "critical"}
+    ann = {"summary": summary}
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    alert = {"status": status, "labels": labels, "annotations": ann, "startsAt": started,
+             "endsAt": now if status == "resolved" else "0001-01-01T00:00:00Z", "generatorURL": "",
+             "fingerprint": key.split("/")[-1]}
+    return {"version": "4", "groupKey": key, "truncatedAlerts": 0, "status": status, "receiver": "ops-agent-page",
+            "groupLabels": {"alertname": alertname}, "commonLabels": labels, "commonAnnotations": ann,
+            "externalURL": "", "alerts": [alert]}
+
+
+def page_oncall(args: Dict[str, Any], **_kw: Any) -> str:
+    def go() -> str:
+        action = args.get("action", "trigger")
+        if action not in ("trigger", "resolve"):
+            raise ValueError("action은 trigger 또는 resolve")
+        alertname = str(args.get("alertname", ""))
+        if not ALERT_RE.match(alertname):
+            raise ValueError("alertname 형식(영문·숫자·_ 60자)")
+        reason = args.get("reason", "manual")
+        if reason not in REASONS:
+            raise ValueError("reason이 허용 목록 밖")
+        summary = guard.mask(str(args.get("summary", "")).strip())[:200]
+        if action == "trigger" and not summary:
+            raise ValueError("summary 필요(한 줄, 200자)")
+        ctx = context.get()
+        actor = ctx.get("actor", "")
+        if not (people.has_role(actor, "alert") or people.has_role(actor, "admin")):
+            raise PermissionError("비상 호출은 알람 스레드나 관리자만 부를 수 있음")
+        key = group_key(alertname, ctx.get("thread", ""))
+        st = _load()
+        rec = st.get(key) or {}
+        now = time.time()
+        if action == "trigger" and rec.get("status") == "firing" and now - rec.get("sent", 0) < RETRIGGER_SEC:
+            return readtools._ok("IRM(이미 호출함)", sent=False, group=key.split("/")[-1],
+                                 note=f"같은 스레드·알람을 {int((now - rec['sent']) // 60)}분 전에 불렀음. IRM에서 같은 그룹")
+        if action == "resolve" and not rec:
+            return readtools._ok("IRM(호출한 적 없음)", sent=False, group=key.split("/")[-1])
+        started = rec.get("started") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        status = "firing" if action == "trigger" else "resolved"
+        code, text = (_post or _http_post)(payload(status, alertname, key, reason, summary or rec.get("summary", ""), started))
+        if code == 403:
+            return readtools._err("bad_key", "IRM 통합 키가 틀렸거나 통합이 지워짐(403). 휴대폰 호출이 안 됨 — "
+                                             "스레드에 크게 알리고 사람에게 직접 알릴 것. 20분 바닥 경로도 같은 키라 함께 확인 필요")
+        if code != 200:
+            return readtools._err("unavailable", f"IRM HTTP {code} {text[:80]}")
+        st[key] = {"status": status, "sent": now, "started": started, "alertname": alertname,
+                   "summary": summary or rec.get("summary", "")}
+        _save(st)
+        return readtools._ok("IRM(Grafana Cloud)", sent=True, action=action, group=key.split("/")[-1], reason=reason)
+    return readtools._run(go)
+
+
+TOOLS = [
+    ("ops_page_oncall", readtools._schema(
+        "ops_page_oncall",
+        "비상 호출(온콜): 사람 휴대폰을 울린다(Grafana IRM). 원인 불명, 조치 실패·검증 실패, 늘 호출하는 카드(I9), 반복 상한, "
+        "LLM 장애일 때만 쓴다. 같은 스레드·알람은 IRM에서 한 건으로 묶인다. 알람이 풀리면 action=resolve로 닫는다. "
+        "알람 스레드나 관리자만 부를 수 있다. 실패하면(ok=false) 그 사실을 스레드 첫 줄에 크게 쓴다.",
+        {"action": {"type": "string", "enum": ["trigger", "resolve"]},
+         "alertname": {"type": "string", "description": "알람 이름(예: HighErrorRate). 사람 요청이면 OpsManualPage"},
+         "reason": {"type": "string", "enum": list(REASONS)},
+         "summary": {"type": "string", "description": "휴대폰에 보일 한 줄(200자, IP·비밀값 금지)"}},
+        required=("action", "alertname", "reason", "goal")), page_oncall, "📟"),
+]
