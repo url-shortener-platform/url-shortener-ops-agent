@@ -32,3 +32,18 @@
 - 18:45:40 같은 알람 firing, 18:45:41 resolved → 그룹 #2 Resolved, Grouped alerts 3(firing 2 + resolved 1), 추가 푸시 없음. 모두 HTTP 200 "Ok.".
 - 남은 확인: 앱 목록에 #1이 보이지 않음(체인 없이 만든 그룹이라 앱 기본 목록에서 빠진 것으로 추정). 웹 Alert groups에서 5-2 때 확인.
 - 판정: ✅ 비상 호출 바닥(푸시·묶음·자동 해소) 확인. 결정 1을 "Grafana Cloud IRM Free"로 바꿈.
+
+## 5-1 장애 주입과 알람(12-12 KST)
+- 코드: `bin/ops-drill.py`(mem·5xx·exporter-delete·exporter-stall, 한 번에 하나, 기록 `~/.local/share/ops-agent/drill/runs.jsonl`), `target/ops-lab-rules.yaml`(OpsApiMemoryHigh 90%·3분, OpsTargetDown absent·up==0 3분, ai_ops 이름표·target=api/bastion), `bin/target-alerts.py` 훈련 표시(`🧪 훈련 <id>`, 멘션 뒤), SOUL 알람 5번 줄, `eval/drill/scorecard.json` 뼈대, check-target에 규칙 2개 확인. 시험 233건 통과(skip 3, 플랫폼 비교는 main 사본 기준).
+- minikube cadvisor는 컨테이너별 메모리를 내지 않아(파드 cgroup만) 메모리 규칙은 파드 단위(container="")로 씀.
+- 5xx 주입은 이름에 NUL 문자를 넣은 항목 생성(DB 거절 → 500, 지표 status_code="500" 증가 실측). 입력 검사 누락이라는 코드 원인을 흉내 냄.
+
+| 카드 | 주입(KST) | Slack 발생 글 | 훈련 표시 | 에이전트 답 | 해소 글 |
+|---|---|---|---|---|---|
+| I8 OpsApiMemoryHigh | 19:05:36 (392MiB, 92.6%) | 19:09:29 | ✅ | 19:09:47 ❔ 원인 불명(메모리 지표 조회가 데이터 없음) | 19:19:29 ✅ 표시 있음 |
+| I9 HighErrorRate | 19:40:17 (초당 2회) | 19:46:5x(Alertmanager 19:46:55) | ✅ | 19:47:21 🔍 원인 확정: `POST /items` 문자열 처리 예외 500 — 주입과 일치 | 19:54:01 해소(표시 켠 채) |
+| I10 OpsTargetDown | 19:55:47 (패키지 삭제) | 19:59:2x(Alertmanager 19:59:56) | ✅ | 19:59:54 ❔ 원인 불명(up=0만 확인) | 20:11:19 해소 |
+- exporter-stall은 주입·해제만 실측(20:12:29 SIGSTOP → up=0·sv는 run, 20:13:15 SIGCONT → up=1). 알람은 5-6에서.
+- 고친 것: 주입 스크립트 주석의 `%`로 서식 오류(주입 전 실패, 장애 없음) / 표시 끄기 확인이 이모지 표기 차이로 늘 참 → 훈련 id 기준으로 / exporter 해제가 apt 목록 없음·dpkg rc 상태로 설치를 건너뜀 → 실행 파일 기준 + apt-get update.
+- 5-6으로 넘길 것: 원인 분석이 I8(파드 단위 메모리 조회)·I10(exporter 프로세스·패키지 확인 경로)에서 원인 불명. SOUL 원인 후보에 메모리·수집 대상 항목 추가 필요.
+- 판정: ✅ 세 알람이 #ops-agent-lab(계획의 #ops-alerts)에 도착, 모든 발생 글에 훈련 표시.

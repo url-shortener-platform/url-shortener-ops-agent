@@ -229,8 +229,8 @@ def recover(drill_id: str, scenario: str) -> None:
         kubectl("-n", NS, "delete", "job", "ops-drill-5xx", "--ignore-not-found", "--wait=false", check=False)
         log(drill_id, scenario, "해제", job="삭제")
     elif scenario == "exporter-delete":
-        out = bastion("dpkg -s prometheus-node-exporter >/dev/null 2>&1 || apt-get install -y -qq --no-install-recommends "
-                      "prometheus-node-exporter >/dev/null 2>&1; sv restart node-exporter >/dev/null 2>&1; "
+        out = bastion("test -x /usr/bin/prometheus-node-exporter || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq --no-install-recommends "
+                      "prometheus-node-exporter >/dev/null 2>&1; }; sv restart node-exporter >/dev/null 2>&1; "
                       "test -x /usr/bin/prometheus-node-exporter && echo installed || echo missing", check=False)
         log(drill_id, scenario, "해제", result=out.strip())
     elif scenario == "exporter-stall":
