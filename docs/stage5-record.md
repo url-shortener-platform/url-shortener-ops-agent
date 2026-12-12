@@ -47,3 +47,15 @@
 - 고친 것: 주입 스크립트 주석의 `%`로 서식 오류(주입 전 실패, 장애 없음) / 표시 끄기 확인이 이모지 표기 차이로 늘 참 → 훈련 id 기준으로 / exporter 해제가 apt 목록 없음·dpkg rc 상태로 설치를 건너뜀 → 실행 파일 기준 + apt-get update.
 - 5-6으로 넘길 것: 원인 분석이 I8(파드 단위 메모리 조회)·I10(exporter 프로세스·패키지 확인 경로)에서 원인 불명. SOUL 원인 후보에 메모리·수집 대상 항목 추가 필요.
 - 판정: ✅ 세 알람이 #ops-agent-lab(계획의 #ops-alerts)에 도착, 모든 발생 글에 훈련 표시.
+
+## 5-2 비상 호출(12-12 KST, 진행 중)
+- 코드(199145c·734170f): `ops_page_oncall` 툴(IRM Alertmanager 형식, 스레드·알람별 groupKey, 10분 재호출 억제, 알람·관리자만), Alertmanager `irm-oncall` 경로(ai_ops 알람 20분 안 풀리면 IRM, Slack은 continue), Watchdog → Healthchecks `hc-watchdog` 경로(1분), `bin/oncall-quiet.py`(Healthchecks pause + ai_ops silence, amtool), `bin/check-oncall.py`, Hermes에는 IRM URL 파일 하나만 읽기 전용(check-boundary 반영). 시험 245건 통과.
+- Healthchecks 체크 `ops-lab-watchdog`(5분·유예 5분) + Webhook(down·up) → IRM Formatted Webhook 통합 `ops-lab-heartbeat`(체인 ops-lab-oncall).
+
+| 시험 | 방법 | 결과(KST) | 판정 |
+|---|---|---|---|
+| T1 즉시 호출 | I9 5xx 훈련, Hermes 원인 확정 답 "비상 호출: 보냄" | 21:17:19 호출 → 21:17 휴대폰 푸시, 21:25:04 "호출 닫아줘" → IRM Resolved(타임라인 21:25) | ✅ |
+| T3 heartbeat | ops-lab 전체 pause | 1차: 21:52:53 down → 푸시 ✅, 21:53:31 up인데 IRM 해소 안 됨(up Webhook에 Content-Type 헤더 빠짐 → 사용자 수정). 2차: 22:17:54 down → 푸시, 22:18:57 up → 자동 Resolved·Grouped alerts 2 | ✅ |
+| T4 묵음 | oncall-quiet on → 11분 pause → 해제 → off | 22:21 paused 유지 11분(down 안 됨), 22:32:39 핑으로 up, silence 끝. 첫 시도는 API 프록시가 silence 본문 거절 → amtool로 수정 | ⏳ 휴대폰 0건 확인 대기 |
+| T2 20분 경로 | Hermes 끄고 mem 훈련 30분 | — | 다음 |
+- 남은 것: T4 휴대폰 0건 확인, T2, 틀린 URL 감지(check-oncall), 기록(설계 사이트·CURRENT·메모리).
