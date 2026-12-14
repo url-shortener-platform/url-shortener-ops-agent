@@ -56,6 +56,13 @@
 |---|---|---|---|
 | T1 즉시 호출 | I9 5xx 훈련, Hermes 원인 확정 답 "비상 호출: 보냄" | 21:17:19 호출 → 21:17 휴대폰 푸시, 21:25:04 "호출 닫아줘" → IRM Resolved(타임라인 21:25) | ✅ |
 | T3 heartbeat | ops-lab 전체 pause | 1차: 21:52:53 down → 푸시 ✅, 21:53:31 up인데 IRM 해소 안 됨(up Webhook에 Content-Type 헤더 빠짐 → 사용자 수정). 2차: 22:17:54 down → 푸시, 22:18:57 up → 자동 Resolved·Grouped alerts 2 | ✅ |
-| T4 묵음 | oncall-quiet on → 11분 pause → 해제 → off | 22:21 paused 유지 11분(down 안 됨), 22:32:39 핑으로 up, silence 끝. 첫 시도는 API 프록시가 silence 본문 거절 → amtool로 수정 | ⏳ 휴대폰 0건 확인 대기 |
+| T4 묵음 | oncall-quiet on → 11분 pause → 해제 → off | 22:21 paused 유지 11분(down 안 됨), 22:32:39 핑으로 up, silence 끝. 첫 시도는 API 프록시가 silence 본문 거절 → amtool로 수정. 이 시험은 핑이 멈춘 상태(22:21~22:32 핑 0)여서 아래 결함을 못 잡음 | ✅ 호출 0건(12-14 사용자 IRM 확인) |
+| T4b 깨어 있을 때 묵음(12-14) | 핑이 도는 중에 on --hours 1 → 7분 매분 확인 → off | 21:48:37 paused, 7분 동안 paused·핑 수 66 그대로(수정 전이면 2분 안에 풀림), 21:55:53 off → up·핑 67, 남은 silence 0 | ✅ |
 | T2 20분 경로 | Hermes 끄고 mem 훈련 30분 | — | 다음 |
-- 남은 것: T4 휴대폰 0건 확인, T2, 틀린 URL 감지(check-oncall), 기록(설계 사이트·CURRENT·메모리).
+
+### 발견·수정: 묵음이 깨어 있는 동안 풀림(12-14 확인)
+- 12-12 22:34:55 `on --hours 12`(pause) → 22:36:38 Watchdog 핑이 pause를 풀었다. Watchdog 알람은 `ai_ops` 이름표가 없어 ai_ops silence에 안 걸리고, Healthchecks pause는 다음 핑에 스스로 풀린다(manual_resume 꺼짐).
+- 그 결과 Healthchecks down 2회: 22:50:38(22:40~22:55 핑 공백, 원인 미확인) → 22:55:05 up, 12-13 00:13:05(마지막 핑 00:03:05, 노트북 잠듦) → 12-14 21:29:06 up(재부팅 뒤 ops-lab 복구). 사용자 IRM 화면(12-14 21:40): HighErrorRate 1 + Watchdog 그룹 4(끊김 1·복구 3), 모두 Resolved — Healthchecks down 4회(21:52·22:17·22:50·00:13)와 수가 같고 T4 구간(22:21~22:33)의 그룹 없음.
+- 수정(사용자 결정 A안, 12-14): `on`이 Watchdog silence → ai_ops silence → pause 순서로 하고, 5초 뒤 paused가 아니면 한 번 더 pause. silence가 끝나면 핑이 돌아와 pause도 스스로 풀린다(감시가 꺼진 채 남지 않음). `off`는 이 도구가 만든 진행 중 silence를 모두 끝내고 이미 끝난 것은 건너뜀(12-12 기록처럼 만료된 silence를 expire하다 실패하지 않음), 이미 묵음 중이면 `on` 거절. B안(manual_resume)은 off를 잊으면 감시가 계속 꺼져 버리므로 고르지 않음.
+- 시험: `tests/test_oncall_quiet.py` 9건(순서·재-pause·pause 실패·시간 범위·중복 on·off 2개·옛 기록 형식·사람이 만든 silence 보존·status). 전체 254건 통과(skip 3, 플랫폼 비교는 main af82d64 사본 기준 — 기본값은 가장 최근 .worktrees를 골라 12-04 사본과 비교해 실패하므로 `OPS_PLATFORM_CHECKOUT` 지정).
+- 남은 것: T2, 틀린 URL 감지(check-oncall), 기록(설계 사이트·CURRENT·메모리).
