@@ -67,4 +67,17 @@
 - 수정(사용자 결정 A안, 12-14): `on`이 Watchdog silence → ai_ops silence → pause 순서로 하고, 5초 뒤 paused가 아니면 한 번 더 pause. silence가 끝나면 핑이 돌아와 pause도 스스로 풀린다(감시가 꺼진 채 남지 않음). `off`는 이 도구가 만든 진행 중 silence를 모두 끝내고 이미 끝난 것은 건너뜀(12-12 기록처럼 만료된 silence를 expire하다 실패하지 않음), 이미 묵음 중이면 `on` 거절. B안(manual_resume)은 off를 잊으면 감시가 계속 꺼져 버리므로 고르지 않음.
 - 시험: `tests/test_oncall_quiet.py` 9건(순서·재-pause·pause 실패·시간 범위·중복 on·off 2개·옛 기록 형식·사람이 만든 silence 보존·status). 전체 254건 통과(skip 3, 플랫폼 비교는 main af82d64 사본 기준 — 기본값은 가장 최근 .worktrees를 골라 12-04 사본과 비교해 실패하므로 `OPS_PLATFORM_CHECKOUT` 지정).
 - T2에서 본 것: 잠자기 동안 Docker VM이 멈춰 알람이 늦게 나고(주입 22:02 → 도착 22:19) 컨테이너 안 해제 타이머도 그만큼 밀렸다(22:32:46 예정 → 22:39 손 해제 때까지 유지). 훈련·시험 중에는 덮개를 열어 두거나 `caffeinate`를 쓴다.
-- 남은 것: 틀린 URL 감지(check-oncall), 기록(설계 사이트·CURRENT·메모리).
+
+### T5 틀린 URL·키 감지(12-14)
+- 방법: 임시 OPS_AGENT_HOME에 진짜 파일을 복사해 한 가지씩 끝 두 글자를 바꾸고 `bin/check-oncall.py` 실행(GET만, 알람·호출 없음, 값 비출력, 임시본 삭제).
+
+| 경우 | 결과 | 판정 |
+|---|---|---|
+| A 틀린 IRM 통합 URL | `실패 IRM 통합 URL GET HTTP 403`, exit 1 | ✅ |
+| B 틀린 Healthchecks API 키 | `실패 Healthchecks 체크 HTTP 401`, exit 1 | ✅ |
+| C 틀린 Healthchecks 핑 URL(uuid) | `실패 Healthchecks 체크 HTTP 404`, exit 1 | ✅ |
+| D 진짜 파일 | 판정 통과, exit 0 | ✅ |
+
+- 빈틈과 보강: 점검이 Mac 파일만 봐서, Alertmanager가 실제로 쓰는 Secret `monitoring/alert-sender`의 URL이 옛 값이면 통과하고 실제 호출 때에야 드러났다. ⑥ Secret의 irm-url·hc-url과 파일을 해시로 비교(다르거나 없으면 실패 + `target-alerts.py`로 다시 적용 안내), ⑦ Alertmanager webhook 발송 실패 누적 0을 더함. 실물 13항목 통과. 시험 `tests/test_check_oncall.py` 7건(일치·옛 값·키 없음·조회 실패·발송 실패 수·지표 조회 실패·있는 파일만 비교), 전체 261 통과(skip 3, 플랫폼 main 사본 기준).
+- 5-2 시험 판정: T1·T2·T3·T3b·T4·T4b·T5 모두 ✅. 완료 기준(즉시·20분 호출이 사건으로 열리고 resolve로 닫힘, Hermes를 끄면 20분 뒤 휴대폰, 묵음 중 호출 0, 틀린 키 감지) 충족.
+- 남은 것: 기록(설계 사이트 5단계 구현 기록·결정 기록·index·5단계 계획 진행 표시).
