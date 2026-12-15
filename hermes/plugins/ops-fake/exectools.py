@@ -345,7 +345,8 @@ def status(rid: str, goal: str) -> str:
     ledger.update(rid, fin)
     paged = _page_if_auto(data, state, why, summary)
     return _ok(request_id=rid, status=state, run=ex["run"], reason=why, final=True, **paged,
-               note="요청이 닫혔다. 결과물은 ops-report가 게시한다. "
+               note=("요청이 닫혔다. 장애 양식 결과물은 ops-run이 이미 이 스레드에 게시했다(5단계-5). "
+                     if (data.get("exec_request") or {}).get("origin") == "auto-chain" else "요청이 닫혔다. 결과물은 ops-report가 게시한다. ")
                     + ("비상 호출 결과를 한 줄 쓰고 " if paged else "") + "🏁 로그 끝 한 줄만 쓸 것")
 
 
