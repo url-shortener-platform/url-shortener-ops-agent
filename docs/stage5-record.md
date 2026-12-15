@@ -194,7 +194,7 @@
   - 훈련 모두 해제(22:53:15 세 알람 모두 없음). 시험 IRM 호출은 모두 닫음(④ 20:59:38, ⑤ 20:47:30, ⑧ 21:08:40, ⑦ 22:18:28; ⑨는 Alertmanager 해소로 닫힘). caffeinate 끔.
   - check-boundary 통과, check-target 통과. check-oncall은 "Alertmanager webhook 발송 실패 1건"만 실패였다. 20:33~20:35 ops-lab 과부하 때 Watchdog webhook이 `context deadline exceeded`로 실패한 것이고, 그 뒤로는 실패가 없다. Alertmanager가 다시 뜨면 누적이 사라짐.
 - 2차 알람: 19:57~22:53 채널에 올라온 알람은 OpsApiMemoryHigh·OpsTargetDown·HighErrorRate(훈련·재발)뿐이었다. 재시작이 만든 2차 알람과 새 사슬은 **0**.
-- 오판 셈: 지금 2(api 재발 21:24, bastion 재발 21:46). 그대로 두면 다음 자동 사슬은 모두 제안 모드다. 끝내려면 `OPS_AUTO_RESET_AT` 설정이 필요하다(사용자 승인 대기).
+- 오판 셈: 지금 2(api 재발 21:24, bastion 재발 21:46). 그대로 두면 다음 자동 사슬은 모두 제안 모드다. → 사용자 승인으로 `OPS_AUTO_RESET_AT=2026-12-15T13:57:57Z`(22:57:57 KST) 설정. 오늘 장부로 다시 셈하면 초기화 전 2 → 뒤 0.
 - 환경 변경: ops-lab 메모리 한도 3.5GiB → 5GiB(`docker update`, 사용자 승인 20:51). 실행 중인 컨테이너에만 적용되고 minikube 설정은 3.5GiB 그대로라, 클러스터를 다시 만들면 원래대로 돌아간다.
 - 실물에서 고친 것(ops-exec): #118 재시작·재배포 조회 재시도(c66e832), #120 빈 apt 목록 갱신(702ea6c). 시험 165.
 - 5-6 판정: 완료 기준 충족 ✅.
