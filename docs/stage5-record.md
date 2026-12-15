@@ -80,4 +80,33 @@
 
 - 빈틈과 보강: 점검이 Mac 파일만 봐서, Alertmanager가 실제로 쓰는 Secret `monitoring/alert-sender`의 URL이 옛 값이면 통과하고 실제 호출 때에야 드러났다. ⑥ Secret의 irm-url·hc-url과 파일을 해시로 비교(다르거나 없으면 실패 + `target-alerts.py`로 다시 적용 안내), ⑦ Alertmanager webhook 발송 실패 누적 0을 더함. 실물 13항목 통과. 시험 `tests/test_check_oncall.py` 7건(일치·옛 값·키 없음·조회 실패·발송 실패 수·지표 조회 실패·있는 파일만 비교), 전체 261 통과(skip 3, 플랫폼 main 사본 기준).
 - 5-2 시험 판정: T1·T2·T3·T3b·T4·T4b·T5 모두 ✅. 완료 기준(즉시·20분 호출이 사건으로 열리고 resolve로 닫힘, Hermes를 끄면 20분 뒤 휴대폰, 묵음 중 호출 0, 틀린 키 감지) 충족.
-- 남은 것: 기록(설계 사이트 5단계 구현 기록·결정 기록·index·5단계 계획 진행 표시).
+- 기록: 설계 사이트 반영 끝(12-14 22:54).
+
+## 5-3 복구 검증(12-15 KST, 진행 중)
+- 결정(12-15 12:3x, 사용자 "모두 추천안"): verify는 dev-wait 러너, 러너 권한은 서비스 프록시 GET만 3곳, 검증 실패는 5-3에서 기록·알림(비상 호출 연결은 5-4), 실물 시험 2건(①mem 중 재시작=통과, ②5xx 중 재시작=실패).
+- 조사: 러너 계정은 앱·Argo 읽기만 있었고 Prometheus·Loki에 닿지 못했다. HighErrorRate는 `/healthz|/readyz`를 빼고 세며 전체 1 rps 넘을 때만 참이라, 합성 요청은 `GET /items`(분모에 잡힘). Loki api 로그 이름표는 `container="api"`. mem 훈련은 파드 안 프로세스(재시작으로 사라짐), 5xx 훈련은 바깥 Job(재시작 뒤에도 남음).
+- 구현(ops-exec PR #103, ops-agent 0b0fe0e)
+  - `scripts/opsverify.py`
+    - 합성 요청 4초×60 중 57 성공
+    - 최근 2분(15초 간격 9점) 동안 Prometheus 실제 규칙 식이 참인 점 0. 규칙이 없으면 실패
+    - 표본은 모든 점에서 0보다 커야 함. 표본 없음은 실패
+    - Loki 오류 로그 0줄
+  - 카탈로그 명세
+    - api: 합성 요청, HighErrorRate·OpsApiMemoryHigh, 표본 3, 오류 로그
+    - bastion: OpsTargetDown, `up`
+    - alloy: api 로그 수집량
+  - finish: 통과면 수치를 붙여 성공. 검증 실패·못 함은 "조치는 성공"이어도 실패이고 알림 낱말은 "검증 실패".
+  - RBAC(dev-wait만, ops-lab 적용 12:3x)와 경계 점검 8항목. POST·Alertmanager·Grafana·dev-act 거부를 실측함.
+  - Hermes: 결과물에 검증 수치를 붙이고, 실패면 "조치는 끝났지만 복구 검증 실패"로 알림.
+- 병합 전 실물(dev-wait 토큰으로 직접 실행)
+  - api 12:38:22~12:42:19 `pass probe=60/60 alerts=0/2 samples=3/3 logs=0`
+  - bastion `pass alerts=0/1 samples=1/1`
+  - alloy `pass samples=1/1`
+- 시험: ops-exec 108(+24), ops-agent 267(+6, skip 3).
+- 알려진 한계
+  - HighErrorRate `rate[5m]`라 창 앞쪽에 조치 직전 오류가 남을 수 있음(실패 쪽으로 기움). 5-4에서 조정.
+  - 연속 요청이면 앞 verify와 다음 act가 겹칠 수 있음.
+- 남은 것
+  - PR #103 병합(사용자)
+  - 실물 ①② (api 재시작 60분 2회 상한이라 두 번이 딱 맞음)
+  - 기록·사이트 반영
