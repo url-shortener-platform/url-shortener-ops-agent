@@ -26,7 +26,13 @@ for ns in monitoring url-shortener; do
 done
 
 echo "3/5 감사 기록기·Hermes"
-"$REPO/bin/run-hermes.sh" >/dev/null
+# 돌고 있는 Hermes는 건드리지 않는다(run-hermes.sh는 docker rm -f라 진행 중 스레드를 paused로 만든다).
+if [ "$(docker inspect -f '{{.State.Running}}' "${OPS_AGENT_NAME:-ops-agent-hermes}" 2>/dev/null)" = "true" ]; then
+  echo "    Hermes는 이미 돎(설정만 바꿨으면 bin/setup-data.sh 뒤 docker restart)"
+  [ "$(docker inspect -f '{{.State.Running}}' "${OPS_SINK_NAME:-ops-agent-sink}" 2>/dev/null)" = "true" ] || "$REPO/bin/run-sink.sh" >/dev/null
+else
+  "$REPO/bin/run-hermes.sh" >/dev/null
+fi
 
 echo "4/5 러너 시작기"
 "$REPO/bin/run-runners.sh"
@@ -35,6 +41,7 @@ echo "5/5 점검"
 fail=0
 for c in check-target check-oncall check-boundary; do
   line=$(python3 "$REPO/bin/$c.py" 2>&1 | grep -E '판정' | tail -1 || true)
+  case "$line" in *통과*) ;; *) sleep 30; line=$(python3 "$REPO/bin/$c.py" 2>&1 | grep -E '판정' | tail -1 || true);; esac  # 막 켠 직후 한 번 더
   echo "    $c: ${line:-판정 줄 없음}"
   case "$line" in *통과*) ;; *) fail=1;; esac
 done
