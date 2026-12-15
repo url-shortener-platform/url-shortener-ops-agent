@@ -228,6 +228,21 @@ def result_of(comments: List[Dict[str, Any]], run: str) -> Dict[str, str]:
     return {}
 
 
+VERIFY_RE = re.compile(r"복구 검증 (통과|실패|못 함) `([A-Za-z0-9_:=/+\-. ]{0,160})`")
+
+
+def verify_of(comments: List[Dict[str, Any]], run: str) -> Optional[Tuple[str, str]]:
+    """이번 run의 github-actions 끝 댓글에 붙은 복구 검증(5단계-3) (판정, 수치). 없으면 None."""
+    for c in comments:
+        body = c.get("body") or ""
+        if (c.get("user") or {}).get("login") != BOT or "실행 끝" not in body or not re.search(rf"run {run}(?!\d)", body):
+            continue
+        m = VERIFY_RE.search(body)
+        if m:
+            return m.group(1), m.group(2)
+    return None
+
+
 def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
     title = PLAYBOOKS.get(playbook, {}).get("title", playbook)
     if playbook == "rds-temp-user" and res.get("account") and res.get("secret"):
@@ -250,12 +265,21 @@ def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
 
 
 def failed_summary(title: str, run: str, why: Optional[str]) -> str:
-    """시작 전 확인에서 멈춘 실패(배포 중)는 이유와 조치 0회를 알린다. 그 밖의 실패는 run 번호만."""
+    """시작 전 확인에서 멈춘 실패(배포 중)는 이유와 조치 0회를 알린다. 복구 검증 실패(5단계-3)는 조치가 끝났지만
+    복구를 확인하지 못했다고 수치와 함께 알린다. 그 밖의 실패는 run 번호만."""
+    v = VERIFY_RE.search(why or "")
+    if v and v.group(1) != "통과":
+        return (f"❌ 실패: {title} — 조치는 끝났지만 복구 검증 {v.group(1)}(`{v.group(2) or '?'}`). "
+                f"복구되지 않았을 수 있으니 사람이 확인해야 함 — run {run}")
     m = re.search(r"시작 전 확인에서 멈춤, 배포 중 `([^`]+)`", why or "")
     if m:
         return (f"❌ 실패: {title} — 배포 중이라 시작하지 않음(`{m.group(1)}`), 조치 0회. "
                 f"배포가 끝난 뒤 새 메시지로 다시 요청 — run {run}")
     return f"❌ 실패: {title} — run {run}"
+
+
+def _verified(v: Optional[Tuple[str, str]]) -> str:
+    return f" · 복구 검증 통과(`{v[1]}`)" if v and v[0] == "통과" else ""
 
 
 def status(rid: str, goal: str) -> str:
@@ -278,7 +302,8 @@ def status(rid: str, goal: str) -> str:
                    note="아직 끝나지 않음. 한 줄로 알리고 끝낸다. 끝나면 ops-report가 다시 부른다")
     pb = PLAYBOOKS.get(ex.get("playbook"), {}).get("title", ex.get("playbook"))
     outcome, summary = {
-        "success": ("success", success_summary(ex.get("playbook"), ex["run"], result_of(comments, ex["run"]))),
+        "success": ("success", success_summary(ex.get("playbook"), ex["run"], result_of(comments, ex["run"]))
+                    + _verified(verify_of(comments, ex["run"]))),
         "failed": ("failed", failed_summary(pb, ex["run"], why)),
         "rejected": ("rejected", f"🚫 거절: {pb} — {why or '검사에서 멈춤'}"),
     }[state]

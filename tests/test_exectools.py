@@ -260,5 +260,30 @@ class ExecTest(base.Base):
         self.assertEqual(ex.failed_summary("api 재시작", "778", "실행 끝: 실패(failure)"), "❌ 실패: api 재시작 — run 778")
 
 
+    def test_verify_pass_is_in_success_summary(self):
+        """5단계-3: ops-run 끝 댓글의 복구 검증 통과 수치가 결과물에 나간다(그 run 댓글만)."""
+        self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2 api 재시작")
+        self.fake.comments = [
+            c("✅ 실행 끝: 성공 · 복구 검증 통과 `probe=1/60` · run 5550 · x"),  # 다른 run
+            c("<!-- ops-run-claim:555 -->▶️ 실행 시작: `rolling-restart` · run 555 · x"),
+            c("✅ 실행 끝: 성공 · 복구 검증 통과 `probe=60/60 alerts=0/2 samples=3/3 logs=0` · run 555 · x"),
+        ]
+        out = self.call("ops_exec_run_status", goal="2/2 재시작 결과")
+        self.assertEqual(out["status"], "success")
+        summary = self.ledger.load(self.rid())["settled"]["summary"]
+        self.assertTrue(summary.endswith(" · 복구 검증 통과(`probe=60/60 alerts=0/2 samples=3/3 logs=0`)"), summary)
+
+    def test_verify_failure_is_failed_with_numbers(self):
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        body = "❌ 실행 끝: 실패(조치는 성공, 복구 검증 실패 `alert:HighErrorRate logs=37 probe=60/60`) · run 777 · x"
+        state, why = ex.judge([c(body)], "777")
+        self.assertEqual(state, "failed")
+        self.assertEqual(ex.failed_summary("api 재시작", "777", why),
+                         "❌ 실패: api 재시작 — 조치는 끝났지만 복구 검증 실패(`alert:HighErrorRate logs=37 probe=60/60`). "
+                         "복구되지 않았을 수 있으니 사람이 확인해야 함 — run 777")
+        body = "❌ 실행 끝: 실패(조치는 성공, 복구 검증 못 함 `verify failure`) · 결과 `{}` · run 778 · x"
+        state, why = ex.judge([c(body)], "778")
+        self.assertIn("복구 검증 못 함(`verify failure`)", ex.failed_summary("api 재시작", "778", why))
+
 if __name__ == "__main__":
     unittest.main()

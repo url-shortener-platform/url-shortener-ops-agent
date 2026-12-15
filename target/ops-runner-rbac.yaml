@@ -1,5 +1,5 @@
 # 실행 러너 계정(3단계-1, 설계 R1·A0). 러너 컨테이너만 이 계정의 토큰을 받는다(Hermes에는 없음).
-# - dev-wait: 기다리기·확인만(읽기). Argo CD 앱 상태와 앱 namespace의 배포 상태를 본다.
+# - dev-wait: 기다리기·확인만(읽기). Argo CD 앱 상태와 앱 namespace의 배포 상태를 본다. 복구 검증(5단계-3, 맨 아래)도 여기서.
 # - dev-act: 조치. api 재시작(Deployment patch, 3단계-1·4), DB 임시 계정(3단계-5), dev-bastion·Alloy(3단계-6, 맨 아래).
 # 토큰은 runner/launcher.py가 러너 하나마다 24시간짜리로 발급해 그 러너 폴더(0600)에만 둔다.
 # Hermes의 읽기 계정(ops-agent-read)은 이 namespace의 토큰을 만들거나 Secret을 읽을 수 없다(bin/check-boundary.py가 확인).
@@ -204,3 +204,56 @@ kind: RoleBinding
 metadata: {name: ops-run-alloy, namespace: monitoring}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ops-run-alloy}
 subjects: [{kind: ServiceAccount, name: ops-run-dev-act, namespace: ops-runner}]
+---
+# ---------- 5단계-3 복구 검증(I4), dev-wait만 ----------
+# ops-run의 verify job(dev-wait 러너)이 API 서버의 서비스 프록시로 읽기만 한다: Prometheus 질의, Loki 질의,
+# api 합성 요청(GET /items). 서비스 이름·포트를 고정하고 get(= HTTP GET)만 준다. create(POST)·다른 서비스·dev-act는 없음.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ops-run-verify
+  namespace: monitoring
+rules:
+  - apiGroups: [""]
+    resources: [services/proxy]
+    resourceNames: ["kps-kube-prometheus-stack-prometheus:9090", "loki:3100"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ops-run-verify
+  namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ops-run-verify
+subjects:
+  - kind: ServiceAccount
+    name: ops-run-dev-wait
+    namespace: ops-runner
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ops-run-verify
+  namespace: url-shortener
+rules:
+  - apiGroups: [""]
+    resources: [services/proxy]
+    resourceNames: ["url-shortener-svc:80"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ops-run-verify
+  namespace: url-shortener
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ops-run-verify
+subjects:
+  - kind: ServiceAccount
+    name: ops-run-dev-wait
+    namespace: ops-runner

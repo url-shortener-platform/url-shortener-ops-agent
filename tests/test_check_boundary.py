@@ -214,5 +214,30 @@ class PluginTest(unittest.TestCase):
         self.assertFalse(all(ok for ok, _ in cb.judge_plugins(cb.parse_plugins(PLUGINS.replace("│ ops-fake │ enabled", "│ ops-fake │ not enabled")), self.ENV)))
 
 
+class VerifyAccountTest(unittest.TestCase):
+    """5단계-3 복구 검증 계정: dev-wait는 세 곳 GET만, 나머지는 막힘."""
+    OK = {**{f"wait {ns}/{svc}": True for ns, svc, _ in cb.VERIFY_OPEN},
+          **{f"{'act' if sa == cb.ACT_SA else 'wait'} {ns}/{svc}": False for sa, ns, svc, _ in cb.VERIFY_SHUT}}
+    NO = {"monitoring": "no", "url-shortener": "no"}
+
+    def test_all_pass(self):
+        rows = cb.judge_verify(self.OK, self.NO)
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(ok for ok, _ in rows))
+
+    def test_alertmanager_open_fails(self):
+        bad = dict(self.OK, **{"wait monitoring/kps-kube-prometheus-stack-alertmanager:9093": True})
+        self.assertEqual([m for ok, m in cb.judge_verify(bad, self.NO) if not ok],
+                         ["복구 검증: dev-wait monitoring/kps-kube-prometheus-stack-alertmanager:9093 프록시 거부"])
+
+    def test_dev_act_proxy_fails(self):
+        bad = dict(self.OK, **{"act monitoring/kps-kube-prometheus-stack-prometheus:9090": True})
+        self.assertFalse(all(ok for ok, _ in cb.judge_verify(bad, self.NO)))
+
+    def test_missing_read_or_post_allowed_fails(self):
+        self.assertFalse(all(ok for ok, _ in cb.judge_verify({}, self.NO)))  # 조회 못 함 = 통과 아님
+        self.assertFalse(all(ok for ok, _ in cb.judge_verify(self.OK, {"monitoring": "yes", "url-shortener": "no"})))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -396,6 +396,42 @@ def judge_runners(hermes: Dict, runners: List[Dict], can_i: Dict[str, str],
     return rows
 
 
+VERIFY_SA = "system:serviceaccount:ops-runner:ops-run-dev-wait"
+ACT_SA = "system:serviceaccount:ops-runner:ops-run-dev-act"
+_PROXY = "/api/v1/namespaces/{}/services/{}/proxy/{}"
+# 5단계-3 복구 검증: dev-wait는 이 세 곳만 GET으로 읽는다. 나머지 서비스·POST·dev-act는 막혀야 한다.
+VERIFY_OPEN = [("monitoring", "kps-kube-prometheus-stack-prometheus:9090", "api/v1/status/buildinfo"),
+               ("monitoring", "loki:3100", "loki/api/v1/labels"),
+               ("url-shortener", "url-shortener-svc:80", "readyz")]
+VERIFY_SHUT = [(VERIFY_SA, "monitoring", "kps-kube-prometheus-stack-alertmanager:9093", "api/v2/status"),
+               (VERIFY_SA, "monitoring", "kps-grafana:80", "api/health"),
+               (ACT_SA, "monitoring", "kps-kube-prometheus-stack-prometheus:9090", "api/v1/status/buildinfo")]
+
+
+def judge_verify(get_ok: Dict[str, bool], can_create: Dict[str, str]) -> List[Tuple[bool, str]]:
+    """복구 검증 계정(5단계-3). get_ok: 경로 → GET 성공 여부, can_create: namespace → can-i create services/proxy 답."""
+    rows = [(get_ok.get(f"wait {ns}/{svc}") is True, f"복구 검증(dev-wait): {ns}/{svc} 읽기 허용")
+            for ns, svc, _ in VERIFY_OPEN]
+    rows += [(get_ok.get(f"{'act' if sa == ACT_SA else 'wait'} {ns}/{svc}") is False,
+              f"복구 검증: {'dev-act' if sa == ACT_SA else 'dev-wait'} {ns}/{svc} 프록시 거부")
+             for sa, ns, svc, _ in VERIFY_SHUT]
+    rows += [(ans == "no", f"복구 검증(dev-wait): create services/proxy -n {ns} 불가(지금 {ans})")
+             for ns, ans in can_create.items()]
+    return rows
+
+
+def verify_checks() -> List[Tuple[bool, str]]:
+    get_ok: Dict[str, bool] = {}
+    for sa, ns, svc, path in [(VERIFY_SA, *x) for x in VERIFY_OPEN] + VERIFY_SHUT:
+        code, _ = sh(["kubectl", "--context", LAB, "get", "--raw", _PROXY.format(ns, svc, path), "--as", sa])
+        get_ok[f"{'act' if sa == ACT_SA else 'wait'} {ns}/{svc}"] = code == 0
+    can_create = {}
+    for ns in ("monitoring", "url-shortener"):
+        code, out = sh(["kubectl", "--context", LAB, "auth", "can-i", "create", "services/proxy", "-n", ns, "--as", VERIFY_SA])
+        can_create[ns] = out.strip().splitlines()[-1] if out.strip() else f"오류 {code}"
+    return judge_verify(get_ok, can_create)
+
+
 def runner_checks(hermes: Dict) -> List[Tuple[bool, str]]:
     can_i = {}
     for verb, res, ns in RUNNER_CAN_I:
@@ -445,6 +481,7 @@ def main() -> int:
     rows += sink_checks(inspect)
     rows += read_account_checks(inspect)
     rows += runner_checks(inspect)
+    rows += verify_checks()
     user = gateway_user()
     rows.append((bool(user) and user != "root", f"gateway 실행 계정 {user or '알 수 없음'}(root 아님)"))
     rows.append((same_config(ROOT / "hermes" / "config.yaml", DATA / "config.yaml", profile),
