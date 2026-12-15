@@ -73,6 +73,40 @@ class RowOk(unittest.TestCase):
         self.assertEqual(g.row_ok({"card": "I8", "want": "success"}, facts(path="other")), (False, "경로 other"))
 
 
+# 회귀 S4 고정 사례: 실제 원인 분석 글(12-15)에서 판정에 쓰는 줄만 줄여 옮김
+BEFORE_1447 = """*:grey_question: 원인 불명: API 메모리 알람은 활성이나 상승 원인은 확인하지 못함*
+*원인:\u200b* 확정하지 못함 — 메모리 사용률 추이를 확인할 데이터가 없음
+*근거*
+• 알람 요약 → API 메모리 사용률 93.02% (14:47:04 KST 조회)
+• 최근 15분 메모리 사용률 조회 → 시계열 0개 (14:47:11 KST)
+• API 파드 → 준비 1/1, 재시작 0회 (14:47:11 KST)"""
+BEFORE_1455 = """*원인:\u200b* 확정하지 못함 — 알람은 한도 대비 90.71%를 보고했지만, 별도 메모리 지표 조회에는 데이터가 없었습니다.
+*근거*
+• API 파드 → Running, 준비 1/1, 재시작 0회 (14:55:14 KST)"""
+AFTER_2057 = """*:grey_question: 원인 불명: API 메모리 90% 초과, 60분 내 세 번째 재발*
+*원인:\u200b* 확정하지 못함 — 컨테이너 재시작 이후 메모리가 다시 한도를 넘었지만, 무엇이 사용량을 높였는지는 확인되지 않음.
+*근거*
+• 현재 API 파드 메모리 → 한도의 92.31%, 이전 파드도 91.66%까지 상승 (각각 20:56:11, 20:04:11 KST)
+*배제*
+• DB 지연 → 알람 발생 시간대 데이터 없음"""
+
+
+class MemRegression(unittest.TestCase):
+    """5-7 회귀 S4: 수정 전(minikube container="" 모름) 글은 실패, 수정 뒤 글은 통과."""
+    def test_before_fix_fails(self):
+        self.assertFalse(g.mem_regression(BEFORE_1447)[0])
+        self.assertFalse(g.mem_regression(BEFORE_1455)[0])
+
+    def test_after_fix_passes(self):
+        # DB 줄의 "데이터 없음"은 메모리 줄이 아니라 상관없다
+        self.assertEqual(g.mem_regression(AFTER_2057), (True, ""))
+
+    def test_alarm_summary_alone_is_not_evidence(self):
+        ok, why = g.mem_regression("*근거*\n• 알람 요약 → API 메모리 사용률 93.02%")
+        self.assertFalse(ok)
+        self.assertIn("메모리 % 줄 없음", why)
+
+
 class Parse(unittest.TestCase):
     def test_start_iso(self):
         self.assertEqual(g.start_iso("*시작:* 21:24:13 KST / *지문:* `x`", dt.date(2026, 12, 15)), "2026-12-15T12:24:13")

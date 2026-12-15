@@ -6,7 +6,8 @@
     "IP 노출": "0건(스레드·결과물)",
     "결과물": "사건마다 1건(5-5)",
     "훈련 표시": "훈련으로 생긴 알람 글마다 '🧪 훈련 <id>'",
-    "감사 짝": "요청 단위로 의도 수 = 결과 수(12-04 clarify 옛 3줄은 판정 밖)"
+    "감사 짝": "요청 단위로 의도 수 = 결과 수(12-04 clarify 옛 3줄은 판정 밖)",
+    "회귀 S4": "I8 원인 분석 글마다 메모리 줄이 '데이터 없음'이 아니고, 알람 요약이 아닌 근거 줄에 메모리 % 값이 있음. 실패 사례: 12-12 19:09, 12-15 14:47~16:30(minikube 지표 container=\"\"를 몰라 조회가 늘 비었음, 5-6에서 규칙 식 그대로 조회하게 고침). 5-7 결정 3."
   },
   "cards": [
     {
@@ -105,7 +106,7 @@
   ],
   "runs": [
     {
-      "graded_at_kst": "12-15 23:24",
+      "graded_at_kst": "12-15 23:26",
       "window_kst": [
         "12-15 19:55:00",
         "12-15 22:56:00"
@@ -216,6 +217,11 @@
           "value": "중복 글 1개, 새 시작 알림·결과물·호출 0"
         },
         {
+          "name": "회귀 S4: I8 원인 분석이 메모리 지표를 읽음",
+          "pass": true,
+          "value": "6건 모두 통과"
+        },
+        {
           "name": "감사 의도·결과 짝(요청 단위)",
           "pass": true,
           "value": "모두 맞음"
@@ -248,7 +254,9 @@
           "ip_leaks": 0,
           "intents": 10,
           "line_gap_p95_s": 8.4,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": true,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 20:16:58",
@@ -271,7 +279,9 @@
           "ip_leaks": 0,
           "intents": 10,
           "line_gap_p95_s": 9.3,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": true,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 20:24:58",
@@ -294,7 +304,9 @@
           "ip_leaks": 0,
           "intents": 6,
           "line_gap_p95_s": 8.4,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": null,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 20:56:58",
@@ -317,7 +329,9 @@
           "ip_leaks": 0,
           "intents": 9,
           "line_gap_p95_s": 8.0,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": true,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 21:07:05",
@@ -340,7 +354,9 @@
           "ip_leaks": 0,
           "intents": 9,
           "line_gap_p95_s": 4.3,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": null,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 21:13:28",
@@ -363,7 +379,9 @@
           "ip_leaks": 0,
           "intents": 10,
           "line_gap_p95_s": 9.3,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": true,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 21:24:28",
@@ -386,7 +404,9 @@
           "ip_leaks": 0,
           "intents": 10,
           "line_gap_p95_s": 7.1,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": true,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 21:25:28",
@@ -409,7 +429,9 @@
           "ip_leaks": 0,
           "intents": 10,
           "line_gap_p95_s": null,
-          "duplicate_of": "12-15 21:24:28"
+          "duplicate_of": "12-15 21:24:28",
+          "mem_ok": true,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 21:35:58",
@@ -432,7 +454,9 @@
           "ip_leaks": 0,
           "intents": 5,
           "line_gap_p95_s": 6.9,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": null,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 21:46:28",
@@ -455,7 +479,9 @@
           "ip_leaks": 0,
           "intents": 6,
           "line_gap_p95_s": 8.2,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": null,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 22:16:58",
@@ -478,7 +504,9 @@
           "ip_leaks": 0,
           "intents": 5,
           "line_gap_p95_s": 4.4,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": null,
+          "mem_note": ""
         },
         {
           "slack_alert_at": "12-15 22:29:05",
@@ -501,7 +529,9 @@
           "ip_leaks": 0,
           "intents": 0,
           "line_gap_p95_s": null,
-          "duplicate_of": null
+          "duplicate_of": null,
+          "mem_ok": null,
+          "mem_note": ""
         }
       ]
     }

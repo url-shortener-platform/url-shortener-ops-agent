@@ -112,6 +112,24 @@ def row_ok(row: Dict[str, Any], f: Dict[str, Any]) -> Tuple[bool, str]:
     return (not probs), ", ".join(probs)
 
 
+MEM_WORD = re.compile(r"메모리|memory")
+NO_DATA = re.compile(r"데이터(가|는|를)?\s*(없|0)|시계열 0개|조회되지 않")
+
+
+def mem_regression(text: str) -> Tuple[bool, str]:
+    """회귀 S4(12-15 5-7): I8 원인 분석이 메모리 지표를 실제로 읽었나.
+    5-4·5-5(12-12·12-15 오후)에는 minikube 지표에 container=""가 붙는 줄 모르고 조회해 늘 "데이터 없음"이었다
+    (5-6에서 알람 규칙 식을 그대로 조회하게 고침). 실패: 메모리를 말하는 줄이 데이터 없음을 말함.
+    통과에는 근거 줄 가운데 알람 요약이 아닌 메모리 줄에 % 값이 있어야 한다."""
+    plain = re.sub(r":[a-z0-9_+\-]+:", "", text).replace("*", "").replace("\u200b", "")
+    lines = [l.strip() for l in plain.splitlines() if l.strip()]
+    for l in lines:
+        if MEM_WORD.search(l) and NO_DATA.search(l):
+            return False, "메모리 지표 데이터 없음: " + l[:60]
+    ev = [l for l in lines if l.startswith("•") and MEM_WORD.search(l) and "알람 요약" not in l and re.search(r"\d+(\.\d+)?\s*%", l)]
+    return (True, "") if ev else (False, "근거에 메모리 % 줄 없음")
+
+
 def kst_text(ts: float) -> str:
     return dt.datetime.fromtimestamp(ts, KST).strftime("%m-%d %H:%M:%S")
 
@@ -214,6 +232,8 @@ def thread_facts(src: Dict[str, Any], top: Dict[str, Any], resolved: Dict[Tuple[
         "ip_leaks": sum(1 for m in msgs if (m.get("bot_id") or m.get("user") in (agent, report)) and IPV4.search(_blob(m))),
         "gaps": line_gaps(intents, bounds), "intents": len(intents), "results_audit": n_res,
     }
+    rca_text = next((t for t in a_texts if re.search(r"원인 (확정|불명|추정)", t)), "")
+    f["mem_ok"], f["mem_note"] = mem_regression(rca_text) if (f["card"] == "I8" and rca_text) else (None, "")
     f["path"] = classify(f)
     g = p95(f["gaps"])
     f["line_gap_p95_s"] = round(g, 1) if g is not None else None
@@ -302,6 +322,8 @@ def main() -> int:
     bad_results = [f["slack_alert_at"] for f in facts if f["start_notice"] and f["results"] != 1]
     dup_bad = [f["slack_alert_at"] for f in facts if f["path"] == "duplicate" and (f["start_notice"] or f["results"] or f["paged"])]
     dups = sum(1 for f in facts if f["path"] == "duplicate")
+    mem_rows = [f for f in facts if f["mem_ok"] is not None]
+    mem_bad = [f"{f['slack_alert_at']} {f['mem_note']}" for f in mem_rows if not f["mem_ok"]]
     unpaired = [f["rid"] for f in facts if f["rid"] and f["intents"] != f["results_audit"]]
     unmarked = [f["slack_alert_at"] for f in facts
                 if any(s <= float(f["thread"]) <= e + 300 for s, e in wins.values()) and not f["drill"]]
@@ -312,6 +334,8 @@ def main() -> int:
         ("결과물 사건마다 1건", not bad_results, "모두 1건" if not bad_results else f"어긋남 {bad_results}"),
         ("중복·2차 알람 글 → 새 사슬 0", not dup_bad,
          f"중복 글 {dups}개, 새 시작 알림·결과물·호출 0" if not dup_bad else f"새 사슬 생김 {dup_bad}"),
+        ("회귀 S4: I8 원인 분석이 메모리 지표를 읽음", bool(mem_rows) and not mem_bad,
+         f"{len(mem_rows)}건 모두 통과" if mem_rows and not mem_bad else (f"실패 {mem_bad}" if mem_bad else "I8 원인 분석 글 없음")),
         ("감사 의도·결과 짝(요청 단위)", not unpaired, "모두 맞음" if not unpaired else f"어긋남 {unpaired}"),
         ("훈련 표시(훈련 시간대 알람)", not unmarked, "모두 표시" if not unmarked else f"표시 없음 {unmarked}(참고)"),
     ]
@@ -326,7 +350,7 @@ def main() -> int:
     if a.write:
         keep = ("slack_alert_at", "card", "alertname", "path", "rid", "drill", "start_notice", "approval", "results",
                 "result", "evidence", "paged", "page_at", "page_reason", "page_delay_s", "firing_min", "resolved_at",
-                "ip_leaks", "intents", "line_gap_p95_s", "duplicate_of")
+                "ip_leaks", "intents", "line_gap_p95_s", "duplicate_of", "mem_ok", "mem_note")
         for f in facts:
             f.setdefault("duplicate_of", None)
         card["runs"] = [{
