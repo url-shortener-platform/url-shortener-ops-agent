@@ -175,3 +175,9 @@
 | ② 겹침 | 사용자 새 메시지 "api 재시작해줘" 20:04:07(op-97caa0b9, run 49525282262) | 대기열 뒤 claim 20:13: `같은 조치(rolling-restart target=api)를 9분 전 run 49525192009(op-05787834)에서 이미 조치함 — 그 결과를 따름. 조치 0회`. 호출 없음 | ✅ 조치 1건 |
 
 - ①에서 찾은 문제: playbook 조회 반복이 API 오류 한 번에 멈춤 → ops-exec PR #118(재시작 전·Argo·새 파드·Alloy 조회 모두 `is succeeded`로 다시 묻기, 시험 164, 죽은 API 주소로 보강 전·후 재현). 과부하는 ops-lab 메모리 상한 3.5GiB에 주입 400MiB와 새 파드가 겹친 데다 19:25 Docker 재시작·19:53 `minikube start` 뒤 구성 요소가 다시 뜨던 때라 생긴 것으로 봄(20:14:56 load 4.3으로 회복).
+| (계획 밖) I8 재발 | ① 표시 해제(20:14:56) 뒤 교체 파드 메모리로 20:16:43 재알람(op-a5c41159, run 49527598214) | 증거 20:17:54(파드·재시작 1·`Completed(0) 20:13`·512Mi), 20:22:42 "✅ 장애 처리 끝" `probe=60/60 alerts=0/2 samples=3/3 logs=0` | ✅ I8 성공 경로(①·③ 대신) |
+| ⑤ I10 사라짐 | exporter-delete 20:21:14 → 알람 20:24:58 → 시작 20:25:04 → 원인 확정 20:25:18(연결 거부) | 재배포 실패 `no available installation candidate`(20:26:02) → 코드 호출 20:26:15(사용자 수신, 20:47:30 resolve) | ❌ → ops-exec PR #120(702ea6c, 빈 apt 목록이면 갱신) |
+| ④ I8 상한 | mem 훈련 20:31:21 | 20:37~20:45 ops-lab 과부하(load 136, API 시간 초과)로 알람이 나지 않음. 훈련 stop의 표시 해제가 시간 초과 → 20:46:58 다시 해제 | ⏸ 다시 할 것 |
+
+- ⑤ 원인: 19:25 Docker 재시작으로 bastion 컨테이너가 다시 떠 apt 목록이 이미지 그대로 비어 있음. 훈련의 apt-get remove가 목록 폴더 시각만 바꿔 `cache_valid_time: 3600`이 갱신을 건너뜀. "조치 실패(action-fail)"는 오판 셈에 들어가지 않음(장부 기준 오판 0).
+- 과부하 원인: ops-lab 컨테이너 메모리 한도 3.5GiB(cgroup memory.current가 한도에 붙음, anon 2.0GiB·file 1.3GiB). 메모리 훈련 400MiB가 더해지면 페이지 캐시를 비우느라 etcd·API가 멈춤. 오늘 오후(Docker 재시작 전)에는 같은 훈련이 통과했음.
