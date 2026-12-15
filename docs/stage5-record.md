@@ -167,3 +167,11 @@
 - 구현
   - ops-exec PR #114(stage5-6-cards): check의 상한 우선(`60분 안 3번째 재발 — 조치 없이 비상 호출`), claim의 10분 겹침(`…이미 조치함 — 그 결과를 따름`), `playbooks/_evidence.yml` + `opsrun.py evidence`(api 재시작 직전, continue-on-error), 장애 양식 문구. 시험 163. 증거 playbook은 dev-act 토큰(10분)으로 ops-lab에서 실제 실행해 확인.
   - ops-agent d107a5a·237aec5: `ops_auto_chain` 재발 사전 확인(실행 장부 github-actions 댓글만, 못 읽으면 ops-run에 맡김)·I9 코드 호출(같은 지문 한 번), `ops_alerts`의 `rule_expr`, 새 툴 `ops_prom_targets`, SOUL, `bin/lab-up.sh`(돌고 있는 Hermes는 건드리지 않음, 점검 실패면 30초 뒤 한 번 더), README. 시험 299. 19:53 배포, Hermes 안에서 수집 대상·규칙 조건식·실행 장부(오늘 api 4회·bastion 2회) 실제 조회 확인, check-boundary 통과. lab-up 실제 실행 2분 4초(check-target 첫 회 실패 2건은 바로 뒤 재실행에서 통과 → 재시도 추가).
+- 실물 시험(19:57~, `caffeinate` 4시간). PR #114 병합 19:57:26(6ffdf89). 시작 때 오판 셈 0(오늘 자동 사슬 4건 모두 pass, 30분 안 재발 없음)이라 `OPS_AUTO_RESET_AT`은 건드리지 않음.
+
+| 시험 | 한 일 | 결과 | 판정 |
+|---|---|---|---|
+| ① I8 사슬 | mem 훈련 19:59:41 → 알람 20:03:28 → 시작 알림 20:03:40 → 실행 20:04:15(op-05787834, run 49525192009) → 조치 전 증거 20:04:24 | 원인 분석 메모리 **91.37%**("데이터 없음" 해결). 재시작 직후 ops-lab 과부하(CPU 400%, load 33, API TLS 시간 초과 20:09~20:13) → "새 파드 준비" until 식이 실패 조회의 `resources`를 읽다 조건식 오류로 멈춤 → 양식 "❌ 장애 처리 실패"(20:12:34) → Hermes 코드 호출 action_failed 20:12:50(사용자 수신 확인, 20:16:48 resolve). 실제로는 새 파드 Running(revision 29) | ❌ 성공 경로 실패 → 실제 사고형 I8 실패 경로(조치 실패 → 코드 호출)로 기록, playbook 보강 |
+| ② 겹침 | 사용자 새 메시지 "api 재시작해줘" 20:04:07(op-97caa0b9, run 49525282262) | 대기열 뒤 claim 20:13: `같은 조치(rolling-restart target=api)를 9분 전 run 49525192009(op-05787834)에서 이미 조치함 — 그 결과를 따름. 조치 0회`. 호출 없음 | ✅ 조치 1건 |
+
+- ①에서 찾은 문제: playbook 조회 반복이 API 오류 한 번에 멈춤 → ops-exec PR #118(재시작 전·Argo·새 파드·Alloy 조회 모두 `is succeeded`로 다시 묻기, 시험 164, 죽은 API 주소로 보강 전·후 재현). 과부하는 ops-lab 메모리 상한 3.5GiB에 주입 400MiB와 새 파드가 겹친 데다 19:25 Docker 재시작·19:53 `minikube start` 뒤 구성 요소가 다시 뜨던 때라 생긴 것으로 봄(20:14:56 load 4.3으로 회복).
