@@ -159,3 +159,11 @@
   - Hermes가 다시 켜질 때 끊긴 세션에 "This conversation is paused…" 영어 안내 글을 스레드에 남김(Hermes 게이트웨이 동작, 결과물·조치에는 영향 없음). 5-6에서 다룬다.
 - 정리: 훈련 해제 16:37:01·16:48:44, caffeinate 만료. 19:25 Docker Desktop이 다시 시작돼 Hermes·sink·ops-lab이 멈춤(재시작 정책 없음) → 19:31 다시 켬. check-boundary·check-oncall 통과(19:32).
 - 남은 것(5-6): Hermes 재시작 뒤 "paused" 안내 글 처리, 컨테이너 자동 재시작, 그 밖 5-4에서 넘긴 것(메모리 지표 "데이터 없음", 오판 2회 실물, 유휴 정리 실물 재확인).
+
+## 5-6 카드별 경로(12-15 KST, 진행 중)
+- 범위(5단계 계획 6번): 카드 I8~I10마다 성공 1·실패 1, 재시작이 만든 2차 알람으로 새 사슬 0, 사람 요청과 자동 사슬이 겹치면 1건만 실행. 5-4·5-5에서 넘긴 것(오판 2회 실물, 유휴 정리 실물 재확인, 원인 분석 메모리 "데이터 없음", Hermes 재시작 paused, 컨테이너 복구)도 여기서.
+- 조사(19:3x~19:4x): I8 조치 전 증거 저장 없음 / 세 번째 재발은 상한 거절로 호출되지만 시작 알림 뒤이고, 오판 2회면 제안 모드 카드가 상한보다 먼저 뜸 / 사람 요청과 자동 사슬이 대기열로 둘 다 실행 / I9 호출이 LLM 규칙에 기댐 / 원인 분석 메모리 질의가 `container="api"`라 minikube(파드 단위 `container=""`)에서 빈 값(감사 기록 5회 모두) / paused는 Hermes 안전 장치(SIGKILL 때만, 문구 바꿀 훅 없음) / Docker 재시작 뒤 minikube API 포트가 바뀜(49462 → 60571). 오늘 2차 알람 0건, 클러스터 기본 알람 Slack 소음 0건.
+- 결정(19:4x, 사용자 "모두 추천"): ① 증거는 숫자·상태만 Issue 댓글 ② 세 번째 재발은 Hermes가 알림 전에 장부를 읽어 바로 호출 + ops-run check도 상한을 제안 모드보다 먼저 ③ 같은 조치·대상 10분 안이면 뒤 요청 조치 0(호출 없음) ④ I9는 코드로 즉시 호출 ⑤ 알람 툴에 규칙 조건식 + 수집 대상 툴 ⑥ paused는 그대로 두고 안내 ⑦ `bin/lab-up.sh`.
+- 구현
+  - ops-exec PR #114(stage5-6-cards): check의 상한 우선(`60분 안 3번째 재발 — 조치 없이 비상 호출`), claim의 10분 겹침(`…이미 조치함 — 그 결과를 따름`), `playbooks/_evidence.yml` + `opsrun.py evidence`(api 재시작 직전, continue-on-error), 장애 양식 문구. 시험 163. 증거 playbook은 dev-act 토큰(10분)으로 ops-lab에서 실제 실행해 확인.
+  - ops-agent d107a5a·237aec5: `ops_auto_chain` 재발 사전 확인(실행 장부 github-actions 댓글만, 못 읽으면 ops-run에 맡김)·I9 코드 호출(같은 지문 한 번), `ops_alerts`의 `rule_expr`, 새 툴 `ops_prom_targets`, SOUL, `bin/lab-up.sh`(돌고 있는 Hermes는 건드리지 않음, 점검 실패면 30초 뒤 한 번 더), README. 시험 299. 19:53 배포, Hermes 안에서 수집 대상·규칙 조건식·실행 장부(오늘 api 4회·bastion 2회) 실제 조회 확인, check-boundary 통과. lab-up 실제 실행 2분 4초(check-target 첫 회 실패 2건은 바로 뒤 재실행에서 통과 → 재시도 추가).
