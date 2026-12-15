@@ -1,0 +1,4 @@
+#!/bin/sh
+# 커밋 전 토큰·개인키 검사(bin/secret-scan.py). 설치(한 번): git config core.hooksPath bin/git-hooks
+# 막히면 출력된 줄을 고친다. --no-verify로 건너뛰지 않는다(공개 저장소).
+exec python3 "$(git rev-parse --show-toplevel)/bin/secret-scan.py" --staged

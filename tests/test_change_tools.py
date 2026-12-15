@@ -11,12 +11,39 @@ import base64
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ops_fake as base  # noqa: E402
+
+PLATFORM_ROOT = Path.home() / "dev/Url-Shortener-EKS-Platform"
+PLATFORM_FILES = ("ops/catalog.yaml", "ops/checks/catalog.py", "ops/checks/scope.py")
+
+
+def platform_checks_dir(tc: unittest.TestCase) -> Path:
+    """플랫폼 ops/checks를 고정된 기준에서 가져온다. 결과가 worktree 수정 시각·체크아웃 브랜치에 따라 바뀌지 않게 한다.
+    OPS_PLATFORM_CHECKOUT이 있으면 그 작업 사본을 그대로 쓰고, 없으면 플랫폼 저장소의 origin/main(마지막 fetch 기준)에서
+    파일을 꺼내 같은 구조의 임시 폴더에 둔다. 둘 다 없으면 건너뛴다."""
+    if os.environ.get("OPS_PLATFORM_CHECKOUT"):
+        d = Path(os.environ["OPS_PLATFORM_CHECKOUT"]) / "ops/checks"
+        if not (d / "catalog.py").exists():
+            tc.skipTest("OPS_PLATFORM_CHECKOUT에 ops/checks/catalog.py 없음")
+        return d
+    tmp = Path(tempfile.mkdtemp(prefix="plat-main-"))
+    tc.addCleanup(shutil.rmtree, tmp, True)
+    for rel in PLATFORM_FILES:
+        r = subprocess.run(["git", "-C", str(PLATFORM_ROOT), "show", f"origin/main:{rel}"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            tc.skipTest(f"플랫폼 저장소 origin/main에서 {rel}을 읽지 못함")
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / rel).write_text(r.stdout, encoding="utf-8")
+    return tmp / "ops/checks"
 
 TF = "terraform/surface.auto.tfvars.json"
 BOT = "url-shortener-hermes-pr[bot]"
@@ -693,21 +720,20 @@ class PromotionTest(GhBase):
         self.assertIn("main이 앞서 나가", self.gh.pulls[r["pr"]]["comments"][0])
 
     def test_same_rules_as_platform_scope(self):
-        """에이전트의 승격 경로 판정이 플랫폼 ops-scope S6와 같은지(새 S6가 있는 플랫폼 작업 사본이 있을 때만)."""
-        root = Path.home() / "dev/Url-Shortener-EKS-Platform"
-        cands = [Path(os.environ["OPS_PLATFORM_CHECKOUT"])] if os.environ.get("OPS_PLATFORM_CHECKOUT") else \
-            sorted(root.glob(".worktrees/*"), key=lambda q: q.stat().st_mtime, reverse=True) + [root]
-        plat = next((q / "ops/checks" for q in cands if "PROMOTE_RE" in ((q / "ops/checks/scope.py").read_text(encoding="utf-8")
-                                                                         if (q / "ops/checks/scope.py").exists() else "")), None)
-        if plat is None:
-            self.skipTest("새 S6가 있는 플랫폼 작업 사본 없음")
+        """에이전트의 승격 경로 판정이 플랫폼 ops-scope S6와 같은지(플랫폼 origin/main 기준, platform_checks_dir)."""
+        plat = platform_checks_dir(self)
+        if "PROMOTE_RE" not in (plat / "scope.py").read_text(encoding="utf-8"):
+            self.skipTest("플랫폼 scope.py에 S6(PROMOTE_RE) 없음")
         sys.path.insert(0, str(plat))
         try:
             import importlib
+            for m in ("catalog", "scope"):
+                sys.modules.pop(m, None)
             pc, ps = importlib.import_module("catalog"), importlib.import_module("scope")
             cat = pc.load()
         finally:
-            sys.path.remove(str(plat))
+            # scope.py가 자기 폴더(실제 경로)를 sys.path에 더하므로 임시 폴더 경로를 모두 뺀다
+            sys.path[:] = [q for q in sys.path if Path(q).resolve() != plat.resolve()]
         head = {"ref": "promote/op-0123abcd-221fa01", "sha": self.SHA, "repo": {"full_name": "r"}}
         prq = {"user": {"login": cat["scope"]["app_logins"][0]}, "base": {"ref": "main", "repo": {"full_name": "r"}}, "head": head}
         for fs in (["url-shortener/app/main.py"], [".github/workflows/a.yml"], ["docs/x.md"], ["ops/checks/scope.py"],
@@ -979,15 +1005,10 @@ class DnsToolTest(GhBase):
 
 
 class VendoredCatalogTest(unittest.TestCase):
-    """opscatalog.py의 함수가 플랫폼 ops/checks/catalog.py와 같은지(플랫폼 작업 사본이 있을 때만)."""
+    """opscatalog.py의 함수가 플랫폼 ops/checks/catalog.py와 같은지(플랫폼 origin/main 기준, platform_checks_dir)."""
 
     def test_functions_match_platform(self):
-        root = Path.home() / "dev/Url-Shortener-EKS-Platform"
-        cands = [Path(os.environ["OPS_PLATFORM_CHECKOUT"])] if os.environ.get("OPS_PLATFORM_CHECKOUT") else \
-            sorted(root.glob(".worktrees/*"), key=lambda q: q.stat().st_mtime, reverse=True) + [root]
-        plat = next((q / "ops/checks/catalog.py" for q in cands if (q / "ops/checks/catalog.py").exists()), None)
-        if plat is None:
-            self.skipTest("플랫폼 작업 사본 없음")
+        plat = platform_checks_dir(self) / "catalog.py"
         mine = base.PLUGIN / "opscatalog.py"
 
         def funcs(p):
