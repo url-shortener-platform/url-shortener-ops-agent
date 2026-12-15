@@ -96,7 +96,8 @@ def check_irm(url: str) -> str:
 
 
 def config(channel: str, aid: str, mark: str = "", irm: bool = False, hc: bool = False) -> str:
-    """알람 글(12-03 서식): 발생은 멘션 + 굵은 첫 줄 + 위치·요약·시작(KST), 해소는 멘션 없이.
+    """알람 글(12-03 서식): 발생은 멘션 + 굵은 첫 줄 + 위치·요약·시작(KST)·지문, 해소는 멘션 없이.
+    지문(fingerprint)은 자동 사슬(5단계-4)이 Alertmanager에서 같은 알람이 활성인지 대조하는 열쇠다.
     Alertmanager는 Slack에 직접 쓰므로 굵게는 *…*. KST 변환은 템플릿 함수 tz(v0.32에서 확인).
     mark: 훈련 표시(drill_mark). 멘션 바로 뒤, 굵은 제목 앞에 붙는다."""
     first = (f'{{{{ if eq .Status "firing" }}}}<@{aid}> {mark}*🚨 알람 발생: {{{{ .CommonLabels.alertname }}}}*'
@@ -158,6 +159,7 @@ def config(channel: str, aid: str, mark: str = "", irm: bool = False, hc: bool =
           *위치:* {{{{ .CommonLabels.namespace }}}} · {{{{ .CommonLabels.cluster_id }}}}
           *요약:* {summary}
           *시작:* {start} KST
+          *지문:* `{{{{ (index .Alerts 0).Fingerprint }}}}`
         title: ''
         text: ''
         fallback: '{mark}{{{{ .CommonLabels.alertname }}}} {{{{ .Status }}}}'

@@ -94,13 +94,36 @@ def build_args(playbook: str, tool_args: Dict[str, Any]) -> Tuple[Optional[Dict[
 
 
 # ---------- 1. 실행 요청 ----------
+def _thread_author(ctx: Dict[str, str], data: Optional[Dict[str, Any]]) -> Optional[str]:
+    """스레드를 연 사람. 장부가 있으면 장부의 요청자, 첫 턴이면 보낸 사람, 답글이면 Slack 첫 글을 직접 읽는다."""
+    if data:
+        return data.get("requester")
+    if ctx.get("message") and ctx.get("message") == ctx.get("thread"):
+        return ctx.get("actor")  # 첫 턴: 보낸 사람이 곧 스레드를 연 사람(메시지 번호를 모르면 Slack에서 읽는다)
+    from . import slackread
+    try:
+        msgs = (slackread._FETCH or slackread._slack_fetch)(ctx["chat"], ctx["thread"])
+    except Exception:
+        return None
+    return msgs[0].get("user") if msgs and msgs[0].get("ts") == ctx["thread"] else None
+
+
 def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_request,
-            tool_args: Optional[Dict[str, Any]] = None) -> str:
+            tool_args: Optional[Dict[str, Any]] = None, auto: Optional[Dict[str, Any]] = None) -> str:
+    """auto: 자동 사슬(autochain)이 부를 때만. 알람 봇이 연 스레드의 조치는 자동 사슬로만 한다(5단계-4에서 닫은 빈틈:
+    알람 스레드에서 사람 말 한마디와 모델 판단만으로 재시작이 되던 길)."""
     entry = PLAYBOOKS[playbook]
     run_args, bad = build_args(playbook, tool_args or {})
     if bad:
         return bad
     data = ledger.load(rid)
+    if not auto:
+        opener = _thread_author(ctx, data)
+        if not opener:
+            return _err("thread_unreadable", "스레드를 연 사람을 확인하지 못함. 실행 0건")
+        if people.has_role(opener, "alert"):
+            return _err("alert_thread_auto_only", "알람 스레드의 조치는 자동 사슬(대응표)로만 한다. 사람이 조치하려면 "
+                                                  "새 메시지로 요청할 것. 실행 0건")
     if data and data.get("exec"):
         ex = data["exec"]
         return _ok(request_id=rid, status="already_requested", run=ex.get("run"),
@@ -130,7 +153,7 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         return _err("exec_unavailable", "실행 경로(hermes-exec 키)가 연결되지 않음. 실행 0건")
 
     def put(d):
-        d["exec_request"] = {"playbook": playbook, "args": run_args}
+        d["exec_request"] = {"playbook": playbook, "args": run_args, **(auto or {})}
         d["state"] = "running"
         _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 실행 요청")
     ledger.update(rid, put)
@@ -315,5 +338,34 @@ def status(rid: str, goal: str) -> str:
         _step(d, "ops_exec_run_status", goal, f"결과 {state}" + (f": {why}" if why else ""))
         ledger.settle(d, outcome, summary)
     ledger.update(rid, fin)
-    return _ok(request_id=rid, status=state, run=ex["run"], reason=why, final=True,
-               note="요청이 닫혔다. 결과물은 ops-report가 게시한다. 🏁 로그 끝 한 줄만 쓸 것")
+    paged = _page_if_auto(data, state, why, summary)
+    return _ok(request_id=rid, status=state, run=ex["run"], reason=why, final=True, **paged,
+               note="요청이 닫혔다. 결과물은 ops-report가 게시한다. "
+                    + ("비상 호출 결과를 한 줄 쓰고 " if paged else "") + "🏁 로그 끝 한 줄만 쓸 것")
+
+
+def page_reason(state: str, why: Optional[str]) -> Optional[str]:
+    """자동 사슬 결과가 사람을 불러야 하는가(결정 6·I6). 같은 알람을 다른 요청이 이미 조치한 중복은 부르지 않는다."""
+    w = why or ""
+    if state == "success" or "이미 조치함" in w or "이미 실행한" in w:
+        return None
+    if state == "failed":
+        return "verify_failed" if "복구 검증" in w else "action_failed"
+    if state == "rejected":
+        return "repeat_limit" if "상한" in w else "action_failed"
+    return None
+
+
+def _page_if_auto(data: Dict[str, Any], state: str, why: Optional[str], summary: str) -> Dict[str, Any]:
+    req = data.get("exec_request") or {}
+    reason = page_reason(state, why)
+    if req.get("origin") != "auto-chain" or not reason:
+        return {}
+    from . import oncalltools
+    try:
+        out = json.loads(oncalltools.send("trigger", req.get("alertname", ""), data.get("thread_ts", ""), reason,
+                                          re.sub(r"\s+", " ", summary)[:200]))
+    except Exception as e:
+        out = {"ok": False, "error": type(e).__name__}
+    return {"paged": bool(out.get("ok")), "page_reason": reason,
+            "page_note": "이미 호출함" if out.get("ok") and out.get("sent") is False else (out.get("message") or "")}

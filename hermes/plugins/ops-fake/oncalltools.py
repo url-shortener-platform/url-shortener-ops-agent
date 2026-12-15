@@ -108,28 +108,42 @@ def page_oncall(args: Dict[str, Any], **_kw: Any) -> str:
         actor = ctx.get("actor", "")
         if not (people.has_role(actor, "alert") or people.has_role(actor, "admin")):
             raise PermissionError("비상 호출은 알람 스레드나 관리자만 부를 수 있음")
-        key = group_key(alertname, ctx.get("thread", ""))
-        st = _load()
-        rec = st.get(key) or {}
-        now = time.time()
-        if action == "trigger" and rec.get("status") == "firing" and now - rec.get("sent", 0) < RETRIGGER_SEC:
-            return readtools._ok("IRM(이미 호출함)", sent=False, group=key.split("/")[-1],
-                                 note=f"같은 스레드·알람을 {int((now - rec['sent']) // 60)}분 전에 불렀음. IRM에서 같은 그룹")
-        if action == "resolve" and not rec:
-            return readtools._ok("IRM(호출한 적 없음)", sent=False, group=key.split("/")[-1])
-        started = rec.get("started") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        status = "firing" if action == "trigger" else "resolved"
-        code, text = (_post or _http_post)(payload(status, alertname, key, reason, summary or rec.get("summary", ""), started))
-        if code == 403:
-            return readtools._err("bad_key", "IRM 통합 키가 틀렸거나 통합이 지워짐(403). 휴대폰 호출이 안 됨 — "
-                                             "스레드에 크게 알리고 사람에게 직접 알릴 것. 20분 바닥 경로도 같은 키라 함께 확인 필요")
-        if code != 200:
-            return readtools._err("unavailable", f"IRM HTTP {code} {text[:80]}")
-        st[key] = {"status": status, "sent": now, "started": started, "alertname": alertname,
-                   "summary": summary or rec.get("summary", "")}
-        _save(st)
-        return readtools._ok("IRM(Grafana Cloud)", sent=True, action=action, group=key.split("/")[-1], reason=reason)
+        return _send(action, alertname, ctx.get("thread", ""), reason, summary)
     return readtools._run(go)
+
+
+def send(action: str, alertname: str, thread: str, reason: str, summary: str) -> str:
+    """코드가 직접 부르는 비상 호출(5단계-4 자동 사슬: 시작 알림 실패, 조치·검증 실패, 상한 거절).
+    모델 인자를 거치지 않으므로 권한 검사 대신 값 모양만 본다. 같은 스레드·알람이면 모델이 부른 것과 같은 IRM 그룹이다."""
+    def go() -> str:
+        if action not in ("trigger", "resolve") or not ALERT_RE.match(alertname or "") or reason not in REASONS:
+            raise ValueError("호출 값 모양이 다름")
+        return _send(action, alertname, thread, reason, guard.mask(str(summary or "").strip())[:200])
+    return readtools._run(go)
+
+
+def _send(action: str, alertname: str, thread: str, reason: str, summary: str) -> str:
+    key = group_key(alertname, thread)
+    st = _load()
+    rec = st.get(key) or {}
+    now = time.time()
+    if action == "trigger" and rec.get("status") == "firing" and now - rec.get("sent", 0) < RETRIGGER_SEC:
+        return readtools._ok("IRM(이미 호출함)", sent=False, group=key.split("/")[-1],
+                             note=f"같은 스레드·알람을 {int((now - rec['sent']) // 60)}분 전에 불렀음. IRM에서 같은 그룹")
+    if action == "resolve" and not rec:
+        return readtools._ok("IRM(호출한 적 없음)", sent=False, group=key.split("/")[-1])
+    started = rec.get("started") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    status = "firing" if action == "trigger" else "resolved"
+    code, text = (_post or _http_post)(payload(status, alertname, key, reason, summary or rec.get("summary", ""), started))
+    if code == 403:
+        return readtools._err("bad_key", "IRM 통합 키가 틀렸거나 통합이 지워짐(403). 휴대폰 호출이 안 됨 — "
+                                         "스레드에 크게 알리고 사람에게 직접 알릴 것. 20분 바닥 경로도 같은 키라 함께 확인 필요")
+    if code != 200:
+        return readtools._err("unavailable", f"IRM HTTP {code} {text[:80]}")
+    st[key] = {"status": status, "sent": now, "started": started, "alertname": alertname,
+               "summary": summary or rec.get("summary", "")}
+    _save(st)
+    return readtools._ok("IRM(Grafana Cloud)", sent=True, action=action, group=key.split("/")[-1], reason=reason)
 
 
 TOOLS = [

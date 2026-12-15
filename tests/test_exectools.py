@@ -133,15 +133,34 @@ class ExecTest(base.Base):
         self.assertEqual(out["status"], "queued")
         self.assertEqual(self.ledger.load(self.rid())["exec_request"], {"playbook": "rolling-restart", "args": {"target": "api"}})
 
-    def test_alert_bot_may_restart_but_b_may_not(self):
+    def test_alert_thread_manual_restart_refused_b_too(self):
+        """5-4에서 닫은 빈틈: 알람 봇 스레드에서는 보통 실행 툴로 조치하지 않는다(자동 사슬만). B의 새 스레드는 권한 거절."""
         self.actor = base.ALERT
-        self.assertEqual(self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")["status"], "queued")
+        r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")
+        self.assertEqual(r["error"], "alert_thread_auto_only")
+        self.assertIsNone(self.ledger.load(self.rid()), "거절해도 알람 스레드 장부를 만들지 않음(자동 사슬을 막지 않게)")
         thread = "1764640099.000100"
         self.context.set_provider(lambda: {"actor": base.B, "chat": base.CHAN, "thread": thread, "message": thread, "platform": "slack"})
         r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")
         self.assertEqual(r["error"], "no_auto_exec_permission")
         self.assertIn(f"<@{base.A}>", r["message"])
-        self.assertEqual(len(self.fake.run_dispatches), 1)
+        self.assertEqual(len(self.fake.run_dispatches), 0)
+
+    def test_human_reply_in_alert_thread_refused(self):
+        """알람 글에 사람이 답글로 "api 재시작해줘"라고 해도(관리자 A여도) 스레드 첫 글이 알람 봇이면 거절."""
+        sr = sys.modules["ops_fake_under_test.slackread"]
+        sr.set_fetch(lambda ch, th: [{"ts": th, "user": base.ALERT, "text": "🚨 알람 발생: OpsApiMemoryHigh"}])
+        try:
+            self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": base.THREAD,
+                                               "message": "1764640000.000999", "platform": "slack"})
+            r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")
+            self.assertEqual(r["error"], "alert_thread_auto_only")
+            sr.set_fetch(lambda ch, th: (_ for _ in ()).throw(RuntimeError("down")))
+            r = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")
+            self.assertEqual(r["error"], "thread_unreadable")
+        finally:
+            sr.set_fetch(None)
+        self.assertEqual(len(self.fake.run_dispatches), 0)
 
     def test_rate_limit_comes_back_as_rejection(self):
         self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")
@@ -208,18 +227,15 @@ class ExecTest(base.Base):
         self.call("ops_exec_run_status", goal="2/2")
         self.assertIn("`1.7.0-1ubuntu0.3`", self.ledger.load(self.rid())["settled"]["summary"])
 
-    def test_alert_bot_may_redeploy_agent_but_not_patch_or_db(self):
-        self.actor = base.ALERT
-        self.assertEqual(self.call("ops_run_ansible_playbook", playbook="monitoring-agents", target="alloy",
-                                   goal="1/2")["status"], "queued")
-        for i, (pb, extra) in enumerate([("security-patch", {"host": "dev-bastion"}),
+    def test_alert_bot_thread_never_uses_manual_path(self):
+        for i, (pb, extra) in enumerate([("monitoring-agents", {"target": "alloy"}), ("security-patch", {"host": "dev-bastion"}),
                                          ("rds-temp-user", {"env": "dev", "ttl_min": 10, "account_choice": "new-drop"})]):
             thread = f"17646401{i:02d}.000100"
             self.context.set_provider(lambda t=thread: {"actor": base.ALERT, "chat": base.CHAN, "thread": t, "message": t,
                                                         "platform": "slack"})
             r = self.call("ops_run_ansible_playbook", playbook=pb, goal="1/2", **extra)
-            self.assertEqual(r["error"], "role_required", pb)
-        self.assertEqual(len(self.fake.run_dispatches), 1)
+            self.assertEqual(r["error"], "alert_thread_auto_only", pb)
+        self.assertEqual(len(self.fake.run_dispatches), 0)
 
     def test_patch_summary_has_counts_and_versions(self):
         out = self.call("ops_run_ansible_playbook", playbook="security-patch", host="dev-bastion", goal="1/2")
