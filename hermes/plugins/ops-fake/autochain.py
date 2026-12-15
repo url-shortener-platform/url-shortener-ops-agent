@@ -29,7 +29,8 @@ TABLE: Dict[str, Dict[str, Any]] = {
                       "title": "dev-bastion node_exporter 재배포",
                       "revert": "되돌릴 것 없음(같은 버전 node_exporter 다시 설치·재시작)"},
 }
-FIRING_RE = re.compile(r"🚨 알람 발생: ([A-Za-z][A-Za-z0-9_]{0,59})")
+# Slack은 저장할 때 🚨를 :rotating_light:로 바꾼다(12-15 실물에서 확인). 두 모양 모두 받는다.
+FIRING_RE = re.compile(r"(?:🚨|:rotating_light:) 알람 발생: ([A-Za-z][A-Za-z0-9_]{0,59})\*")
 FP_RE = re.compile(r"지문:\*?\s*`?([0-9a-f]{16})`?")
 NOTICE_WORD = "자동 조치 시작"
 
@@ -81,6 +82,7 @@ def notice_text(rid: str, name: str, row: Dict[str, Any], fp: str) -> str:
             f"*조치:* `{row['playbook']}` {row['args'].get('target', '')} — 정해진 대응표로 고름(AI 판단 아님)\n"
             f"*원상 복구:* {row['revert']}\n"
             f"*검증:* 조치 뒤 합성 요청·최근 2분 알람 조건·오류 로그. 실패하면 바로 비상 호출\n"
+            f"*실행:* 보통은 바로 실행. 제안 모드(스위치·오판 2회)면 🔐 승인 카드에서 승인한 뒤에만 실행\n"
             f"*요청:* {rid}")
 
 

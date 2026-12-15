@@ -24,6 +24,9 @@ WORKFLOW = "ops-run.yml"
 # 그동안 요청이 "15분 진행 없음"으로 닫히지 않게 장부에 승인 대기를 적는다(12-10 ③ 시험에서 16:59에 먼저 닫힘).
 # 마감은 gate 30분 + 승인 뒤 실행·알림 여유 10분
 APPROVAL_WAIT_MIN = 40
+# 자동 사슬은 ops-run이 제안 모드(스위치·오판 2회)로 바꿀 수 있어 Hermes는 미리 모른다. 늘 승인 대기로 적어
+# 유휴 정리가 먼저 닫지 않게 한다: 승인 30분 + 조치 + 복구 검증(최대 10분). 12-15 15:23 실물에서 제안 모드 요청을 15분 만에 닫은 것을 고침
+AUTO_WAIT_MIN = 50
 BOT = "github-actions[bot]"
 # 실제 경로로 실행하는 playbook(ops-exec playbooks/catalog.json에서 켠 것). 나머지는 아직 가짜 경로다.
 PLAYBOOKS: Dict[str, Dict[str, Any]] = {
@@ -180,6 +183,8 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
                      "requested_kst": ledger.kst(), "result": None}
         if entry.get("screen"):
             waits.start(d, "approval", APPROVAL_WAIT_MIN)
+        elif auto:
+            waits.start(d, "approval", AUTO_WAIT_MIN)
         _step(d, "ops_run_ansible_playbook", goal, f"ops-run 접수(run {run})")
     ledger.update(rid, mark)
     if entry.get("screen"):
@@ -347,8 +352,8 @@ def status(rid: str, goal: str) -> str:
 def page_reason(state: str, why: Optional[str]) -> Optional[str]:
     """자동 사슬 결과가 사람을 불러야 하는가(결정 6·I6). 같은 알람을 다른 요청이 이미 조치한 중복은 부르지 않는다."""
     w = why or ""
-    if state == "success" or "이미 조치함" in w or "이미 실행한" in w:
-        return None
+    if state == "success" or "이미 조치함" in w or "이미 실행한" in w or "화면 승인 거절" in w:
+        return None  # 중복, 또는 제안 모드에서 사람이 거절함(사람이 이미 결정했다). 만료는 아무도 답하지 않은 것이라 부른다
     if state == "failed":
         return "verify_failed" if "복구 검증" in w else "action_failed"
     if state == "rejected":

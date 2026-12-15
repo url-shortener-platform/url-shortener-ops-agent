@@ -76,6 +76,21 @@ class AutoChainTest(te.ExecTest):
                                              "alertname": "OpsApiMemoryHigh", "fingerprint": FP, "starts_at": STARTS,
                                              "notice_ts": "1797308000.000200"})
 
+    def test_slack_stored_shortcode_form_with_drill_mark(self):
+        """Slack이 돌려주는 실제 모양: 이모지는 :코드:, 훈련 표시가 멘션 뒤에 붙음(12-15 14:47 실물에서 not_firing으로 멈춘 경우)."""
+        self.first["text"] = ("<@UAGENT> :test_tube: 훈련 drill-20261215-054203-mem · *:rotating_light: 알람 발생: OpsApiMemoryHigh*\n"
+                              f"*위치:* url-shortener · ops-lab\n*요약:* api 메모리 93.02%\n*시작:* 14:46:43 KST\n*지문:* `{FP}`")
+        self.assertEqual(self.chain()["status"], "queued")
+        self.first["text"] = "*:white_check_mark: 알람 해소: OpsApiMemoryHigh*"
+        self.assertEqual(json.loads(self.ac.auto_chain({"goal": "x"}))["error"], "not_firing")  # 해소 글은 조치 안 함
+
+    def test_auto_request_waits_for_possible_suggest_mode(self):
+        """제안 모드는 ops-run이 정한다. 유휴 정리가 승인 전에 닫지 않게 늘 승인 대기(50분)로 적는다."""
+        self.chain()
+        asking = self.ledger.load(self.rid())["asking"]
+        self.assertEqual((asking["what"], asking["limit_min"]), ("approval", 50))
+        self.assertIn("제안 모드", self.events[0][1])
+
     def test_user_written_alert_text_does_nothing(self):
         self.first = {"ts": base.THREAD, "user": base.A, "text": ALERT_TEXT}  # 관리자 계정이 알람 모양 글을 씀
         r = self.chain()
@@ -147,6 +162,11 @@ class AutoChainTest(te.ExecTest):
         self.assertEqual(r["status"], "rejected")
         self.assertNotIn("paged", r)
         self.assertEqual(self.events, [])
+
+    def test_suggest_mode_rejected_by_person_no_page_but_expiry_pages(self):
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        self.assertIsNone(ex.page_reason("rejected", "조치 직전 검사에서 멈춤: 화면 승인 거절(aa). 조치 0회"))
+        self.assertEqual(ex.page_reason("rejected", "화면 승인 만료(30분 안에 승인 없음, exec-gate run 취소)"), "action_failed")
 
     def test_success_does_not_page(self):
         r = self.finish("✅ 실행 끝: 성공 · 복구 검증 통과 `probe=60/60 alerts=0/2 samples=3/3 logs=0`")
