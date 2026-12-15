@@ -104,10 +104,94 @@ class AutoChainTest(te.ExecTest):
         self.assertEqual(self.ledger.load(self.rid())["requester"], base.ALERT)
 
     def test_table_miss_no_action(self):
-        self.first["text"] = ALERT_TEXT.replace("OpsApiMemoryHigh", "HighErrorRate")
+        self.first["text"] = ALERT_TEXT.replace("OpsApiMemoryHigh", "KubeJobFailed")
         r = self.chain()
         self.assertEqual(r["status"], "no_action")
         self.assertEqual(self.events, [])
+
+    # ---- 5-6 결정 4: I9는 코드가 바로 호출 ----
+    def i9(self):
+        self.first["text"] = ALERT_TEXT.replace("OpsApiMemoryHigh", "HighErrorRate")
+        self.am = [dict(self.am[0], labels={"alertname": "HighErrorRate"})]
+
+    def test_i9_pages_by_code_once_without_action(self):
+        self.i9()
+        r = self.chain()
+        self.assertEqual((r["status"], r["paged"], r["card"]), ("paged", True, "I9"), r)
+        self.assertEqual(self.events, [("page", "always_page")], "조치·시작 알림 없이 호출만")
+        self.assertIsNone(self.ledger.load(self.rid()))
+        # 같은 지문·시작 시각이 다른 스레드에서 다시 와도(Alertmanager 반복 알림) 한 번만
+        other = "1797309999.000100"
+        self.context.set_provider(lambda: {"actor": base.ALERT, "chat": base.CHAN, "thread": other, "message": other,
+                                           "platform": "slack"})
+        self.assertEqual(self.chain()["status"], "duplicate")
+        self.assertEqual(self.kinds(), ["page"])
+
+    def test_i9_resolved_alert_no_page(self):
+        self.i9()
+        self.am = [dict(self.am[0], status={"state": "suppressed"})]
+        self.assertEqual(self.chain()["error"], "not_active")
+        self.assertEqual(self.events, [])
+
+    def test_i9_pages_even_if_alertmanager_unreadable(self):
+        self.i9()
+        def boom(path, raw=False):
+            raise RuntimeError("down")
+        self.rt._get = boom
+        self.assertEqual(self.chain()["status"], "paged")
+        self.assertEqual(self.kinds(), ["page"])
+
+    def test_i9_user_written_text_no_page(self):
+        self.i9()
+        self.first["user"] = base.A
+        self.assertEqual(self.chain()["error"], "not_alert_thread")
+        self.assertEqual(self.events, [])
+
+    # ---- 5-6 결정 2: 60분 안 세 번째 재발은 알림·조치 없이 호출 ----
+    def ledger_with(self, minutes_ago, playbook="rolling-restart", key="api", login="github-actions[bot]"):
+        import datetime as dt
+        now = dt.datetime.now(dt.timezone.utc)
+        cs = []
+        for i, m in enumerate(minutes_ago):
+            rec = {"rid": f"op-prev{i:04d}", "run": str(100 + i), "playbook": playbook, "key": key,
+                   "at": (now - dt.timedelta(minutes=m)).isoformat()}
+            cs.append({"user": {"login": login}, "body": f"<!-- ops-run-ledger:{json.dumps(rec)} -->x"})
+        inner = self.gh.exec_api
+
+        def api(method, path, body=None):
+            if "labels=ops-run-ledger" in path:
+                return 200, [{"number": 50, "title": "[ops-run 실행 장부]"}]
+            if "/issues/50/comments" in path:
+                self.events.append(("ledger", path.split("since=")[1][:4]))
+                return 200, cs
+            return inner(method, path, body)
+        self.gh.exec_api = api
+
+    def test_third_recurrence_pages_without_notice_or_action(self):
+        self.ledger_with([50, 20])
+        r = self.chain()
+        self.assertEqual((r["status"], r["paged"]), ("recurrence_limit", True), r)
+        self.assertEqual([k for k in self.kinds() if k != "ledger"], ["page"])
+        self.assertEqual(self.events[-1], ("page", "repeat_limit"))
+        self.assertIsNone(self.ledger.load(self.rid()))
+
+    def test_two_recent_or_old_runs_still_act(self):
+        self.ledger_with([50])
+        self.assertEqual(self.chain()["status"], "queued")
+        self.assertIn("dispatch", self.kinds())
+
+    def test_old_other_or_forged_runs_do_not_count(self):
+        self.ledger_with([70, 65])
+        self.assertEqual(self.chain()["status"], "queued")
+
+    def test_forged_ledger_comment_ignored(self):
+        self.ledger_with([5, 6], login="someone")
+        self.assertEqual(self.chain()["status"], "queued")
+
+    def test_unreadable_ledger_falls_back_to_ops_run(self):
+        inner = self.gh.exec_api
+        self.gh.exec_api = lambda m, p, b=None: (500, None) if "ops-run-ledger" in p else inner(m, p, b)
+        self.assertEqual(self.chain()["status"], "queued", "ops-run check가 같은 검사로 다시 거른다")
 
     def test_inactive_or_mismatched_alert_does_nothing(self):
         for am in ([], [dict(self.am[0], status={"state": "suppressed"})], [dict(self.am[0], fingerprint="0" * 16)],

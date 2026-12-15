@@ -4,7 +4,10 @@
 1. 스레드 첫 글을 Slack에서 직접 읽어 작성자가 알람 봇(대응표 역할 alert)이고 "🚨 알람 발생" 글인지 본다.
    사용자 계정이 같은 모양으로 쓴 글은 여기서 멈춘다.
 2. 글의 지문(fingerprint)으로 Alertmanager에서 그 알람이 지금 활성(active)인지 확인한다. 묵음·해소된 알람은 조치하지 않는다.
-3. 고정 대응표(TABLE, ops-exec catalog auto_chain과 같은 내용)에 있는 알람만 정해진 조치 하나로. I9(HighErrorRate)는 없다(늘 호출).
+3. 고정 대응표(TABLE, ops-exec catalog auto_chain과 같은 내용)에 있는 알람만 정해진 조치 하나로.
+   I9(HighErrorRate, ALWAYS_PAGE)는 조치 없이 이 툴이 코드로 바로 비상 호출한다(5-6 결정 4). LLM은 원인 보고만.
+3-1. 60분 안 세 번째 재발(같은 조치·대상이 ops-run 실행 장부에 2번)이면 시작 알림·조치 없이 바로 코드로 호출한다
+   (설계 I8, 5-6 결정 2). 장부를 못 읽으면 그대로 진행하고 ops-run check가 같은 검사로 거절한다(정본).
 4. 같은 지문·시작 시각은 한 번만(이 Mac의 색인). 실행 쪽 장부도 다시 막는다(정본).
 5. 시작 알림(알람·조치·원상 복구 여부·요청 번호·지문)을 스레드에 먼저 올리고, 올라간 경우에만 ops-run을 부른다.
    알림이 실패하면 조치 0회로 멈추고 바로 비상 호출한다. ops-run check도 Slack에서 이 알림을 다시 확인한다.
@@ -12,6 +15,7 @@
 """
 from __future__ import annotations
 
+import datetime as dt
 import fcntl
 import json
 import os
@@ -20,15 +24,20 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
-from . import context, exectools, ledger, oncalltools, people, readtools, slackread
+from . import context, exectools, ghapp, ledger, oncalltools, people, readtools, slackread
 
 TABLE: Dict[str, Dict[str, Any]] = {
     "OpsApiMemoryHigh": {"card": "I8", "playbook": "rolling-restart", "args": {"target": "api"}, "title": "api 재시작",
-                         "revert": "되돌릴 것 없음(파드만 새로 뜸, 설정 변경 없음)"},
+                         "revert": "되돌릴 것 없음(파드만 새로 뜸, 설정 변경 없음)", "limit": (2, 60)},
     "OpsTargetDown": {"card": "I10", "playbook": "monitoring-agents", "args": {"target": "bastion"},
                       "title": "dev-bastion node_exporter 재배포",
-                      "revert": "되돌릴 것 없음(같은 버전 node_exporter 다시 설치·재시작)"},
+                      "revert": "되돌릴 것 없음(같은 버전 node_exporter 다시 설치·재시작)", "limit": (2, 60)},
 }
+# limit = ops-exec catalog의 같은 playbook 상한(횟수, 분). 정본은 ops-run이고 여기서는 시작 알림을 아끼려고 미리 본다.
+ALWAYS_PAGE: Dict[str, str] = {"HighErrorRate": "I9"}  # 5단계에서는 코드 수정·IP 차단을 하지 않으므로 늘 사람에게
+LEDGER_TITLE = "[ops-run 실행 장부]"
+LEDGER_BOT = "github-actions[bot]"
+LEDGER_RE = re.compile(r"<!-- ops-run-ledger:(\{.*?\}) -->")
 # Slack은 저장할 때 🚨를 :rotating_light:로 바꾼다(12-15 실물에서 확인). 두 모양 모두 받는다.
 FIRING_RE = re.compile(r"(?:🚨|:rotating_light:) 알람 발생: ([A-Za-z][A-Za-z0-9_]{0,59})\*")
 FP_RE = re.compile(r"지문:\*?\s*`?([0-9a-f]{16})`?")
@@ -76,6 +85,42 @@ def _index_claim(key: str, rid: str) -> Optional[str]:
             fcntl.flock(lk, fcntl.LOCK_UN)
 
 
+def _iso(v: Any) -> Optional[dt.datetime]:
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,9})?(Z|[+-]\d\d:\d\d)", str(v or "").strip())
+    if not m:
+        return None
+    return dt.datetime.fromisoformat(m.group(1) + ("+00:00" if m.group(2) == "Z" else m.group(2)))
+
+
+def recent_runs(playbook: str, key: str, window_min: int, now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+    """ops-run 실행 장부(github-actions 댓글만)에서 window_min분 안 같은 playbook·대상의 실행 표시. 못 읽으면 예외."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    since = (now - dt.timedelta(minutes=window_min + 5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    code, items = ghapp.exec_api("GET", "/repos/{repo}/issues?labels=ops-run-ledger&state=open&per_page=10")
+    led = [it for it in (items or []) if code == 200 and it.get("title") == LEDGER_TITLE]
+    if not led:
+        raise RuntimeError(f"실행 장부를 찾지 못함(HTTP {code})")
+    out: List[Dict[str, Any]] = []
+    for page in range(1, 6):
+        code, cs = ghapp.exec_api("GET", f"/repos/{{repo}}/issues/{led[0]['number']}/comments?since={since}&per_page=100&page={page}")
+        if code != 200:
+            raise RuntimeError(f"실행 장부 댓글 HTTP {code}")
+        for c in cs or []:
+            m = LEDGER_RE.search(c.get("body") or "") if (c.get("user") or {}).get("login") == LEDGER_BOT else None
+            if not m:
+                continue
+            try:
+                e = json.loads(m.group(1))
+            except ValueError:
+                continue
+            t = _iso(e.get("at"))
+            if e.get("playbook") == playbook and e.get("key") == key and t and dt.timedelta(0) <= now - t < dt.timedelta(minutes=window_min):
+                out.append(e)
+        if len(cs or []) < 100:
+            break
+    return out
+
+
 def notice_text(rid: str, name: str, row: Dict[str, Any], fp: str) -> str:
     return (f"⏸ *{NOTICE_WORD}: {row['title']}*\n\n"
             f"*알람:* {name} (카드 {row['card']}) · 지문 `{fp}`\n"
@@ -114,6 +159,8 @@ def auto_chain(args: Dict[str, Any], **_kw: Any) -> str:
         return exectools._err("not_firing", "알람 발생 글이 아님. 조치 0회")
     name = m.group(1)
     row = TABLE.get(name)
+    if not row and name in ALWAYS_PAGE:
+        return _always_page(rid, name, text, thread)
     if not row:
         return exectools._ok(request_id=rid, status="no_action", alertname=name,
                              note="자동 조치 대응표 밖(I8·I10만). 원인 분석 규칙대로 한다(I9는 비상 호출)")
@@ -139,6 +186,20 @@ def auto_chain(args: Dict[str, Any], **_kw: Any) -> str:
     if other:
         return exectools._ok(request_id=rid, status="duplicate", alertname=name, first_request=other,
                              note=f"같은 알람(지문 {fp})은 {other}에서 이미 조치함. 이 스레드에서는 조치하지 않는다")
+    count, window = row["limit"]
+    try:
+        prev = recent_runs(row["playbook"], row["args"]["target"], window)
+    except Exception:
+        prev = []  # 못 읽으면 ops-run check가 같은 검사로 거절한다(정본)
+    if len(prev) >= count:
+        runs = ", ".join(str(e.get("run")) for e in prev[-count:])
+        paged = _page(name, thread, "repeat_limit",
+                      f"{name}: {window}분 안 {len(prev) + 1}번째 재발 — 자동 조치 없이 호출({row['title']} 이미 {len(prev)}회)")
+        return exectools._ok(request_id=rid, status="recurrence_limit", alertname=name, card=row["card"],
+                             previous_runs=runs, paged=bool(paged.get("ok")), page_sent=paged.get("sent"),
+                             page_note=paged.get("note") or paged.get("message") or paged.get("error"),
+                             note=f"{window}분 안 {len(prev) + 1}번째 재발이라 시작 알림·조치 없이 코드가 비상 호출했다(설계 I8). "
+                                  "ops_page_oncall을 다시 부르지 않는다. 원인 분석은 보고만 한다")
     try:
         ts = (_post or _slack_post)(chat, thread, notice_text(rid, name, row, fp))
     except Exception as e:
@@ -154,6 +215,32 @@ def auto_chain(args: Dict[str, Any], **_kw: Any) -> str:
         out.update(alertname=name, notice_ts=ts,
                    note="시작 알림을 올리고 ops-run을 불렀다. 결과는 ops-report가 이 스레드로 이어보기를 보낸다")
     return json.dumps(out, ensure_ascii=False)
+
+
+def _always_page(rid: str, name: str, text: str, thread: str) -> str:
+    """I9: 알람 봇 스레드의 활성 알람이면 조치 없이 코드로 바로 호출. 같은 지문·시작 시각은 한 번만."""
+    f = FP_RE.search(text)
+    starts, fp = "", f.group(1) if f else ""
+    if fp:
+        try:
+            am = readtools._get(f"{readtools.AM}/api/v2/alerts")
+        except Exception:
+            am = None  # 못 읽으면 호출한다(늘 호출 카드: 빠뜨리는 쪽이 더 나쁘다)
+        if am is not None:
+            hit = [a for a in am if a.get("fingerprint") == fp and (a.get("labels") or {}).get("alertname") == name]
+            if not any((a.get("status") or {}).get("state") == "active" for a in hit):
+                return exectools._err("not_active", "그 알람이 지금 활성이 아님(풀렸거나 묵음). 호출 안 함")
+            starts = str(hit[0].get("startsAt") or "")
+        other = _index_claim(f"{fp}|{starts}", rid)
+        if other:
+            return exectools._ok(request_id=rid, status="duplicate", alertname=name, first_request=other,
+                                 note=f"같은 알람(지문 {fp})은 {other}에서 이미 호출함. 다시 부르지 않는다")
+    paged = _page(name, thread, "always_page", f"{name}(카드 {ALWAYS_PAGE[name]}): 자동 조치 없는 카드라 사람 확인 필요")
+    return exectools._ok(request_id=rid, status="paged", alertname=name, card=ALWAYS_PAGE[name],
+                         paged=bool(paged.get("ok")), page_sent=paged.get("sent"),
+                         page_note=paged.get("note") or paged.get("message") or paged.get("error"),
+                         note="자동 조치 없는 카드(I9)라 코드가 비상 호출했다. ops_page_oncall을 다시 부르지 않는다. "
+                              "원인 분석 결과를 보고하고 첫 줄에 호출 결과를 쓴다")
 
 
 def _opener():

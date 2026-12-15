@@ -85,7 +85,8 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 3. **에이전트**: `bin/run-hermes.sh`(감사 기록기를 함께 띄우고, 읽기 계정 토큰을 7일짜리로 발급) → 점검 `python3 bin/check-boundary.py`
 4. **결과물·만료**: 2단계-5부터 비공개 ops-exec workflow(`ops-state`·`ops-sweep`·`ops-notify`)가 요청 상태 Issue로 낸다. Hermes는 장부가 바뀔 때마다 hermes-exec App으로 사본을 보낸다(`hermes/plugins/ops-fake/statesync.py`). 열린 요청이 있는 동안 Hermes가 5분마다 `ops-sweep`을 부른다(GitHub 예약 실행은 빠질 수 있어 1시간 예비로만 둠). 요청이 열리기 전의 추가 질문(clarify)은 값 변경 요청을 먼저 열어, 답이 없거나 재시작돼도 시간 초과 결과물이 남는다. 가짜 DB 접근 흐름의 승인 카드만 `python3 fake-report/post.py run --cards-only`(3단계에서 실제로 바꿈)
 5. **GitHub App 4개**(2단계): `python3 bin/app-manifests.py serve`로 연 로컬 페이지에서 하나씩 만들고 설치한다. 키는 `github-apps/<역할>/key.pem`(0600)에 바로 저장되고, Hermes에는 hermes-pr·hermes-exec 키만 폴더 하나씩 읽기 전용으로 연결된다(2단계-5 결정). 점검: `python3 bin/check-apps.py`
-6. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
+6. **다시 켜기**: Docker Desktop이나 Mac을 다시 켠 뒤에는 `bin/lab-up.sh` 하나로 minikube → Hermes·기록기 → 러너 시작기 → 점검 순서로 세운다(5단계-6). 컨테이너 자동 재시작 정책은 쓰지 않는다(minikube API 포트가 바뀌어 순서가 필요함)
+7. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
 
 ### LLM 공급자 바꾸기(Claude ↔ GPT)
 
@@ -120,4 +121,5 @@ GPT로 바꾸는 순서:
 
 - 변경 흐름(PR·승인·적용)은 아직 가짜 툴이다. 실제 연결은 2~4단계.
 - Hermes는 봇이 부른 턴(▶ 재개)에는 진행 표시를 내지 않는다(v0.23.5 동작).
+- Hermes가 갑자기 꺼지면(SIGKILL·Docker 종료) 그때 진행 중이던 Slack 스레드에 영어로 "⏸️ This conversation is paused…"가 남고, 그 스레드 대화는 멈춘다(끝나지 않은 턴을 다시 돌리지 않는 Hermes 안전 장치, 문구를 바꿀 훅 없음). 이어 말하려면 그 스레드에 `/hermes discard`. 자동 사슬 결과물은 ops-run이 따로 올리고, Hermes 장부는 Issue가 닫힌 10분 뒤 따라 닫힌다(5단계-5). 정상 재시작(`docker restart`, `bin/stop-hermes.sh`)에서는 생기지 않는다.
 - 원인 분석은 1단계에서 읽기 전용이며 조치는 제안만 한다.

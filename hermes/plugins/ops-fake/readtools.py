@@ -89,7 +89,7 @@ def _kst_ts(ts: float) -> str:
 def _kst_from_iso(s: Optional[str]) -> str:
     """Kubernetes 시각("…Z")을 KST로. Python 3.9의 fromisoformat은 Z를 못 읽어 +00:00으로 바꾼다."""
     try:
-        t = ledger.parse(s.replace("Z", "+00:00")) if s else None
+        t = ledger.parse(re.sub(r"(\.\d{6})\d+", r"\1", s.replace("Z", "+00:00"))) if s else None  # Prometheus는 소수 9자리
     except ValueError:
         return "-"
     return ledger.kst(t) if t else "-"
@@ -271,8 +271,54 @@ def alerts(args: Dict[str, Any], **_kw: Any) -> str:
                          "namespace": lab.get("namespace"), "since_kst": _kst_from_iso(a.get("activeAt")),
                          "summary": (ann.get("summary") or ann.get("description") or "")[:200]})
         sent = sorted({x["labels"].get("alertname") for x in am if x["labels"].get("alertname") != "Watchdog"})
-        return _ok("Prometheus GET /api/v1/alerts, Alertmanager GET /api/v2/alerts", count=len(rows), alerts=rows,
-                   other_alerts=others, alertmanager_received=sent, untrusted=UNTRUSTED)
+        exprs = _rule_exprs()
+        for r in rows:
+            if exprs.get(r["alertname"]):
+                r["rule_expr"] = exprs[r["alertname"]]
+        extra = {"rule_note": "rule_expr는 알람 규칙의 조건식이다. 지표는 이 식(라벨 그대로)으로 ops_prom_query에 묻는다"} if exprs else {}
+        return _ok("Prometheus GET /api/v1/alerts·/api/v1/rules, Alertmanager GET /api/v2/alerts", count=len(rows), alerts=rows,
+                   other_alerts=others, alertmanager_received=sent, untrusted=UNTRUSTED, **extra)
+    return _run(go)
+
+
+def _rule_exprs() -> Dict[str, str]:
+    """ai_ops 알람 규칙 이름 → 조건식(5-6 결정 5). 원인 분석이 라벨을 짐작하다 빈 값을 받던 문제
+    (minikube는 파드 단위 container=""만 있는데 container="api"로 물음, 12-15)를 줄인다. 못 읽으면 빈 dict."""
+    try:
+        groups = _get(f"{PROM}/api/v1/rules?type=alert")["data"]["groups"]
+    except Exception:
+        return {}
+    out: Dict[str, str] = {}
+    for g in groups or []:
+        for r in g.get("rules") or []:
+            if (r.get("labels") or {}).get("ai_ops") == "enabled" and r.get("name"):
+                out[r["name"]] = " ".join(str(r.get("query") or "").split())[:400]
+    return out
+
+
+JOB_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
+
+
+def prom_targets(args: Dict[str, Any], **_kw: Any) -> str:
+    """수집 대상 상태(5-6 결정 5, 카드 I10): 대상별 health·마지막 수집 시각·마지막 오류. 주소(IP)는 가린다."""
+    def go():
+        job = str(args.get("job") or "").strip()
+        if job and not JOB_RE.match(job):
+            raise ValueError("job 형식(영문·숫자·_.:/- 80자)")
+        data = _get(f"{PROM}/api/v1/targets?state=active")
+        rows = []
+        for t in (data.get("data") or {}).get("activeTargets") or []:
+            lab = t.get("labels") or {}
+            if job and lab.get("job") != job:
+                continue
+            rows.append({"job": lab.get("job"), "instance": lab.get("instance"), "health": t.get("health"),
+                         "last_error": str(t.get("lastError") or "")[:200],
+                         "last_scrape_kst": _kst_from_iso(t.get("lastScrape")),
+                         "scrape_seconds": round(float(t.get("lastScrapeDuration") or 0), 3)})
+        rows.sort(key=lambda r: (r["health"] == "up", str(r["job"])))
+        down = sum(1 for r in rows if r["health"] != "up")
+        return _ok("Prometheus GET /api/v1/targets" + (f" (job={job})" if job else ""), count=len(rows), down=down,
+                   rows=rows[:30], untrusted=UNTRUSTED)
     return _run(go)
 
 
@@ -315,6 +361,10 @@ TOOLS = [
          "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, required=("logql", "goal")), loki_query, "📜"),
     ("ops_alerts", _schema(
         "ops_alerts", "지금 대기·발생 중인 알람(Prometheus)과 Alertmanager에 도착한 알람을 읽는다.", {}), alerts, "🚨"),
+    ("ops_prom_targets", _schema(
+        "ops_prom_targets", "Prometheus 수집 대상 상태를 읽는다: 대상별 up/down·마지막 수집 시각·마지막 오류(lastError). "
+        "수집 실패 알람(OpsTargetDown)의 원인(사라짐·멈춤)을 볼 때 쓴다. job으로 좁힐 수 있다(예: dev-bastion). 주소는 가린다.",
+        {"job": {"type": "string"}}), prom_targets, "🎯"),
     ("ops_app_health", _schema(
         "ops_app_health", "URL 단축 앱의 /healthz·/readyz만 확인한다.", {}), app_health, "🩺"),
 ]

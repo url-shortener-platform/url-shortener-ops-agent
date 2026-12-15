@@ -743,6 +743,37 @@ class AlertsToolTest(ReadToolsTest):
         self.assertNotIn("truncated", r)
 
 
+    def test_alerts_carry_rule_expr_for_ai_rules(self):
+        """5-6: 원인 분석이 라벨을 짐작하지 않게 규칙 조건식을 같이 준다(minikube는 container="" 파드 단위)."""
+        prom = self.rt.PROM
+        self.reply[prom + "/api/v1/alerts"] = (200, {"data": {"alerts": [
+            {"labels": {"alertname": "OpsApiMemoryHigh", "ai_ops": "enabled"}, "state": "firing", "annotations": {}}]}})
+        self.reply[self.rt.AM + "/api/v2/alerts"] = (200, [])
+        self.reply[prom + "/api/v1/rules?type=alert"] = (200, {"data": {"groups": [{"rules": [
+            {"name": "OpsApiMemoryHigh", "labels": {"ai_ops": "enabled"},
+             "query": 'max by (namespace, pod) (container_memory_working_set_bytes{container=""})\n  > 0.9'},
+            {"name": "KubePodNotReady", "labels": {}, "query": "x"}]}]}})
+        r = self.run_tool("ops_alerts", goal="x")
+        self.assertEqual(r["alerts"][0]["rule_expr"], 'max by (namespace, pod) (container_memory_working_set_bytes{container=""}) > 0.9')
+        self.assertIn("rule_note", r)
+
+    def test_prom_targets_masks_address_and_filters_job(self):
+        prom = self.rt.PROM
+        self.reply[prom + "/api/v1/targets?state=active"] = (200, {"data": {"activeTargets": [
+            {"labels": {"job": "dev-bastion", "instance": "192.168.49.10:9100"}, "health": "down",
+             "lastError": 'Get "http://192.168.49.10:9100/metrics": dial tcp 192.168.49.10:9100: connect: connection refused',
+             "lastScrape": "2026-12-15T10:31:22.123456789Z", "lastScrapeDuration": 0.0012},
+            {"labels": {"job": "url-shortener", "instance": "10.244.0.9:8000"}, "health": "up", "lastError": "",
+             "lastScrape": "2026-12-15T10:31:20Z", "lastScrapeDuration": 0.01}]}})
+        r = self.run_tool("ops_prom_targets", goal="x")
+        self.assertEqual((r["count"], r["down"], r["rows"][0]["job"]), (2, 1, "dev-bastion"))
+        self.assertIn("connection refused", r["rows"][0]["last_error"])
+        self.assertEqual(r["rows"][0]["last_scrape_kst"], "12-15 19:31:22 KST")
+        r = self.run_tool("ops_prom_targets", job="dev-bastion", goal="x")
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(self.run_tool("ops_prom_targets", job='x"}', goal="x")["error"], "bad_request")
+
+
 class PeopleFileTest(Base):
     def test_example_yaml_loads(self):
         try:
@@ -778,9 +809,9 @@ class RegisterTest(Base):
         self.assertEqual(lang, "ko")
         self.assertEqual(sorted(msgs), ["gateway.clarify.expired", "gateway.clarify.skip_hint",
                                         "platform.slack.clarify.expired"])
-        self.assertEqual(len(calls["tools"]), 23)  # 4단계-4: ops_github_open_dns_pr, 5단계-2: ops_page_oncall, 5단계-4: ops_auto_chain
+        self.assertEqual(len(calls["tools"]), 24)  # 4단계-4: ops_github_open_dns_pr, 5단계-2: ops_page_oncall, 5단계-4: ops_auto_chain, 5단계-6: ops_prom_targets
         from collections import Counter
-        self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 8, "ops-read": 6, "ops-change": 9}))
+        self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 8, "ops-read": 7, "ops-change": 9}))
         self.assertEqual(sorted(calls["hooks"]),
                          ["post_tool_call", "pre_gateway_dispatch", "pre_tool_call", "transform_llm_output"])
         for _n, schema, _h, _e in (self.tools.TOOLS + sys.modules["ops_fake_under_test.readtools"].TOOLS
