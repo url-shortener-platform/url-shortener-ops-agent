@@ -211,12 +211,26 @@ def _closed_issues() -> List[Dict[str, Any]]:
     return _remote["items"]
 
 
+# 살아 있는 Hermes는 이어보기를 받아 ops_exec_run_status로 닫으며 실패면 코드로 호출한다. 그보다 먼저 장부를 닫으면
+# 호출 판단을 건너뛰므로, ops-run이 닫은 Issue는 닫힌 지 이만큼 지난 뒤에만 따라 닫는다(Hermes가 꺼져 있던 경우용).
+POSTED_SETTLE_S = 600
+POSTED_OUTCOME = {"ops-run-done": "success", "ops-run-failed": "failed", "ops-run-refused": "rejected"}
+
+
 def remote_expired(rid: str) -> Optional[str]:
-    """요청 상태 Issue가 마감으로 닫혔으면 그 결과물 첫 줄.
+    hit = remote_closed(rid)
+    return hit[1] if hit and hit[0] == "expired" else None
+
+
+def remote_closed(rid: str) -> Optional[tuple]:
+    """요청 상태 Issue가 닫혔으면 (결과, 결과물 첫 줄): 마감이면 ("expired", 요약),
+    ops-run이 결과물을 게시하고 닫았으면(라벨 ops-posted, 5단계-5 자동 사슬) (success|failed|rejected, 안내).
+    Hermes가 꺼져 있던 동안 끝난 자동 사슬 장부를 닫는 데 쓴다(12-15 5-5 시험 b).
     같은 요청 Issue가 둘 생긴 경우(12-07 op-7e2255b1) 낡은 사본의 마감은 믿지 않는다:
     마감된 사본의 버전이 마지막으로 보낸 버전보다 낮으면 무시한다."""
     sent = synced_version(rid)
     best: Optional[Dict[str, Any]] = None
+    best_issue: Optional[Dict[str, Any]] = None
     for it in _closed_issues():
         if it.get("title") != f"[요청] {rid}":
             continue
@@ -226,12 +240,19 @@ def remote_expired(rid: str) -> Optional[str]:
         except ValueError:
             st = {}
         if best is None or int(st.get("version") or 0) > int(best.get("version") or 0):
-            best = st
+            best, best_issue = st, it
     if not best:
         return None
     if best.get("version") is not None and int(best["version"]) < sent:
         return None  # 버전이 적힌 낡은 사본. 버전이 없는 상태(옛 형식)는 예전처럼 믿는다
-    return (best.get("expired") or {}).get("summary")
+    if (best.get("expired") or {}).get("summary"):
+        return "expired", best["expired"]["summary"]
+    names = {(l or {}).get("name") for l in (best_issue or {}).get("labels") or []}
+    closed_at = ledger.parse(str((best_issue or {}).get("closed_at") or "").replace("Z", "+00:00") or None)
+    if "ops-posted" in names and closed_at and (ledger.now() - closed_at).total_seconds() >= POSTED_SETTLE_S:
+        outcome = next((v for k, v in POSTED_OUTCOME.items() if k in names), "closed")
+        return outcome, f"결과물은 ops-run이 이 스레드에 게시함(요청 상태 Issue 닫힘 · {outcome})"
+    return None
 
 
 def closed_remotely(d: Dict[str, Any]) -> bool:
@@ -239,15 +260,16 @@ def closed_remotely(d: Dict[str, Any]) -> bool:
     if not enabled() or d.get("state") == "settled":
         return False
     try:
-        summary = remote_expired(d.get("id", ""))
+        hit = remote_closed(d.get("id", ""))
     except Exception:
         return False
-    if not summary:
+    if not hit:
         return False
+    outcome, summary = hit
 
     def fn(x: Dict[str, Any]) -> None:
         x["asking"] = None
-        ledger.settle(x, "expired", summary)
+        ledger.settle(x, outcome, summary)
     ledger.update(d["id"], fn)
     return True
 

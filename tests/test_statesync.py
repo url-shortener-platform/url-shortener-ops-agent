@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import os
 import re
@@ -138,6 +139,31 @@ class StateSyncTest(base.Base):
         self.ss._remote.update(at=0.0, items=[])
         self.fake.closed = [issue(1, False), issue(5, True)]
         self.assertIn("시간 초과", self.ss.remote_expired(self.rid))
+
+    def test_issue_closed_with_posted_result_settles_ledger(self):
+        """Hermes가 꺼진 동안 ops-run이 결과물을 게시하고 Issue를 닫았으면 장부도 그 결과로 닫는다(정리 호출이 끝없이 돌지 않게)."""
+        self.make()
+        st = {"id": self.rid, "version": 1, "state": "running"}
+        enc = base64.b64encode(json.dumps(st).encode()).decode()
+        self.fake.closed = [{"title": f"[요청] {self.rid}", "body": f"<!-- ops-state:{enc} -->",
+                             "labels": [{"name": "ops-request"}, {"name": "ops-posted"}, {"name": "ops-run-done"}],
+                             "closed_at": self.ledger.iso(self.ledger.now() - dt.timedelta(minutes=3))}]
+        self.assertFalse(self.tools._closed(self.ledger.load(self.rid)), "닫힌 지 10분 전: 살아 있는 Hermes가 먼저 판단하게 둔다")
+        self.ss._remote.update(at=0.0, items=[])
+        self.fake.closed[0]["closed_at"] = self.ledger.iso(self.ledger.now() - dt.timedelta(minutes=11))
+        self.assertIsNone(self.ss.remote_expired(self.rid))
+        self.assertTrue(self.tools._closed(self.ledger.load(self.rid)))
+        d = self.ledger.load(self.rid)
+        self.assertEqual((d["state"], d["settled"]["outcome"]), ("settled", "success"))
+        self.assertIn("ops-run이 이 스레드에 게시", d["settled"]["summary"])
+        self.assertEqual(self.ss.kick_sweep(), "idle")
+
+    def test_closed_without_posted_label_is_not_settled(self):
+        self.make()
+        st = {"id": self.rid, "version": 1}
+        enc = base64.b64encode(json.dumps(st).encode()).decode()
+        self.fake.closed = [{"title": f"[요청] {self.rid}", "body": f"<!-- ops-state:{enc} -->", "labels": [{"name": "ops-request"}]}]
+        self.assertFalse(self.tools._closed(self.ledger.load(self.rid)))
 
     def test_disabled_without_exec_key(self):
         os.environ["OPS_GITHUB_EXEC_DIR"] = tempfile.mkdtemp()
