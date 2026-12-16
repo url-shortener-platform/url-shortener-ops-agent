@@ -51,6 +51,13 @@ class LlmGuardTest(base.Base):
         self.g.post_llm_call(turn_id="t1")  # 막힌 턴이 끝나도 두 번 부르지 않는다
         self.assertEqual(len(self.pages()), 1)
 
+    def test_cap_reached_on_resolved_post_blocks_without_page(self):
+        self.usd = 10.5
+        self.g.pre_llm_call(user_message=ALARM_TEXT, turn_id="t0")  # 같은 스레드 알람(호출 1)
+        r = self.g.pre_llm_call(user_message="🧪 *✅ 알람 해소: OpsApiMemoryHigh*", turn_id="t1")
+        self.assertEqual(r["action"], "block")
+        self.assertEqual(len(self.pages()), 1)
+
     def test_cap_reached_human_turn_blocks_without_page(self):
         self.usd = 11
         self.actor = base.A

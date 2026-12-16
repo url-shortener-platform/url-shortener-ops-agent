@@ -65,10 +65,18 @@ fi
 if [ -f "$BASE/grafana-draft/token" ] && [ -n "$K8S_API" ]; then
   APP_ARGS+=(-v "$BASE/grafana-draft:/opt/grafana-draft:ro" -e OPS_GRAFANA_DIR=/opt/grafana-draft -e OPS_GRAFANA_URL="http://$LAB:30300")
 fi
+# 시험 전용(5단계-8 LLM 장애 재현): OPS_LLM_FAULT=badkey면 모델 키 자리에 틀린 값을 넣는다(진짜 키는 그대로 .env에).
+# 끝나면 스위치 없이 다시 실행한다. check-boundary는 실행 중 키가 틀렸는지는 보지 않으므로 시험 뒤 꼭 되돌린다.
+FAULT_ARGS=()
+if [ "${OPS_LLM_FAULT:-}" = "badkey" ]; then
+  FAULT_ARGS+=(-e "$LLM_KEY=invalid-test-key-5-8")
+  echo "⚠️ 시험 모드: $LLM_KEY 를 틀린 값으로 띄움(OPS_LLM_FAULT=badkey)" >&2
+fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   --env-file "$ENVF" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \
   -e OPS_LLM_CAP_USD="${OPS_LLM_CAP_USD:-10}" -e OPS_LLM_SINCE="${OPS_LLM_SINCE:-2026-12-11}" \
+  ${FAULT_ARGS[@]+"${FAULT_ARGS[@]}"} \
   -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" -e HERMES_DISABLE_LAZY_INSTALLS=1 \
   -v "$BASE/hermes-data:/opt/data" \
   -v "$PEOPLE_DIR:/opt/people:ro" -e OPS_PEOPLE_FILE=/opt/people/people.yaml \

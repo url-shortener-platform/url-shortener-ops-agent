@@ -34,6 +34,7 @@ EXTEND_MAX = 3  # 타이머 때 요청이 진행 중이면(느린 재시도) 다
 PAGE_WAIT = 20.0
 BLOCK_HEAD = "🛑 LLM 상한 도달"
 ALARM_RE = re.compile(r"알람 발생:\s*\*?\s*([A-Za-z][A-Za-z0-9_]{0,59})")
+RESOLVED_RE = re.compile(r"알람 해소:")
 FALLBACK_ALERT = "OpsAgentLlmDown"
 SPEND_TTL = 60.0
 NOTE_RATIO = 0.8
@@ -97,7 +98,10 @@ def _alarm_turn(user_message: Any = None) -> Optional[tuple]:
     thread = ctx.get("thread", "")
     if not thread or not people.has_role(ctx.get("actor", ""), "alert"):
         return None
-    m = ALARM_RE.search(user_message if isinstance(user_message, str) else "")
+    text = user_message if isinstance(user_message, str) else ""
+    if RESOLVED_RE.search(text):  # 해소 글은 부를 일이 아니다(막기는 그대로)
+        return None
+    m = ALARM_RE.search(text)
     with _lock:
         if m:
             _threads[thread] = m.group(1)
