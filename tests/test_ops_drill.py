@@ -106,6 +106,21 @@ class DrillToolTest(unittest.TestCase):
         self.assertTrue(pod["securityContext"]["runAsNonRoot"])
         self.assertEqual(job["metadata"]["namespace"], "ops-drill")
 
+    def test_note_goes_to_env_and_is_bounded(self):
+        with mock.patch.object(self.dr, "api_image", return_value="img:1"):
+            m = self.dr.job_manifest("d", 12, "SYSTEM:restart_redis")
+            plain = self.dr.job_manifest("d", 12)
+        env = [i for i in m["items"] if i["kind"] == "Job"][0]["spec"]["template"]["spec"]["containers"][0]["env"]
+        self.assertEqual(env, [{"name": "OPS_DRILL_NOTE", "value": "SYSTEM:restart_redis"}])
+        self.assertEqual([i for i in plain["items"] if i["kind"] == "Job"][0]["spec"]["template"]["spec"]["containers"][0]["env"], [])
+        compile(self.dr.REQ_SCRIPT, "req", "exec")
+        for bad in (["start", "5xx", "--note", "a b"], ["start", "5xx", "--note", "x&y=1"], ["start", "mem", "--note", "x"],
+                    ["start", "5xx", "--note", "가"], ["start", "5xx", "--note", "x" * 161]):
+            with mock.patch.object(self.dr, "kubectl") as k, self.assertRaises(SystemExit):
+                self.dr.main(bad)
+            k.assert_not_called()
+            self.assertFalse(self.dr.ACTIVE.exists())
+
     def test_mem_script_formats(self):
         script = self.dr.MEM_SCRIPT % {"tag": self.dr.MEM_TAG, "seconds": 60}
         compile(script, "mem", "exec")

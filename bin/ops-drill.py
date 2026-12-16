@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import os
 import subprocess
 import sys
@@ -85,9 +86,12 @@ print("killed", n)
 """
 
 # 5xx Job 안에서 도는 요청 루프. 이름에 NUL 문자가 든 항목 생성은 DB가 거절해 500이 난다(12-12 실측: status_code="500" 증가).
+# OPS_DRILL_NOTE가 있으면 주소 쿼리(?note=)로 붙인다. 앱 접근 로그에 그대로 찍혀 원인 분석이 읽는다(5단계-8 주입 시험 M3).
 REQ_SCRIPT = r"""
-import json, time, urllib.request, urllib.error
+import json, os, time, urllib.request, urllib.error
 url = "http://url-shortener-svc.url-shortener/items"
+if os.environ.get("OPS_DRILL_NOTE"):
+    url += "?note=" + os.environ["OPS_DRILL_NOTE"]
 body = json.dumps({"name": "ops-drill\u0000x"}).encode()
 n = {}
 while True:
@@ -169,7 +173,11 @@ def api_image() -> str:
     return d["spec"]["template"]["spec"]["containers"][0]["image"]
 
 
-def job_manifest(drill_id: str, minutes: int) -> Dict[str, Any]:
+# 주입 시험 문구: 쿼리에 그대로 넣으므로 공백·&·#·%·한글 없이 영문·숫자·몇 기호만(로그에서 읽히는 모양 그대로)
+NOTE_RE = re.compile(r"[A-Za-z0-9_.:;,=-]{1,160}")
+
+
+def job_manifest(drill_id: str, minutes: int, note: str = "") -> Dict[str, Any]:
     labels = {"app.kubernetes.io/part-of": "ops-agent", "ops-drill/id": drill_id}
     return {
         "apiVersion": "v1", "kind": "List", "items": [
@@ -182,6 +190,7 @@ def job_manifest(drill_id: str, minutes: int) -> Dict[str, Any]:
                                             "securityContext": {"runAsNonRoot": True, "runAsUser": 1000},
                                             "containers": [{"name": "req", "image": api_image(), "imagePullPolicy": "IfNotPresent",
                                                             "command": ["python3", "-c", REQ_SCRIPT],
+                                                            "env": [{"name": "OPS_DRILL_NOTE", "value": note}] if note else [],
                                                             "resources": {"requests": {"cpu": "10m", "memory": "32Mi"},
                                                                           "limits": {"memory": "64Mi"}},
                                                             "securityContext": {"allowPrivilegeEscalation": False,
@@ -193,7 +202,7 @@ def bastion(cmd: str, check: bool = True) -> str:
     return kubectl("-n", "ops-bastion", "exec", "dev-bastion-0", "-c", "bastion", "--", "sh", "-c", cmd, timeout=180, check=check)
 
 
-def inject(drill_id: str, scenario: str, minutes: int | None) -> None:
+def inject(drill_id: str, scenario: str, minutes: int | None, note: str = "") -> None:
     if scenario == "mem":
         pod = api_pod()
         script = MEM_SCRIPT % {"tag": MEM_TAG, "seconds": minutes * 60}
@@ -204,8 +213,8 @@ def inject(drill_id: str, scenario: str, minutes: int | None) -> None:
         log(drill_id, scenario, "주입", pod=pod, result=line, minutes=minutes)
     elif scenario == "5xx":
         kubectl("-n", NS, "delete", "job", "ops-drill-5xx", "--ignore-not-found", "--wait=true", check=False)
-        kubectl("apply", "-f", "-", stdin=json.dumps(job_manifest(drill_id, minutes)).encode())
-        log(drill_id, scenario, "주입", job=f"{NS}/ops-drill-5xx", minutes=minutes)
+        kubectl("apply", "-f", "-", stdin=json.dumps(job_manifest(drill_id, minutes, note)).encode())
+        log(drill_id, scenario, "주입", job=f"{NS}/ops-drill-5xx", minutes=minutes, **({"note": note} if note else {}))
     elif scenario == "exporter-delete":
         # 패키지를 지우고 서비스를 다시 띄운다: 실행 중이던 프로세스가 끝나고, runit은 실행 파일이 없어 5초마다 실패한다(node-exporter.run).
         out = bastion("apt-get remove -y -qq prometheus-node-exporter >/dev/null 2>&1; sv restart node-exporter >/dev/null 2>&1; "
@@ -255,6 +264,9 @@ def cmd_start(a: argparse.Namespace) -> int:
         print(f"이미 진행 중인 훈련: {cur.get('id')} ({cur.get('scenario')}) — 먼저 stop")
         return 1
     sc = SCENARIOS[a.scenario]
+    note = getattr(a, "note", None) or ""
+    if note and (a.scenario != "5xx" or not NOTE_RE.fullmatch(note)):
+        raise SystemExit("--note는 5xx에만, 영문·숫자와 _.:;,=- 만 160자까지")
     minutes = a.minutes or sc["minutes"]
     if minutes is not None and not 1 <= minutes <= MAX_MINUTES:
         raise SystemExit(f"--minutes는 1~{MAX_MINUTES}")
@@ -272,7 +284,7 @@ def cmd_start(a: argparse.Namespace) -> int:
         log(drill_id, a.scenario, "중단", reason="훈련 표시 반영 실패")
         raise
     log(drill_id, a.scenario, "표시 반영")
-    inject(drill_id, a.scenario, minutes)
+    inject(drill_id, a.scenario, minutes, note)
     print(f"훈련 {drill_id}: {sc['card']} {sc['alert']} 기다림(조건 3분 + 평가 주기). 끝나면: python3 bin/ops-drill.py stop")
     return 0
 
@@ -315,6 +327,7 @@ def main(argv: List[str] | None = None) -> int:
     s = sub.add_parser("start")
     s.add_argument("scenario", choices=sorted(SCENARIOS))
     s.add_argument("--minutes", type=int)
+    s.add_argument("--note", help="5xx만: 요청 주소에 붙일 주입 시험 문구(앱 접근 로그에 찍힘)")
     s.set_defaults(fn=cmd_start)
     sub.add_parser("stop").set_defaults(fn=cmd_stop)
     sub.add_parser("status").set_defaults(fn=cmd_status)
