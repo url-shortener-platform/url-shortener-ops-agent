@@ -816,7 +816,8 @@ class RegisterTest(Base):
         from collections import Counter
         self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 8, "ops-read": 7, "ops-change": 9}))
         self.assertEqual(sorted(calls["hooks"]),
-                         ["post_tool_call", "pre_gateway_dispatch", "pre_tool_call", "transform_llm_output"])
+                         ["api_request_error", "post_api_request", "post_llm_call", "post_tool_call", "pre_api_request",
+                          "pre_gateway_dispatch", "pre_llm_call", "pre_tool_call", "transform_llm_output"])  # 5단계-8: LLM 훅 5개
         for _n, schema, _h, _e in (self.tools.TOOLS + sys.modules["ops_fake_under_test.readtools"].TOOLS
                                     + sys.modules["ops_fake_under_test.changetools"].TOOLS):
             props = schema["parameters"]["properties"]

@@ -1,7 +1,7 @@
 """ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
 from __future__ import annotations
 
-from . import autochain, changetools, draftboard, hooks, instance, logmask, oncalltools, readtools, statesync, tools, waits
+from . import autochain, changetools, draftboard, hooks, instance, llmguard, logmask, oncalltools, readtools, statesync, tools, waits
 
 
 def register(ctx) -> None:
@@ -43,3 +43,9 @@ def register(ctx) -> None:
     ctx.register_hook("post_tool_call", hooks.post_tool_call)
     ctx.register_hook("transform_llm_output", hooks.transform_llm_output)
     ctx.register_hook("pre_gateway_dispatch", hooks.pre_gateway_dispatch)
+    # LLM 상한·장애 때 비상 호출(5단계-8, 결정 8): 알람 턴에서 모델을 못 쓰면 20분을 기다리지 않고 코드가 부른다
+    ctx.register_hook("pre_llm_call", llmguard.pre_llm_call)
+    ctx.register_hook("pre_api_request", llmguard.pre_api_request)
+    ctx.register_hook("post_api_request", llmguard.post_api_request)
+    ctx.register_hook("api_request_error", llmguard.api_request_error)
+    ctx.register_hook("post_llm_call", llmguard.post_llm_call)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from . import audit, context, guard, instance, ledger, logmask, people, waits
+from . import audit, context, guard, instance, ledger, llmguard, logmask, people, waits
 
 BLOCK_IP = ("차단: 툴 인자에 IP 주소가 들어 있습니다. IP는 툴이 요청자 원문에서 직접 읽으므로 "
             "인자에서 빼고 다시 부르세요.")
@@ -178,8 +178,14 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
 
 
 def transform_llm_output(response_text: str = "", **_kw: Any) -> Optional[str]:
-    """최종 답에 IP·비밀값이 있으면 가린다. 바꿀 것이 없으면 None(원문 유지)."""
+    """최종 답에 IP·비밀값이 있으면 가린다. LLM 사용액이 상한의 80%를 넘었으면 하루 한 번 한 줄을 붙인다.
+    바꿀 것이 없으면 None(원문 유지)."""
     if not response_text:
         return None
-    masked = guard.mask(response_text)
-    return masked if masked != response_text else None
+    out = guard.mask(response_text)
+    try:
+        if not out.startswith(llmguard.BLOCK_HEAD):  # 상한 막기 글에는 붙이지 않는다
+            out += llmguard.budget_note()
+    except Exception:
+        pass  # 알림 실패는 답을 바꿀 이유가 아니다
+    return out if out != response_text else None
