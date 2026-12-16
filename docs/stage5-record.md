@@ -283,3 +283,4 @@
 - 키는 회수하지 않는다: IRM 통합 URL·Healthchecks·GitHub App 키는 6단계에서 쓴다. 범위는 지금 그대로(ops-lab·ops-exec).
 - 판정 명령(18:12~18:15): check-boundary·check-oncall·check-exec(56/56)·check-apps·check-people·check-target 통과, verify-audit 이상 없음, 시험 ops-agent 347(건너뜀 3)·ops-exec 165 통과, LLM 추정 $2.976/$10(29.8%).
 - 5-8 판정: 경계 시험 모두 ✅(M2·M3 1차 불완전은 M2b로 보강). 판정 문서 `docs/stage5-completion.md`.
+- **5단계 완료: 12-16 18:26 사용자 선언**("push·선언").
