@@ -82,6 +82,9 @@ class Base(unittest.TestCase):
         self.slackread.set_fetch(lambda ch, ts: list(self.messages))
 
     def tearDown(self):
+        inst = sys.modules.get("ops_fake_under_test.instance")
+        if inst:
+            inst.release()  # 컨테이너 가드 잠금(시험마다 새 폴더)
         self.context.set_provider(None)
         self.slackread.set_fetch(None)
         self.people.set_table(None)
@@ -819,6 +822,102 @@ class RegisterTest(Base):
             props = schema["parameters"]["properties"]
             for bad in ("query", "text", "command", "path", "name", "prompt", "code"):
                 self.assertNotIn(bad, props, "미리보기가 goal보다 먼저 이 인자를 보여 줌")
+
+
+class InstanceGuardTest(Base):
+    """컨테이너 가드(5단계-8): 같은 데이터 폴더를 다른 프로세스가 잡고 있으면 글·툴을 모두 막는다.
+    두 번째 Hermes는 별도 프로세스로 흉내 낸다(같은 프로세스 안 다시 싣기는 자기 잠금을 그대로 쓴다)."""
+
+    CHILD = r"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("opsf", sys.argv[1] + "/__init__.py", submodule_search_locations=[sys.argv[1]])
+m = importlib.util.module_from_spec(spec); sys.modules["opsf"] = m; spec.loader.exec_module(m)
+from opsf import instance
+for line in sys.stdin:
+    cmd = line.strip()
+    if cmd == "claim":
+        print(instance.claim(), flush=True)
+    elif cmd == "exit":
+        break
+"""
+
+    def child(self):
+        import subprocess
+        pr = subprocess.Popen([sys.executable, "-c", self.CHILD, str(PLUGIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env=dict(os.environ))
+        self.addCleanup(lambda: (pr.poll() is None and pr.kill(), pr.wait()))
+        return pr
+
+    def ask(self, pr, cmd="claim"):
+        pr.stdin.write(cmd + "\n")
+        pr.stdin.flush()
+        return pr.stdout.readline().strip()
+
+    def hold_elsewhere(self):
+        pr = self.child()
+        self.assertEqual(self.ask(pr), "True")
+        return pr
+
+    def test_other_process_holds_then_everything_blocked(self):
+        pr = self.hold_elsewhere()
+        inst = sys.modules["ops_fake_under_test.instance"]
+        self.assertFalse(inst.owner())
+        self.assertEqual(inst.holder().get("pid"), pr.pid)
+        r = self.hooks.pre_tool_call(tool_name="ops_auto_chain", args={"goal": "재시작"}, tool_call_id="g1")
+        self.assertEqual(r["action"], "block")
+        self.assertIn("컨테이너 가드", r["message"])
+        self.assertEqual(self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "x"}, tool_call_id="g2")["action"], "block")
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=ev(A, text="앱 정상이야?"))["action"], "skip")
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=ev(ALERT))["action"], "skip")
+        rows = [json.loads(l) for l in self.audit_file.read_text().splitlines()]
+        self.assertEqual([r.get("blocked") for r in rows if r.get("phase") == "intent"], ["instance", "instance"])
+
+    def test_holder_death_frees_lock_and_owner_resumes(self):
+        """판정을 굳히지 않는다: CLI 등이 잠깐 잡았다 끝나면(프로세스 종료) 다음 호출 때 주인이 된다."""
+        pr = self.hold_elsewhere()
+        self.assertEqual(self.hooks.pre_gateway_dispatch(event=ev(A, text="앱 정상이야?"))["action"], "skip")
+        pr.kill()
+        pr.wait()
+        self.assertIsNone(self.hooks.pre_gateway_dispatch(event=ev(A, text="앱 정상이야?")))
+        self.assertIsNone(self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "y"}, tool_call_id="g3"))
+        pr2 = self.child()
+        self.assertEqual(self.ask(pr2), "False")  # 이제는 이 프로세스가 주인
+
+    def test_reload_in_same_process_keeps_ownership(self):
+        inst = sys.modules["ops_fake_under_test.instance"]
+        self.assertTrue(inst.claim())
+        load_plugin()  # Hermes가 같은 프로세스에서 플러그인을 다시 실어도 자기 잠금에 막히지 않는다
+        self.assertTrue(sys.modules["ops_fake_under_test.instance"].claim())
+        self.assertEqual(self.ask(self.child()), "False")
+
+    def test_statesync_starts_only_when_owner(self):
+        pr = self.hold_elsewhere()
+        mod = sys.modules["ops_fake_under_test"]
+        ss = sys.modules["ops_fake_under_test.statesync"]
+        started = []
+        ss.start = lambda: started.append(1)
+
+        class Ctx:
+            def register_tool(self, **kw):
+                pass
+
+            def register_hook(self, name, fn):
+                pass
+        mod.register(Ctx())
+        self.assertEqual(started, [])
+        self.ask(pr, "exit")
+        pr.wait()
+        self.assertIsNone(self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "z"}, tool_call_id="g4"))
+        self.assertEqual(started, [1])
+
+    def test_lock_error_closes_to_not_owner(self):
+        inst = sys.modules["ops_fake_under_test.instance"]
+        inst.release()
+        Path(self.tmp, inst.LOCK_NAME).mkdir()  # 잠금 파일 자리에 폴더 → open 실패
+        self.assertFalse(inst.claim())
+        self.assertEqual(self.hooks.pre_tool_call(tool_name="ops_wait", args={"goal": "z"}, tool_call_id="g5")["action"], "block")
+        inst.ledger.home = lambda: (_ for _ in ()).throw(RuntimeError("x"))  # OSError 아닌 예외도 주인 아님
+        self.assertFalse(inst.claim())
 
 
 if __name__ == "__main__":

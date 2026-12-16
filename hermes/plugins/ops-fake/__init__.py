@@ -1,10 +1,15 @@
 """ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
 from __future__ import annotations
 
-from . import autochain, changetools, draftboard, hooks, logmask, oncalltools, readtools, statesync, tools, waits
+from . import autochain, changetools, draftboard, hooks, instance, logmask, oncalltools, readtools, statesync, tools, waits
 
 
 def register(ctx) -> None:
+    # 컨테이너 가드(5단계-8): 데이터 폴더 잠금을 잡은 쪽만 일한다. 못 잡으면 훅이 글·툴을 막고, 다음 글·툴 때 다시 잡아 본다.
+    # 장부 사본 보내기도 주인이 된 뒤에만(두 쪽이 같은 Issue를 고치지 않게) — 주인이 되는 순간 instance.ON_OWNER가 켠다.
+    instance.ON_OWNER.append(statesync.start)
+    if not instance.claim():
+        print(f"ops-fake: 같은 데이터 폴더를 다른 프로세스가 잡고 있음 → 잡을 때까지 글·툴을 막음 {instance.holder()}", flush=True)
     # Hermes 로그에 사람 글 원문·IPv4가 남지 않게(발견 ③). 메시지마다 pre_gateway_dispatch에서도 다시 건다.
     logmask.apply()
     # 추가 질문 카드의 고정 문구(제한 시간 안내, 시간 초과 안내)를 한국어로 덮어쓴다. config.yaml display.language: ko와 함께 쓴다.
@@ -34,7 +39,6 @@ def register(ctx) -> None:
         ctx.register_tool(name=name, toolset="ops-change", schema=schema, handler=handler,
                           description=schema["description"], emoji=emoji)
     # 요청 상태 Issue로 장부 사본 보내기(2단계-5). hermes-exec 키가 연결돼 있을 때만 켜진다
-    statesync.start()
     ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
     ctx.register_hook("post_tool_call", hooks.post_tool_call)
     ctx.register_hook("transform_llm_output", hooks.transform_llm_output)

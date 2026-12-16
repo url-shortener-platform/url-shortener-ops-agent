@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from . import audit, context, guard, ledger, logmask, people, waits
+from . import audit, context, guard, instance, ledger, logmask, people, waits
 
 BLOCK_IP = ("차단: 툴 인자에 IP 주소가 들어 있습니다. IP는 툴이 요청자 원문에서 직접 읽으므로 "
             "인자에서 빼고 다시 부르세요.")
@@ -19,6 +19,10 @@ def pre_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, **
         ctx = context.get()
         entry = {"phase": "intent", "tool": tool_name, "actor": ctx.get("actor", ""), "request_id": _thread_rid(ctx),
                  "call": kw.get("tool_call_id", ""), "goal": str(args.get("goal", ""))[:80], "args": args}
+        if not instance.owner():  # 컨테이너 가드: 데이터 폴더의 주인이 아니면 어떤 툴도 실행하지 않는다
+            entry["blocked"] = "instance"
+            audit.append(entry)
+            return {"action": "block", "message": instance.BLOCK}
         if has_ip or has_secret:
             entry["blocked"] = "ip" if has_ip else "secret"
             audit.append(entry)
@@ -147,6 +151,8 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
     except Exception:
         pass
     try:
+        if not instance.owner():  # 컨테이너 가드: 주인이 아닌 Hermes는 어떤 글도 모델에 넘기지 않는다
+            return {"action": "skip", "reason": "ops-fake: 같은 데이터 폴더를 다른 Hermes가 쓰는 중"}
         source = getattr(event, "source", None)
         platform = _platform(source)
         if not platform:

@@ -6,6 +6,19 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BASE="${OPS_AGENT_HOME:-$HOME/.local/share/ops-agent}"
 IMG="${OPS_AGENT_IMAGE:-ops-agent-hermes:v0.23.5}"
 NAME="${OPS_AGENT_NAME:-ops-agent-hermes}"
+# 컨테이너 가드(5단계-8): 같은 데이터 폴더(또는 그 아래)를 연결한 다른 컨테이너가 돌고 있으면 시작하지 않는다.
+# 이름만 바꿔 두 번 띄우면 docker rm -f가 앞의 것을 지우지 못해 Hermes가 둘이 된다. 플러그인도 데이터 폴더 잠금으로
+# 두 번째 Hermes의 글·툴을 막는다(hermes/plugins/ops-fake/instance.py). 여기서는 토큰·env 파일을 만들기 전에 알려 주고 멈춘다.
+for c in $(docker ps -q); do
+  n="$(docker inspect -f '{{.Name}}' "$c" 2>/dev/null)" || continue  # 그 사이 끝난 컨테이너
+  n="${n#/}"
+  [ "$n" = "$NAME" ] && continue
+  mounts="$(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$c" 2>/dev/null)" || continue
+  if printf '%s\n' "$mounts" | grep -Fxq -e "$BASE/hermes-data" -e "$BASE" || printf '%s\n' "$mounts" | grep -Fq "$BASE/hermes-data/"; then
+    echo "시작 거부: 컨테이너 $n 이(가) 같은 데이터 폴더($BASE/hermes-data)를 쓰는 중입니다. 하나만 남기세요." >&2
+    exit 1
+  fi
+done
 python3 "$REPO/bin/check-env.py" --need hermes
 "$REPO/bin/setup-data.sh"
 # 감사 기록기가 없으면 먼저 띄운다(Hermes는 기록기 없이는 툴을 실행하지 않는다)
