@@ -901,40 +901,51 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
             return _revert_rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다"
                                              "(DNS 값 PR의 후속 요청 파일 하나는 함께 있어도 됨)", names)], goal)
         file, merge_sha = values[0], pr["merge_commit_sha"]
-        busy = _dns_reserve(rid) if file == DNS_FILE else []
+        if file != DNS_FILE:
+            return _revert_value(rid, cat, file, src, merge_sha, goal)
+        busy = _dns_reserve(rid)
         if busy:
             return _revert_rejected(rid, busy, goal)
-        st, commit = ghapp.api("GET", f"/repos/{{repo}}/commits/{merge_sha}")
-        parent = commit["parents"][0]["sha"]
-        before = _parse(cat, file, ghapp.get_file(file, parent)[0] or "{}")
-        after = _parse(cat, file, ghapp.get_file(file, merge_sha)[0] or "{}")
-        current = _parse(cat, file, ghapp.get_file(file, BASE)[0] or "{}")
-        keys = cat["surfaces"][file]["keys"]
-        found = []
-        for k in sorted(set(before) | set(after)):
-            if before.get(k) == after.get(k):
-                continue
-            if (keys.get(k) or {}).get("reversible", True) is False:
-                found.append(_f("R4", k, "되돌릴 수 없는 값(줄일 수 없음). 되돌리기 대신 그대로 두거나 사람이 판단", None))
-            elif current.get(k) != after.get(k):
-                found.append(_f("R4", k, f"#{src} 병합 뒤 값이 다시 바뀜. 되돌리기 대신 새 값 변경 요청으로", None))
-        if found:
-            return _revert_rejected(rid, found, goal)
-        new = dict(current)
-        for k in set(before) | set(after):
-            if before.get(k) != after.get(k):
-                if k in before:
-                    new[k] = before[k]
-                else:
-                    new.pop(k, None)
-        found = value_findings(cat, file, current, new)
-        if found:
-            return _revert_rejected(rid, found, goal)
-        if new == current:
-            return _err("no_change", "이미 이전 값과 같음")
-        return _open_pr(rid, KIND_REVERT, cat, file, current, new, goal, revert_of=src)
+        try:   # PR을 열지 못하고 끝나면(거절·바꿀 것 없음·실패) 자리를 바로 돌려준다(전에는 최대 10분 잡혀 있었음)
+            return _dns_release(rid, _revert_value(rid, cat, file, src, merge_sha, goal))
+        except Exception:
+            _dns_release(rid, "{}")
+            raise
     except Exception as e:
         return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
+
+
+def _revert_value(rid: str, cat: Dict[str, Any], file: str, src: int, merge_sha: str, goal: str) -> str:
+    """병합 전 값으로 되돌리는 PR을 연다. 원래 PR 뒤에 값이 다시 바뀌었거나 줄일 수 없는 값이면 거절."""
+    st, commit = ghapp.api("GET", f"/repos/{{repo}}/commits/{merge_sha}")
+    parent = commit["parents"][0]["sha"]
+    before = _parse(cat, file, ghapp.get_file(file, parent)[0] or "{}")
+    after = _parse(cat, file, ghapp.get_file(file, merge_sha)[0] or "{}")
+    current = _parse(cat, file, ghapp.get_file(file, BASE)[0] or "{}")
+    keys = cat["surfaces"][file]["keys"]
+    found = []
+    for k in sorted(set(before) | set(after)):
+        if before.get(k) == after.get(k):
+            continue
+        if (keys.get(k) or {}).get("reversible", True) is False:
+            found.append(_f("R4", k, "되돌릴 수 없는 값(줄일 수 없음). 되돌리기 대신 그대로 두거나 사람이 판단", None))
+        elif current.get(k) != after.get(k):
+            found.append(_f("R4", k, f"#{src} 병합 뒤 값이 다시 바뀜. 되돌리기 대신 새 값 변경 요청으로", None))
+    if found:
+        return _revert_rejected(rid, found, goal)
+    new = dict(current)
+    for k in set(before) | set(after):
+        if before.get(k) != after.get(k):
+            if k in before:
+                new[k] = before[k]
+            else:
+                new.pop(k, None)
+    found = value_findings(cat, file, current, new)
+    if found:
+        return _revert_rejected(rid, found, goal)
+    if new == current:
+        return _err("no_change", "이미 이전 값과 같음")
+    return _open_pr(rid, KIND_REVERT, cat, file, current, new, goal, revert_of=src)
 
 
 # ---------- 5. ops_github_open_promotion_pr ----------

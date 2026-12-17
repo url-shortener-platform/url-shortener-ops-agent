@@ -1207,6 +1207,41 @@ class DnsToolTest(GhBase):
         main = self.gh._files("main")
         self.assertEqual({k for k in head if head[k] != main.get(k)} | {k for k in main if k not in head}, {DNS})
 
+    def test_revert_refused_after_reserve_releases_dns_slot(self):
+        """되돌리기가 DNS 자리를 잡은 뒤 거절되면 장부의 자리 표시를 바로 지운다.
+        (거절은 요청을 닫으므로 전에도 다음 요청을 막지는 않았다. 실제로 막히던 것은 아래 예외 시험의 경로)"""
+        self._other_thread("1764641111.000111")
+        src = self.merged()["pr"]
+        self.issue_comments.append({"user": {"login": EXEC_BOT},
+                                    "body": "<!-- dns-apply-result:48600000001:applied:0123456789ab -->🌐 끝"})
+        self.assertEqual(self.call(self.ct.pr_status, pr=src)["final"], "success")
+        self.gh.commit_main(DNS, json.dumps({"dns_records": {"status": {"type": "TXT", "value": "later", "ttl": 300}}}))
+        self._other_thread("1764642222.000222")
+        r = self.call(self.ct.open_revert_pr, source_pr=src)
+        self.assertEqual(r.get("error"), "rejected", r)
+        self.assertIn("병합 뒤 값이 다시 바뀜", json.dumps(r, ensure_ascii=False))
+        mine = [d for d in (self.ct.ledger.load(p.stem) for p in self.ct.ledger._dir().glob("op-*.json"))
+                if "1764642222.000222" in (d.get("thread_ts"), d.get("thread"))]
+        self.assertEqual(len(mine), 1)
+        self.assertNotIn("dns_reserved", mine[0])
+        self._other_thread("1764643333.000333")
+        self.assertTrue(self.open_dns(set={"docs": {"type": "TXT", "value": "b", "ttl": 300}}).get("ok"), "다음 DNS 요청이 바로 열림")
+
+    def test_revert_error_after_reserve_does_not_block_next_dns(self):
+        """자리를 잡은 뒤 GitHub 읽기가 예외로 끝나면(요청은 닫히지 않음) 자리를 돌려줘 다음 DNS 요청이 바로 열린다.
+        전에는 DNS_RESERVE_MIN(10분) 동안 막혔다."""
+        self._other_thread("1764641111.000111")
+        src = self.merged()["pr"]
+        self.issue_comments.append({"user": {"login": EXEC_BOT},
+                                    "body": "<!-- dns-apply-result:48600000001:applied:0123456789ab -->🌐 끝"})
+        self.assertEqual(self.call(self.ct.pr_status, pr=src)["final"], "success")
+        self._other_thread("1764642222.000222")
+        with mock.patch.object(self.ct, "_parse", side_effect=RuntimeError("읽기 실패")):
+            r = self.call(self.ct.open_revert_pr, source_pr=src)
+        self.assertEqual(r.get("error"), "unavailable", r)
+        self._other_thread("1764643333.000333")
+        self.assertTrue(self.open_dns(set={"docs": {"type": "TXT", "value": "b", "ttl": 300}}).get("ok"), "다음 DNS 요청이 바로 열림")
+
     def test_revert_refuses_request_file_with_non_dns_value_or_two_requests(self):
         """요청 파일과 함께 있어도 되는 값 파일은 DNS 하나뿐이고, 요청 파일은 하나까지."""
         src = 777
