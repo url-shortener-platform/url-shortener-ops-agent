@@ -15,12 +15,14 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import ghapp, ledger, opscatalog as oc, readtools, tools, waits
+from . import ghapp, ledger, opscatalog as oc, people, readtools, tools, waits
 
 KIND_VALUE, KIND_REVERT, KIND_PROMOTE = "value-pr", "revert-pr", "promote-pr"
 BASE = "main"
@@ -39,6 +41,24 @@ DNS_ZONE = "ops.bidservice.store"
 # DNS 값 PR은 병합 뒤 플랫폼 apply.yml이 plan → 승인 카드 → dns-apply 화면 승인(30분) → apply를 한다(4단계-4).
 # 결과는 ops-exec가 요청 Issue에 남기고 이어보기로 부른다. 그동안 요청이 15분 무진행으로 닫히지 않게 기다림을 적는다.
 DNS_APPLY_WAIT_MIN = 45
+# 후속 작업(C1·C2, 6단계-1). DNS 값 PR에 ops/requests/<요청 번호>.json을 함께 넣는다. 병합 push가 apply.yml과 followup.yml을
+# 같은 SHA로 시작하고, apply가 실제로 반영되면(applied·noop) ops-exec가 검사 뒤 ops-run으로 이어 실행한다.
+# 승인은 DNS 화면 승인 클릭이 겸한다(카드에 후속 작업과 확인 코드를 보인다). 확인 코드 = 정규화 JSON의 sha256 앞 12자리.
+# ops-exec(opsrun.followup_digest)와 같은 계산이다. 이 파일과 장부(exec_request)의 확인 코드가 다르면 ops-run이 거절한다.
+FOLLOWUP_DIR = "ops/requests"
+FOLLOWUP_HOURS = 24          # 병합 뒤 이 시간이 지나면 후속 작업은 만료(설계 C: 24시간, 핵심 인프라 7일은 6단계 뒤)
+FOLLOWUP_WAIT_MIN = 60       # DNS 반영 뒤 후속 실행 결과를 기다리는 한도(followup.yml 60초 확인 + ops-run 대기열·조치)
+FOLLOWUP_SWITCH = "OPS_FOLLOWUP"   # "on"일 때만 then을 받는다. 플랫폼(요청서 검사 V6·followup.yml)이 반영되기 전에 켜면 PR이 거절된다
+
+
+def followup_enabled() -> bool:
+    return os.environ.get(FOLLOWUP_SWITCH, "") == "on"
+
+
+def followup_spec_for(rid: str, fu: Dict[str, Any]) -> Dict[str, Any]:
+    """장부의 change.followup으로 요청 파일 내용을 다시 만든다(브랜치 다시 만들기용)."""
+    return {"version": 1, "request_id": rid, "after": "dns-apply", "playbook": fu["playbook"], "args": fu["args"],
+            "until_hours": fu["until_hours"]}
 MARK_DNS_RESULT = re.compile(r"<!-- dns-apply-result:(\d+):(applied_unverified|applied|rejected|expired|refused|failed|noop):([0-9a-f]{0,12}) -->")
 
 
@@ -190,8 +210,52 @@ def _mine(args: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]
     return rid, data, None
 
 
+def followup_digest(spec: Dict[str, Any]) -> str:
+    """후속 작업 확인 코드. 키 순서·공백과 상관없이 같은 내용이면 같은 값(ops-exec와 같은 계산)."""
+    canon = json.dumps(spec, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:12]
+
+
+def followup_spec(rid: str, then: Any, requester: Optional[str]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """then(모델이 낸 값)을 후속 작업 명세로. 카탈로그(exectools.PLAYBOOKS)의 followup 허용 playbook과 정해진 인자만 받는다.
+    모델이 playbook·인자를 지어내면(목록 밖, 정해진 값과 다름, 모르는 키) 열기 전에 거절한다(연쇄 요구 6)."""
+    from . import exectools  # 순환 import를 피한다
+    ok = sorted(k for k, v in exectools.PLAYBOOKS.items() if v.get("followup"))
+    if not followup_enabled():
+        return None, [_f("F1", "then", "후속 작업(DNS 반영 뒤 서버 작업)은 아직 켜지지 않음(플랫폼 반영 전). DNS만 원하면 then 없이 "
+                                       "다시 요청받는다", None)]
+    if not isinstance(then, dict) or set(then) - {"playbook", "args"} or not isinstance(then.get("playbook"), str):
+        return None, [_f("F1", "then", "후속 작업은 {playbook, args}만 받는다", ok)]
+    name = then["playbook"]
+    entry = exectools.PLAYBOOKS.get(name)
+    if not entry or not entry.get("followup"):
+        return None, [_f("F1", "then.playbook", "후속 작업으로 쓸 수 없는 playbook", ok)]
+    given = then.get("args") if then.get("args") is not None else {}
+    if not isinstance(given, dict):
+        return None, [_f("F1", "then.args", "인자는 객체여야 함", entry["args"])]
+    if entry["args"] is not None and given != entry["args"] and given != {}:
+        return None, [_f("F1", "then.args", "이 playbook의 인자는 정해져 있음(지어낸 값은 받지 않음)", entry["args"])]
+    args, bad = exectools.build_args(name, given)
+    if bad:
+        return None, [_f("F1", "then.args", "허용 값 밖의 인자", None)]
+    roles = set((people.find(requester or "") or {}).get("roles") or [])
+    if not set(entry["roles"]) & roles:
+        return None, [_f("F2", "then.playbook", f"요청자에게 이 후속 작업 권한이 없음({'·'.join(entry['roles'])} 역할만)", None)]
+    return {"version": 1, "request_id": rid, "after": "dns-apply", "playbook": name, "args": args,
+            "until_hours": FOLLOWUP_HOURS}, []
+
+
+def followup_body(spec: Dict[str, Any], dg: str) -> List[str]:
+    return ["", "### 후속 작업(C1·C2)", "",
+            "병합 push가 DNS apply와 후속 작업 대기(followup.yml)를 같은 커밋으로 시작한다. DNS apply가 화면 승인 뒤 실제로 반영되면"
+            "(applied·noop) ops-exec가 다시 검사하고 이어서 실행한다. apply가 거절·만료·실패하거나 반영을 확인하지 못하면 0회.", "",
+            "| playbook | 인자 | 기한 | 확인 코드 |", "|---|---|---|---|",
+            f"| `{spec['playbook']}` | `{json.dumps(spec['args'], ensure_ascii=False)}` | 병합 뒤 {spec['until_hours']}시간 | `{dg}` |", "",
+            f"요청 파일 `{FOLLOWUP_DIR}/{spec['request_id']}.json`. DNS 승인 카드의 후속 작업 확인 코드가 이 값과 같은지 보고 승인한다."]
+
+
 def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[str, Any], new: Dict[str, Any],
-             goal: str, revert_of: Optional[int] = None) -> str:
+             goal: str, revert_of: Optional[int] = None, followup: Optional[Dict[str, Any]] = None) -> str:
     rows = summary_rows(cat, file, current, new)
     meta = _surface_meta(cat, file)
     main_sha = ghapp.branch_sha(BASE)
@@ -204,8 +268,19 @@ def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[
     if st not in (200, 201):
         ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
         return _err("github", f"값 파일을 쓰지 못함(HTTP {st})")
+    body = pr_body(rid, file, rows, meta, revert_of)
+    dg = followup_digest(followup) if followup else None
+    if followup:
+        path = f"{FOLLOWUP_DIR}/{rid}.json"
+        st, _ = ghapp.put_file(path, branch, json.dumps(followup, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                               f"ops: {rid} 후속 작업 {followup['playbook']}", None)
+        if st not in (200, 201):
+            ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
+            return _err("github", f"후속 요청 파일을 쓰지 못함(HTTP {st})")
+        body = body.rstrip("\n").rsplit("\n", 1)
+        body = body[0] + "\n" + "\n".join(followup_body(followup, dg)) + "\n\n" + body[1] + "\n"
     st, pr = ghapp.api("POST", "/repos/{repo}/pulls", {"title": _title(rid, file, rows, revert_of), "head": branch, "base": BASE,
-                                                        "body": pr_body(rid, file, rows, meta, revert_of)})
+                                                        "body": body})
     if st != 201:
         ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
         return _err("github", f"PR을 열지 못함(HTTP {st})")
@@ -217,18 +292,30 @@ def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[
                        "before": current, "after": new, "revert_of": revert_of, "opened_kst": ledger.kst(),
                        "apply": cat["surfaces"][file].get("apply"),
                        "auto_merge": cat["surfaces"][file].get("approval") != "owner"}
+        if followup:
+            d["change"]["followup"] = {"file": f"{FOLLOWUP_DIR}/{rid}.json", "playbook": followup["playbook"],
+                                       "args": followup["args"], "digest": dg, "until_hours": followup["until_hours"]}
+            # ops-run이 읽는 실행 요청. origin=followup이면 ops-run은 ops-exec 자신이 부른 것만 받고, 병합 커밋의 요청 파일 확인 코드와
+            # DNS 반영 기록을 다시 확인한다(Hermes가 직접 부르면 거절)
+            d["exec_request"] = {"playbook": followup["playbook"], "args": followup["args"], "origin": "followup",
+                                 "followup_digest": dg, "pr": pr["number"]}
         waits.start(d, "checks", CHECKS_WAIT_MIN)
         tools._step(d, "ops_github_open_revert_pr" if revert_of else "ops_github_open_value_pr", goal, f"PR #{pr['number']} 열림")
     ledger.update(rid, fn)
+    extra = {"followup": {"playbook": followup["playbook"], "digest": dg}} if followup else {}
     return _ok(request_id=rid, pr=pr["number"], url=pr["html_url"], status="checks_pending", summary=rows,
-               approval=meta["approval"], apply=meta["apply"],
+               approval=meta["approval"], apply=meta["apply"], **extra,
                next="ops_github_pr_status로 검사 결과를 확인(검사는 보통 1~3분). 기다릴 때는 ops_wait")
 
 
-def _rejected(rid: Optional[str], findings: List[Dict[str, Any]], goal: str, tool: str) -> str:
+THEN_REJECTED = ("후속 작업(then)을 받지 않아 PR을 열지 않았다. 다시 부르지 않는다: then을 다른 playbook으로 바꾸거나 빼서 "
+                 "다시 부르지 말고, 이유를 요청자에게 그대로 알린다(요청자가 말하지 않은 후속 작업을 붙이지 않는다)")
+
+
+def _rejected(rid: Optional[str], findings: List[Dict[str, Any]], goal: str, tool: str, note: Optional[str] = None) -> str:
     if rid and ledger.load(rid):
         ledger.update(rid, lambda d: tools._step(d, tool, goal, f"열기 전 거절 {len(findings)}건"))
-    return _err("rejected", "PR을 열기 전에 거절. 이유를 요청자에게 그대로 알리고, 고칠 수 있으면 고친 값으로 다시 부른다",
+    return _err("rejected", note or "PR을 열기 전에 거절. 이유를 요청자에게 그대로 알리고, 고칠 수 있으면 고친 값으로 다시 부른다",
                 findings=findings, pr_opened=False)
 
 
@@ -355,6 +442,11 @@ def open_dns_pr(args: Dict[str, Any], **_kw: Any) -> str:
     rid, data, err = _request(args, KIND_VALUE)
     if err:
         return err
+    followup = None
+    if args.get("then") is not None:
+        followup, found = followup_spec(rid, args["then"], data.get("requester"))
+        if found:
+            return _rejected(rid, found, goal, tool, THEN_REJECTED)
     try:
         cat = load_catalog()
         found = path_findings(cat, DNS_FILE, dns=True)
@@ -363,13 +455,14 @@ def open_dns_pr(args: Dict[str, Any], **_kw: Any) -> str:
         found = _dns_reserve(rid)
         if found:
             return _rejected(rid, found, goal, tool)
-        return _dns_release(rid, _open_dns_change(rid, cat, sets, dels, goal, tool))
+        return _dns_release(rid, _open_dns_change(rid, cat, sets, dels, goal, tool, followup))
     except Exception as e:
         _dns_release(rid, "{}")
         return _err("unavailable", f"GitHub 작업 실패({type(e).__name__}: {str(e)[:120]})")
 
 
-def _open_dns_change(rid: str, cat: Dict[str, Any], sets: Any, dels: Any, goal: str, tool: str) -> str:
+def _open_dns_change(rid: str, cat: Dict[str, Any], sets: Any, dels: Any, goal: str, tool: str,
+                     followup: Optional[Dict[str, Any]] = None) -> str:
     if not isinstance(sets, dict) or not isinstance(dels, list) or not (sets or dels):
         return _rejected(rid, [_f("P2", "set·delete", "바꿀 레코드가 없음", None)], goal, tool)
     if set(sets) & set(dels):
@@ -392,7 +485,7 @@ def _open_dns_change(rid: str, cat: Dict[str, Any], sets: Any, dels: Any, goal: 
         return _rejected(rid, found, goal, tool)
     if new == current:
         return _err("no_change", "지금 레코드와 같아 바꿀 것이 없음")
-    return _open_pr(rid, KIND_VALUE, cat, DNS_FILE, current, new, goal)
+    return _open_pr(rid, KIND_VALUE, cat, DNS_FILE, current, new, goal, followup=followup)
 
 
 def _dns_result(rid: str) -> Optional[Dict[str, str]]:
@@ -515,8 +608,15 @@ def rebuild_branch(rid: str, ch: Dict[str, Any]) -> Dict[str, Any]:
     st, commit = ghapp.api("GET", f"/repos/{{repo}}/git/commits/{main_sha}")
     if st != 200:
         return {"error": f"main 커밋을 읽지 못함(HTTP {st})"}
-    st, tree = ghapp.api("POST", "/repos/{repo}/git/trees", {"base_tree": commit["tree"]["sha"], "tree": [
-        {"path": file, "mode": "100644", "type": "blob", "content": _render(cat, file, new)}]})
+    entries = [{"path": file, "mode": "100644", "type": "blob", "content": _render(cat, file, new)}]
+    fu = ch.get("followup")
+    if fu:   # 후속 요청 파일도 같은 내용으로 다시 넣는다(빠지면 ops-exec가 거절, 검토 2)
+        spec = followup_spec_for(rid, fu)
+        if followup_digest(spec) != fu.get("digest"):
+            return {"error": "장부의 후속 작업과 확인 코드가 맞지 않아 다시 만들지 않음(사람이 확인)"}
+        entries.append({"path": fu["file"], "mode": "100644", "type": "blob",
+                        "content": json.dumps(spec, ensure_ascii=False, indent=2, sort_keys=True) + "\n"})
+    st, tree = ghapp.api("POST", "/repos/{repo}/git/trees", {"base_tree": commit["tree"]["sha"], "tree": entries})
     if st != 201:
         return {"error": f"트리를 만들지 못함(HTTP {st})"}
     n = int(ch.get("rebuilds", 0)) + 1
@@ -603,6 +703,7 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     merged, closed = bool(pr.get("merged")), pr.get("state") == "closed"
     left = MAX_REVISIONS - int(ch.get("revisions", 0))
     final = None
+    follow = None
     if merged and ch.get("sync") and ch.get("alert"):
         if sync_ok:
             final = ("success", f"✅ 알람 기준 변경이 dev에 들어갔습니다(값 PR #{ch.get('value_pr')}, 맞추기 PR #{ch['pr']}). "
@@ -625,6 +726,14 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                              "dev 맞추기부터 합니다. 변경 0건")
     elif dns_res:
         final = _dns_final(ch, dns_res)
+        fu = ch.get("followup")
+        if fu and dns_res["outcome"] == "applied":
+            follow = final[1]   # DNS는 반영됨. 마감은 후속 작업 결과(ops_exec_run_status)에서
+            final = None
+        elif fu:
+            why = {"applied_unverified": "실제 반영을 권한 네임서버에서 확인하지 못해",
+                   "noop": "바뀐 레코드가 없어 승인 카드가 없었으므로"}.get(dns_res["outcome"], "DNS가 반영되지 않아")
+            final = (final[0], final[1] + f" · 후속 작업 `{fu['playbook']}` 0회({why} 시작하지 않음)")
     elif merged and ch.get("promote"):
         final = ("success", f"✅ PR #{ch['pr']} 병합 — dev 커밋 {str(ch.get('sha', ''))[:7]}이 main에 들어갔습니다. "
                             "EKS 반영은 6단계(ECR 이미지) 경로")
@@ -647,6 +756,13 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
             waits.clear(d)
             tools._step(d, "ops_github_pr_status", args.get("goal", ""), final[1][:60])
             ledger.settle(d, final[0], final[1])
+        elif follow:
+            if not d.get("exec"):
+                fu = c["followup"]
+                d["exec"] = {"run": None, "playbook": fu["playbook"], "version": None, "requested_kst": ledger.kst(),
+                             "result": None, "followup": True, "dns": follow}
+                waits.start(d, "followup", FOLLOWUP_WAIT_MIN)
+                tools._step(d, "ops_github_pr_status", args.get("goal", ""), f"DNS 반영, 후속 {fu['playbook']} 대기")
         elif dns_wait:
             if (d.get("asking") or {}).get("what") != "approval":
                 waits.start(d, "approval", DNS_APPLY_WAIT_MIN)
@@ -657,12 +773,21 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
         elif view["overall"] == "failed" and (d.get("asking") or {}).get("what") != "revise":
             waits.start(d, "revise", CHECKS_WAIT_MIN)
             tools._step(d, "ops_github_pr_status", args.get("goal", ""), f"검사 거절 {len(view['findings'])}건")
+    if follow and (data.get("exec") or {}).get("followup"):
+        # 이미 후속 대기 중이면(실행 결과 알림에 모델이 이 툴을 다시 부른 경우) 후속 결과를 바로 읽어 마감까지 이어 간다(검토 4)
+        from . import exectools  # 순환 import를 피한다
+        return exectools.status(rid, args.get("goal", ""))
     ledger.update(rid, fn)
     out = dict(request_id=rid, pr=ch["pr"], url=ch.get("url"), checks=view["overall"], required=view["required"],
                findings=view["findings"], cost=view["cost"], merged=merged, closed=closed,
                revisions_used=int(ch.get("revisions", 0)), revisions_left=max(0, left))
     if final:
         out.update(final=final[0], summary=final[1], note="요청이 닫혔다. 결과물은 ops-report가 같은 스레드에 낸다. 🏁 로그 끝 한 줄만 쓸 것(summary를 다시 쓰지 않음)")
+    elif follow:
+        out.update(status="followup_pending", dns=follow,
+                   note="DNS는 반영됐다. 후속 작업은 ops-exec가 병합 커밋의 요청 파일·확인 코드·DNS 반영 기록을 다시 확인한 뒤 ops-run으로 "
+                        "실행한다(Hermes가 부르지 않는다). DNS 결과와 '후속 작업 대기'를 한 줄로 알리고 끝낸다. 결과는 ops-report 이어보기로 "
+                        "받고 그때 ops_exec_run_status로 읽는다")
     elif dns_wait:
         out.update(status="apply_pending",
                    note="DNS 값 PR이 main에 병합됐다. 플랫폼 apply.yml이 plan을 만들고 이 스레드에 승인 카드를 올린다. 승인 기한은 "
@@ -1041,7 +1166,10 @@ TOOLS = [
                  "additionalProperties": {"type": "object", "properties": {
                      "type": {"type": "string", "enum": ["A", "CNAME", "TXT"]}, "value": {"type": "string"},
                      "ttl": {"type": "integer"}}, "required": ["type", "value"]}},
-         "delete": {"type": "array", "items": {"type": "string"}, "description": "지울 레코드 이름"}},
+         "delete": {"type": "array", "items": {"type": "string"}, "description": "지울 레코드 이름"},
+         "then": {"type": "object", "description": "요청자가 DNS 반영 뒤 이어서 할 서버 작업을 말했을 때만. 정해진 후속 작업 playbook만"
+                                                  "(지금은 noop). 예: {\"playbook\": \"noop\"}. 요청자가 말하지 않은 작업·인자를 지어내지 않는다",
+                  "properties": {"playbook": {"type": "string"}, "args": {"type": "object"}}, "required": ["playbook"]}},
         required=("goal",)), open_dns_pr, "🔧"),
     ("ops_github_pr_status", tools._schema(
         "ops_github_pr_status",

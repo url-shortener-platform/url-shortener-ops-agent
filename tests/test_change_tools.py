@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -847,6 +848,9 @@ class DnsToolTest(GhBase):
         self._saved_ex = (self.ex._find_issue, self.ex._comments)
         self.ex._find_issue = lambda rid: {"number": 5}
         self.ex._comments = lambda n: list(self.issue_comments)
+        sw = mock.patch.dict(os.environ, {self.ct.FOLLOWUP_SWITCH: "on"})
+        sw.start()
+        self.addCleanup(sw.stop)
 
     def tearDown(self):
         self.ex._find_issue, self.ex._comments = self._saved_ex
@@ -931,6 +935,176 @@ class DnsToolTest(GhBase):
     def test_result_from_other_author_is_ignored(self):
         r, s = self._result("applied", login="someone")
         self.assertEqual(s.get("status"), "apply_pending", s)
+
+    # ---- 후속 작업(C1·C2, 6단계-1) ----
+    def test_followup_writes_request_file_digest_and_exec_request(self):
+        r = self.open_dns(then={"playbook": "noop"})
+        self.assertTrue(r["ok"], r)
+        pr = self.gh.pulls[r["pr"]]
+        files = self.gh._files(pr["head"]["ref"])
+        path = f"ops/requests/{r['request_id']}.json"
+        spec = json.loads(files[path])
+        self.assertEqual(spec, {"version": 1, "request_id": r["request_id"], "after": "dns-apply", "playbook": "noop",
+                                "args": {}, "until_hours": 24})
+        dg = self.ct.followup_digest(spec)
+        self.assertEqual(r["followup"], {"playbook": "noop", "digest": dg})
+        self.assertIn("### 후속 작업(C1·C2)", pr["body"])
+        self.assertIn(f"`{dg}`", pr["body"])                        # 요구 1: PR 본문에 확인 코드
+        self.assertTrue(pr["body"].rstrip().endswith("병합은 사람이 한다."), pr["body"][-80:])
+        d = self.ledger.load(r["request_id"])
+        self.assertEqual(d["exec_request"], {"playbook": "noop", "args": {}, "origin": "followup",
+                                             "followup_digest": dg, "pr": r["pr"]})
+        self.assertEqual(d["change"]["followup"]["digest"], dg)
+
+    def test_then_off_until_switch_on(self):
+        # 검토 7: 플랫폼(요청서 검사·followup.yml)이 반영되기 전에는 then을 받지 않는다
+        with mock.patch.dict(os.environ, {self.ct.FOLLOWUP_SWITCH: ""}):
+            r = self.open_dns(then={"playbook": "noop"})
+        self.assertEqual(r.get("error"), "rejected", r)
+        self.assertIn("다시 부르지 않는다", r["message"] if "message" in r else json.dumps(r, ensure_ascii=False))
+        self.assertEqual(self.gh.pulls, {})
+
+    def test_digest_golden_value_shared_with_ops_exec(self):
+        # ops-exec tests/test_followup.py와 같은 고정 값(두 저장소가 같은 계산인지)
+        golden = {"version": 1, "request_id": "op-0123abcd", "after": "dns-apply", "playbook": "noop", "args": {}, "until_hours": 24}
+        self.assertEqual(self.ct.followup_digest(golden), "099436f12d6f")
+
+    def test_digest_ignores_key_order_and_spacing(self):
+        a = {"version": 1, "request_id": "op-1", "after": "dns-apply", "playbook": "noop", "args": {}, "until_hours": 24}
+        b = json.loads(json.dumps(dict(reversed(list(a.items()))), indent=4))
+        self.assertEqual(self.ct.followup_digest(a), self.ct.followup_digest(b))
+        self.assertNotEqual(self.ct.followup_digest(a), self.ct.followup_digest(dict(a, playbook="rolling-restart")))
+
+    def test_invented_followup_rejected_before_pr(self):
+        # 요구 6: 모델이 후속 작업을 지어내면(목록 밖 playbook, 정해진 인자와 다른 값, 모르는 키, 자유 문장) PR 0건
+        for then in ({"playbook": "restart-all-db"}, {"playbook": "rolling-restart"},      # 후속 허용 목록 밖
+                     {"playbook": "noop", "args": {"target": "db"}},                       # 정해진 인자와 다름
+                     {"playbook": "noop", "command": "kubectl delete ns"},                 # 모르는 키
+                     "DNS 바꾼 뒤 api 재시작해줘", {"args": {}}):                           # 형식 아님
+            with self.subTest(then=then):
+                r = self.open_dns(then=then)
+                self.assertEqual(r.get("error"), "rejected", r)
+                self.assertEqual({f["rule"] for f in r["findings"]}, {"F1"}, r)
+                self.assertIn("다시 부르지 않는다", json.dumps(r, ensure_ascii=False))   # 검토 5: noop으로 바꿔치기 유도 금지
+        self.assertEqual(self.gh.pulls, {})
+
+    def test_followup_needs_requester_role(self):
+        # noop 후속은 admin만. 요청자가 B(requester만)이면 F2
+        self.context.set_provider(lambda: {"actor": base.B, "chat": base.CHAN, "thread": "1764642222.000222",
+                                           "message": "1764642222.000222", "platform": "slack"})
+        r = self.open_dns(then={"playbook": "noop"})
+        self.assertEqual(r.get("error"), "rejected", r)
+        self.assertEqual([f["rule"] for f in r["findings"]], ["F2"], r)
+        self.assertEqual(self.gh.pulls, {})
+
+    def _followup_result(self, outcome):
+        r = self.open_dns(then={"playbook": "noop"})
+        self.gh.merge(r["pr"])
+        self.issue_comments.append({"user": {"login": EXEC_BOT},
+                                    "body": f"<!-- dns-apply-result:48600000001:{outcome}:0123456789ab -->🌐 DNS apply 끝"})
+        return r, self.call(self.ct.pr_status, pr=r["pr"])
+
+    def test_followup_waits_after_applied_then_settles_with_run_result(self):
+        r, s = self._followup_result("applied")
+        self.assertEqual(s.get("status"), "followup_pending", s)
+        self.assertNotIn("final", s)
+        d = self.ledger.load(r["request_id"])
+        self.assertFalse(d.get("settled"))
+        self.assertEqual((d["exec"]["followup"], d["exec"]["run"]), (True, None))
+        # ops-exec가 아직 ops-run을 부르지 않음 → 대기
+        st = json.loads(self.ex.status(r["request_id"], "g"))
+        self.assertEqual((st["status"], st.get("followup")), ("pending", True), st)
+        # ops-run 접수·성공 → 결과물 한 건에 DNS 결과와 후속 결과
+        self.issue_comments += [{"user": {"login": EXEC_BOT}, "body": "<!-- ops-run-accept:777 -->⏳ 정해진 실행 접수 · run 777"},
+                                {"user": {"login": EXEC_BOT}, "body": "✅ 실행 끝: 성공 · run 777"}]
+        st = json.loads(self.ex.status(r["request_id"], "g"))
+        self.assertEqual((st["status"], st["run"]), ("success", "777"), st)
+        d = self.ledger.load(r["request_id"])
+        self.assertTrue(d["settled"]["summary"].startswith("✅ DNS 레코드 반영"), d["settled"])
+        self.assertIn("→ 후속 작업: ✅ 실행 경로 시험(noop) 완료 — run 777", d["settled"]["summary"])
+
+    def test_followup_zero_when_apply_not_reflected(self):
+        for outcome in ("rejected", "expired", "failed", "applied_unverified", "noop"):   # noop: 승인 카드가 없었다(검토 2)
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                r, s = self._followup_result(outcome)
+                self.assertIn("final", s)
+                self.assertIn("후속 작업 `noop` 0회", s["summary"])
+                self.tearDown()
+
+    def test_direct_exec_refused_on_followup_thread(self):
+        r = self.open_dns(then={"playbook": "noop"})
+        ctx = {"actor": base.A, "chat": base.CHAN, "thread": base.THREAD, "message": base.THREAD, "platform": "slack"}
+        out = json.loads(self.ex.request(r["request_id"], ctx, "noop", "g", self.tools._open))
+        self.assertEqual(out.get("error"), "followup_only", out)
+
+    def test_followup_run_found_from_refusal_too(self):
+        self.assertEqual(self.ex.followup_run([
+            {"user": {"login": EXEC_BOT}, "body": "🚫 정해진 실행 거절: 요청 파일 확인 코드가 다름. 조치 0회 · run 902 · 12-17"},
+            {"user": {"login": "someone"}, "body": "<!-- ops-run-accept:1 -->"}]), "902")   # 사람 글이 뒤에 있어도
+
+    def test_followup_zero_or_expired_marker_settles(self):
+        for body, outcome, word in (
+                (f"<!-- ops-follow:{'a' * 40}:zero -->⛔ 후속 작업 0회: DNS apply가 반영되지 않음(apply skipped) · 병합 커밋 aaaaaaa · 12-17",
+                 "partial", "DNS apply가 반영되지 않음"),
+                (f"<!-- ops-follow-expired:{'a' * 40} -->⌛ 후속 작업 만료: 병합 뒤 24시간 안에 DNS 반영을 확인하지 못함. 후속 작업 0회 · op-1 · 12-17",
+                 "expired", "후속 작업 만료")):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                r, _ = self._followup_result("applied")
+                self.issue_comments.append({"user": {"login": "someone"}, "body": body.replace("⛔", "x")})  # 사람 글은 무시
+                self.assertEqual(json.loads(self.ex.status(r["request_id"], "g"))["status"], "pending")
+                self.issue_comments.append({"user": {"login": EXEC_BOT}, "body": body})
+                st = json.loads(self.ex.status(r["request_id"], "g"))
+                self.assertEqual(st["status"], "not_started", st)
+                d = self.ledger.load(r["request_id"])
+                self.assertEqual(d["settled"]["outcome"], outcome)
+                self.assertIn("후속 작업 `noop` 0회", d["settled"]["summary"])
+                self.assertIn(word, d["settled"]["summary"])
+                self.tearDown()
+
+    def test_pr_status_again_reads_followup_result(self):
+        # 검토 4: 실행 결과 알림에 모델이 pr_status를 다시 불러도 후속 결과로 마감된다
+        r, _ = self._followup_result("applied")
+        self.issue_comments += [{"user": {"login": EXEC_BOT}, "body": "<!-- ops-run-accept:777 -->⏳ 접수 · run 777"},
+                                {"user": {"login": EXEC_BOT}, "body": "✅ 실행 끝: 성공 · run 777"}]
+        s = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual((s.get("status"), s.get("final")), ("success", True), s)
+        self.assertTrue(self.ledger.load(r["request_id"])["settled"])
+
+    def test_exec_status_before_dns_points_to_pr_status(self):
+        r = self.open_dns(then={"playbook": "noop"})
+        st = json.loads(self.ex.status(r["request_id"], "g"))
+        self.assertEqual((st["status"], st["pr"]), ("dns_pending", r["pr"]), st)
+
+    def test_followup_wait_has_own_label_and_text(self):
+        r, _ = self._followup_result("applied")
+        d = self.ledger.load(r["request_id"])
+        self.assertEqual(d["asking"]["what"], "followup")
+        text = self.waits.expired_summary(d["asking"])
+        self.assertIn("DNS 변경은 반영됐고", text)
+        self.assertNotIn("변경 0건", text)
+
+    def test_direct_exec_refused_while_dns_pr_in_progress(self):
+        # 검토 1: then 없이 연 DNS PR 스레드에서 서버 작업을 바로 실행하지 않는다
+        r = self.open_dns()
+        ctx = {"actor": base.A, "chat": base.CHAN, "thread": base.THREAD, "message": base.THREAD, "platform": "slack"}
+        out = json.loads(self.ex.request(r["request_id"], ctx, "noop", "g", self.tools._open))
+        self.assertEqual(out.get("error"), "change_in_progress", out)
+
+    def test_rebuild_keeps_followup_request_file(self):
+        # 검토 2: 충돌로 브랜치를 다시 만들어도 요청 파일이 남는다
+        r = self.open_dns(then={"playbook": "noop"})
+        path = f"ops/requests/{r['request_id']}.json"
+        before = self.gh._files(self.gh.pulls[r["pr"]]["head"]["ref"])[path]
+        self.gh.commit_main("README.md", "main이 앞서 나감\n")
+        out = self.ct.rebuild_branch(r["request_id"], self.ledger.load(r["request_id"])["change"])
+        self.assertTrue(out.get("rebuilt"), out)
+        head = self.head_sha(r["pr"])
+        self.assertEqual(self.gh.commits[head]["parents"], [self.gh.branches["main"]])
+        after = self.gh._files(head)
+        self.assertEqual(after[path], before)
+        self.assertEqual(after["README.md"], "main이 앞서 나감\n")
 
     def _other_thread(self, ts):
         self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": ts,

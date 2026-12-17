@@ -17,7 +17,8 @@ from typing import Any, Dict, Optional
 from . import ledger
 
 LABEL = {"ip_reply": "IP 답글", "clarify": "추가 질문 답", "approval": "승인 클릭",
-         "checks": "PR 검사 판정", "revise": "고친 PR 제출", "merge": "PR 병합"}  # 뒤 셋: 값 변경 PR(2단계-4)
+         "checks": "PR 검사 판정", "revise": "고친 PR 제출", "merge": "PR 병합",  # 뒤 셋: 값 변경 PR(2단계-4)
+         "followup": "후속 작업 결과"}  # DNS 반영 뒤 후속 작업(C1·C2, 6단계-1). ops-exec opsstate.LABELS와 같게
 CLARIFY_TIMEOUT_FALLBACK_S = 540  # hermes/config.yaml agent.clarify_timeout과 같아야 한다(단위 시험으로 확인)
 IDLE_MIN = 15                      # 기다리는 것이 없는데 진행이 멈춘 요청을 닫는 시간
 REQUEST_AGAIN = "채널에 새 메시지로 다시 요청해 주세요"  # 같은 스레드는 같은 요청 번호라 새 메시지가 필요하다
@@ -73,6 +74,9 @@ def expired_summary(asking: Optional[Dict[str, Any]]) -> str:
     if not asking:
         return f"⌛ 시간 초과 — {IDLE_MIN}분 동안 진행이 없어 요청을 닫았습니다. 변경 0건. {REQUEST_AGAIN}."
     label = LABEL.get(asking.get("what", ""), "응답")
+    if asking.get("what") == "followup":   # 앞 작업(DNS)은 이미 반영됐다. "변경 0건"이라고 쓰지 않는다
+        return (f"⌛ 후속 작업 시간 초과 — DNS 변경은 반영됐고, {label}를 {asking.get('limit_min')}분 안에 받지 못해 요청을 닫았습니다"
+                f"(마감 {deadline_kst(asking)} KST). 후속 작업 실행 여부는 ops-exec 요청 기록에서 확인. {REQUEST_AGAIN}.")
     return (f"⌛ 응답 시간 초과 — {label}을 {asking.get('limit_min')}분 안에 받지 못해 요청을 닫았습니다"
             f"(마감 {deadline_kst(asking)} KST). 변경 0건. {REQUEST_AGAIN}.")
 

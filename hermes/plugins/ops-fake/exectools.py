@@ -30,7 +30,8 @@ AUTO_WAIT_MIN = 50
 BOT = "github-actions[bot]"
 # 실제 경로로 실행하는 playbook(ops-exec playbooks/catalog.json에서 켠 것). 나머지는 아직 가짜 경로다.
 PLAYBOOKS: Dict[str, Dict[str, Any]] = {
-    "noop": {"roles": ["admin"], "title": "실행 경로 시험(noop)", "args": {}},
+    # followup: DNS 값 PR의 후속 작업(C1·C2, 6단계-1)으로 쓸 수 있는 것. 지금은 시험용 noop만
+    "noop": {"roles": ["admin"], "title": "실행 경로 시험(noop)", "args": {}, "followup": True},
     # 결정 4 자동 실행(A1, 3단계-4). 같은 대상 60분 2회 상한은 ops-run이 실행 장부로 센다(정본 하나)
     "rolling-restart": {"roles": ["auto_exec"], "title": "api 재시작", "args": {"target": "api"}},
     # A3(3단계-5). dev(ops-lab) DB만. 자동 4종 밖이라 approver·admin만(결정 3). 인자는 툴 입력에서 허용 값만 받는다(build_args)
@@ -127,6 +128,13 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         if people.has_role(opener, "alert"):
             return _err("alert_thread_auto_only", "알람 스레드의 조치는 자동 사슬(대응표)로만 한다. 사람이 조치하려면 "
                                                   "새 메시지로 요청할 것. 실행 0건")
+    if data and (data.get("exec_request") or {}).get("origin") == "followup":
+        return _err("followup_only", "이 요청의 실행은 DNS 반영 뒤 후속 작업으로 정해져 있다. ops-exec가 확인 뒤 부르므로 직접 실행하지 않는다. 실행 0건")
+    if (not auto and data and data.get("kind") not in (None, "exec") and data.get("state") != "settled"
+            and not all(s.get("tool") == "clarify" for s in data.get("steps") or [])):
+        # 값·DNS PR이 진행 중인 스레드에서 바로 실행하면 반영 전에 조치가 돌고 그 요청이 실행 결과로 닫힌다(검토 1)
+        return _err("change_in_progress", "이 스레드는 변경 PR 요청이 진행 중이다. 반영 뒤 서버 작업은 DNS PR의 then(후속 작업)으로만 "
+                                          "붙일 수 있고, 아니면 새 메시지로 따로 요청한다. 실행 0건")
     if data and data.get("exec"):
         ex = data["exec"]
         return _ok(request_id=rid, status="already_requested", run=ex.get("run"),
@@ -309,18 +317,79 @@ def failed_summary(title: str, run: str, why: Optional[str]) -> str:
             f"③ 다시 하려면 새 메시지로 새 요청(같은 요청·Re-run은 실행하지 않음)")
 
 
+FOLLOW_RUN_RE = re.compile(r"ops-run-(?:accept|claim):(\d+)|정해진 실행 거절:[^\n]*?run (\d+)")
+FOLLOW_ZERO_RE = re.compile(r"^<!-- ops-follow:[0-9a-f]{40}:zero -->⛔ 후속 작업 0회: ([^\n]*)")
+FOLLOW_EXPIRED_RE = re.compile(r"^<!-- ops-follow-expired:[0-9a-f]{40} -->(⌛ 후속 작업 만료: [^\n]*)")
+
+
+def followup_stopped(comments: List[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
+    """ops-exec가 후속 작업을 시작하지 않기로 한 기록(github-actions 글, 본문이 표지로 시작). (결과, 이유)."""
+    for c in comments:
+        if (c.get("user") or {}).get("login") != BOT:
+            continue
+        body = c.get("body") or ""
+        m = FOLLOW_ZERO_RE.match(body)
+        if m:
+            return "partial", m.group(1).split(" · 병합 커밋")[0]
+        m = FOLLOW_EXPIRED_RE.match(body)
+        if m:
+            return "expired", m.group(1).split(" · ")[0]
+    return None
+
+
+def followup_run(comments: List[Dict[str, Any]]) -> Optional[str]:
+    """후속 작업(C1·C2)은 ops-exec가 ops-run을 부르므로 Hermes는 run 번호를 모른다. 요청 Issue의 github-actions 댓글에서 찾는다
+    (접수·실행 표시 또는 check 거절). 여러 개면 마지막 것."""
+    run = None
+    for c in comments:
+        if (c.get("user") or {}).get("login") != BOT:
+            continue
+        for m in FOLLOW_RUN_RE.finditer(c.get("body") or ""):
+            run = m.group(1) or m.group(2)
+    return run
+
+
 def _verified(v: Optional[Tuple[str, str]]) -> str:
     return f" · 복구 검증 통과(`{v[1]}`)" if v and v[0] == "통과" else ""
 
 
 def status(rid: str, goal: str) -> str:
     data = ledger.load(rid)
+    if data and not data.get("exec") and (data.get("exec_request") or {}).get("origin") == "followup" \
+            and data.get("state") != "settled":
+        pr = (data.get("change") or {}).get("pr")
+        return _ok(request_id=rid, status="dns_pending", followup=True, pr=pr,
+                   note=f"후속 작업은 DNS 결과 뒤에 시작한다. ops_github_pr_status(pr={pr})로 DNS 결과부터 확인한다")
     if not data or not data.get("exec"):
         return _err("no_exec", "이 스레드에는 정해진 실행 요청이 없음")
     ex = data["exec"]
     if data.get("state") == "settled":
         return _ok(request_id=rid, status=ex.get("result") or (data.get("settled") or {}).get("outcome"),
                    run=ex.get("run"), final=True, note="이미 끝난 요청. 🏁 로그 끝 한 줄만 쓸 것")
+    if not ex.get("run") and ex.get("followup"):
+        issue = _find_issue(rid)
+        comments = _comments(issue["number"]) if issue else []
+        run = followup_run(comments)
+        stopped = None if run else followup_stopped(comments)
+        if stopped:   # ops-exec가 반영 확인에 실패해 후속 작업을 시작하지 않음(0회)
+            outcome, why = stopped
+            summary = f"{ex.get('dns') or 'DNS 반영'} → 후속 작업 `{ex.get('playbook')}` 0회: {why}"
+
+            def stop(d):
+                if d.get("state") == "settled":
+                    return
+                d["exec"]["result"] = "not_started"
+                _step(d, "ops_exec_run_status", goal, f"후속 0회: {why[:40]}")
+                ledger.settle(d, outcome, summary)
+            ledger.update(rid, stop)
+            return _ok(request_id=rid, status="not_started", reason=why, final=True,
+                       note="요청이 닫혔다. 결과물은 ops-report가 게시한다. 🏁 로그 끝 한 줄만 쓸 것")
+        if not run:
+            return _ok(request_id=rid, status="pending", run=None, followup=True,
+                       note="DNS는 반영됐고 후속 작업은 ops-exec가 아직 시작하지 않았다(반영 확인·대기열). 한 줄로 알리고 끝낸다. "
+                            "끝나면 ops-report가 다시 부른다")
+        ledger.update(rid, lambda d: d["exec"].__setitem__("run", run))
+        ex = dict(ex, run=run)
     if not ex.get("run"):
         return _err("no_run", "실행 번호를 모름(호출 응답에 없었음). 사람이 ops-exec Actions에서 확인해야 함")
     issue = _find_issue(rid)
@@ -338,6 +407,8 @@ def status(rid: str, goal: str) -> str:
         "failed": ("failed", failed_summary(pb, ex["run"], why)),
         "rejected": ("rejected", f"🚫 거절: {pb} — {why or '검사에서 멈춤'}"),
     }[state]
+    if ex.get("followup") and ex.get("dns"):   # DNS 결과 뒤 후속 작업(C1·C2): 결과물 한 건에 둘 다
+        summary = f"{ex['dns']} → 후속 작업: {summary}"
 
     def fin(d):
         if d.get("state") == "settled":
