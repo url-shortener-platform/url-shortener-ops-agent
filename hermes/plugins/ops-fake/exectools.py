@@ -294,7 +294,8 @@ def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
 
 def failed_summary(title: str, run: str, why: Optional[str]) -> str:
     """시작 전 확인에서 멈춘 실패(배포 중)는 이유와 조치 0회를 알린다. 복구 검증 실패(5단계-3)는 조치가 끝났지만
-    복구를 확인하지 못했다고 수치와 함께 알린다. 그 밖의 실패는 run 번호만."""
+    복구를 확인하지 못했다고 수치와 함께 알린다. 그 밖의 실패는 다음 할 일을 붙인다(4단계 drift 시험에서 실패 뒤 답이
+    "로그 끝"뿐이던 것, 6단계-0b). 같은 요청 다시 실행·Re-run은 ops-run이 조치하지 않으므로 새 요청으로 안내한다."""
     v = VERIFY_RE.search(why or "")
     if v and v.group(1) != "통과":
         return (f"❌ 실패: {title} — 조치는 끝났지만 복구 검증 {v.group(1)}(`{v.group(2) or '?'}`). "
@@ -303,7 +304,9 @@ def failed_summary(title: str, run: str, why: Optional[str]) -> str:
     if m:
         return (f"❌ 실패: {title} — 배포 중이라 시작하지 않음(`{m.group(1)}`), 조치 0회. "
                 f"배포가 끝난 뒤 새 메시지로 다시 요청 — run {run}")
-    return f"❌ 실패: {title} — run {run}"
+    return (f"❌ 실패: {title} — run {run}. 조치가 중간에 멈춰 대상 상태가 바뀌었을 수 있습니다. "
+            f"다음 할 일: ① ops-exec run {run} 로그에서 멈춘 단계 확인 ② 대상 상태를 사람이 확인 "
+            f"③ 다시 하려면 새 메시지로 새 요청(같은 요청·Re-run은 실행하지 않음)")
 
 
 def _verified(v: Optional[Tuple[str, str]]) -> str:

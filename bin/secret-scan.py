@@ -4,6 +4,8 @@
 두 겹으로 본다:
   ① 알려진 비밀값 대조: ~/.local/share/ops-agent/의 실제 값(.env·hermes.env의 토큰·키·URL, oncall/·grafana-draft/·
      alert-probe/secrets/의 값 파일, github-apps/*/key.pem 본문 줄)이 그대로 들어 있는지. 형식과 상관없이 잡고 오탐이 없다.
+     AWS 계정 ID(6단계 결정 8, 12-17): aws/keep.json의 account와 aws/account-ids(줄마다 12자리)의 값. 12자리는 짧아서
+     앞뒤가 숫자가 아닐 때만 맞춘다(더 긴 숫자 속 우연한 일치 제외). 출력에는 끝 4자리만 보인다.
   ② 형식 검사: Slack·GitHub·Anthropic·OpenAI·AWS·Grafana 토큰, Slack Webhook, Healthchecks 핑 URL, 개인키 머리말.
      시험 픽스처의 가짜 값(1234567·abcdef·xxxxxx·EXAMPLE·dummy·fake 등이 든 값)은 넘긴다.
 IPv4는 보지 않는다(시험 데이터에 일부러 들어 있다). 값은 출력하지 않고 앞 4글자와 길이만 보인다.
@@ -89,15 +91,36 @@ def known_secrets(base: Path = SECRET_DIR) -> Dict[str, str]:
     return out
 
 
+def known_accounts(base: Path = SECRET_DIR) -> List[str]:
+    """AWS 계정 ID 목록(12자리). 값은 밖으로 내보내지 않는다."""
+    ids: List[str] = []
+    p = base / "aws/keep.json"
+    if p.is_file():
+        try:
+            import json
+            ids.append(str(json.loads(p.read_text(encoding="utf-8")).get("account", "")))
+        except ValueError:
+            pass
+    p = base / "aws/account-ids"
+    if p.is_file():
+        ids += [x.split("#", 1)[0].strip() for x in p.read_text(encoding="utf-8").splitlines()]
+    return sorted({i for i in ids if re.fullmatch(r"\d{12}", i)})
+
+
 def shape(v: str) -> str:
     return f"{v[:4]}…({len(v)}자)"
 
 
-def scan_lines(lines: Iterable[Tuple[str, int, str]], secrets: Dict[str, str]) -> List[str]:
+def scan_lines(lines: Iterable[Tuple[str, int, str]], secrets: Dict[str, str],
+               accounts: Iterable[str] = ()) -> List[str]:
     found: List[str] = []
+    acct_rx = [(a, re.compile(rf"(?<!\d){a}(?!\d)")) for a in accounts]
     for path, no, text in lines:
         if ALLOW in text:
             continue
+        for a, rx in acct_rx:
+            if rx.search(text):
+                found.append(f"{path}:{no}  AWS 계정 ID  …{a[-4:]}")
         for value, name in secrets.items():
             if value in text:
                 found.append(f"{path}:{no}  알려진 비밀값  {name}")
@@ -157,13 +180,14 @@ def main(argv: List[str]) -> int:
         print(__doc__.split("사용(저장소 루트):")[1].split("종료 코드")[0].rstrip(), file=sys.stderr)
         return 2
     lines = staged_lines() if argv == ["--staged"] else tree_lines()
-    found = scan_lines(lines, known_secrets())
+    found = scan_lines(lines, known_secrets(), known_accounts())
     if not found:
         return 0
     print("secret-scan: 비밀값으로 보이는 것이 있어 멈춘다(값은 앞 4글자만 보인다).", file=sys.stderr)
     for f in found:
         print("  " + f, file=sys.stderr)
-    print("가짜 시험값이면 그 줄에 'secret-scan: allow'를 적는다. 진짜 값이면 빼고, 이미 밖에 나갔다면 키부터 교체한다.",
+    print("가짜 시험값이면 그 줄에 'secret-scan: allow'를 적는다. 진짜 값이면 빼고, 이미 밖에 나갔다면 키부터 교체한다. "
+          "계정 ID는 문서에 <account-id>로 적고, 스크립트는 실행 때 sts get-caller-identity로 받는다.",
           file=sys.stderr)
     return 1
 

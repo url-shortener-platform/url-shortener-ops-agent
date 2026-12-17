@@ -273,7 +273,10 @@ class ExecTest(base.Base):
         self.assertEqual(state, "failed")
         s = ex.failed_summary("api 재시작", "777", why)
         self.assertIn("배포 중이라 시작하지 않음(`argo-health:Suspended rollout:paused`), 조치 0회", s)
-        self.assertEqual(ex.failed_summary("api 재시작", "778", "실행 끝: 실패(failure)"), "❌ 실패: api 재시작 — run 778")
+        s = ex.failed_summary("api 재시작", "778", "실행 끝: 실패(failure)")
+        self.assertTrue(s.startswith("❌ 실패: api 재시작 — run 778. "), s)
+        self.assertIn("다음 할 일", s)       # 4단계 drift 시험: 실패 뒤 답이 "로그 끝"뿐이던 것(6단계-0b)
+        self.assertIn("새 요청", s)
 
 
     def test_verify_pass_is_in_success_summary(self):

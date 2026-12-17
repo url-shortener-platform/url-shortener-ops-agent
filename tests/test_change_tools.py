@@ -921,6 +921,13 @@ class DnsToolTest(GhBase):
                 self.assertIn(f"PR #{r['pr']} 되돌려줘", s["summary"])
                 self.tearDown()
 
+    def test_failed_gives_next_steps(self):
+        # 4단계 drift 시험: apply 실패 뒤 답이 "로그 끝"뿐이었다(6단계-0b). main 값과 실제 레코드 차이·되돌리기 안내.
+        r, s = self._result("failed")
+        self.assertEqual(s["final"], "failed", s)
+        for want in ("다음 할 일", "apply run 48600000001", f"PR #{r['pr']} 되돌려줘", "status.ops.bidservice.store"):
+            self.assertIn(want, s["summary"])
+
     def test_result_from_other_author_is_ignored(self):
         r, s = self._result("applied", login="someone")
         self.assertEqual(s.get("status"), "apply_pending", s)

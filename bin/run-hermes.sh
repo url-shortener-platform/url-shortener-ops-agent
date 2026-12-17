@@ -38,7 +38,7 @@ if docker network inspect "$LAB" >/dev/null 2>&1 && \
 fi
 # Hermes에는 자기 키만 넘긴다(허용 목록). ops-report·alert-sender 토큰과 GitHub 키는 넘기지 않는다(2단계 1단계, 키 분리).
 # LLM 키는 고른 공급자(.env의 OPS_LLM) 것 하나만 넘긴다(bin/llm_profile.py).
-# LLM 상한(5단계 결정 8, 기본 $10·12-11부터): 플러그인 llmguard가 넘으면 턴을 막고 알람이면 호출한다. 시험 때만 OPS_LLM_CAP_USD로 낮춘다.
+# LLM 상한(5단계 결정 8, 6단계 결정 8: 기본 $10·6단계 시작 12-17부터): 플러그인 llmguard가 넘으면 턴을 막고 알람이면 호출한다. 시험 때만 OPS_LLM_CAP_USD로 낮춘다.
 LLM_KEY="$(python3 "$(dirname "$0")/llm_profile.py" key)"
 HERMES_KEYS="$LLM_KEY SLACK_APP_TOKEN SLACK_BOT_TOKEN SLACK_ALLOW_BOTS SLACK_ALLOWED_USERS SLACK_HOME_CHANNEL"
 ENVF="$BASE/hermes.env"
@@ -75,7 +75,7 @@ fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   --env-file "$ENVF" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \
-  -e OPS_LLM_CAP_USD="${OPS_LLM_CAP_USD:-10}" -e OPS_LLM_SINCE="${OPS_LLM_SINCE:-2026-12-11}" \
+  -e OPS_LLM_CAP_USD="${OPS_LLM_CAP_USD:-10}" -e OPS_LLM_SINCE="${OPS_LLM_SINCE:-2026-12-17}" \
   ${FAULT_ARGS[@]+"${FAULT_ARGS[@]}"} \
   -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" -e HERMES_DISABLE_LAZY_INSTALLS=1 \
   -v "$BASE/hermes-data:/opt/data" \

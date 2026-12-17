@@ -425,7 +425,11 @@ def _dns_final(ch: Dict[str, Any], res: Dict[str, str]) -> Tuple[str, str]:
                                 f"되돌리려면 새 메시지로 `@ops-agent PR #{pr} 되돌려줘`"),
         "refused": ("rejected", f"🚫 DNS plan 검사 거절(레코드 밖 변경이거나 이전에 거절·만료된 값이 남아 있음) — 변경 0건. "
                                 f"apply run {run}에서 이유 확인. 남은 값은 되돌리기 PR로 정리"),
-        "failed": ("failed", f"❌ DNS apply 실패 — 승인 뒤 plan이 카드와 다르거나 apply가 실패했습니다. apply run {run}에서 확인"),
+        "failed": ("failed", f"❌ DNS apply 실패 — 승인 뒤 plan이 카드와 다르거나 apply가 실패했습니다({names}). "
+                             f"main에는 새 값이 남아 실제 레코드와 다를 수 있고, 다음 DNS 변경이 plan에서 막힙니다. "
+                             f"다음 할 일: ① apply run {run}에서 실패 이유 확인 "
+                             f"② 정리: 새 메시지로 `@ops-agent PR #{pr} 되돌려줘`(main을 이전 값으로) "
+                             f"③ 같은 값을 다시 원하면 되돌리기가 끝난 뒤 새 요청으로(같은 run 재실행은 적용하지 않음)"),
     }[res["outcome"]]
 
 

@@ -75,6 +75,33 @@ class KnownSecretTest(unittest.TestCase):
         self.assertNotIn("C0123456789", ss.known_secrets(self.d))
 
 
+class AccountIdTest(unittest.TestCase):
+    """AWS 계정 ID 대조(6단계 결정 8). 값은 조각을 이어 만든다."""
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.a1, self.a2 = "1357" + "2468" + "0975", "8642" + "1357" + "0864"
+        (self.d / "aws").mkdir()
+        (self.d / "aws/keep.json").write_text('{"account": "%s", "keep": {}}' % self.a1)
+        (self.d / "aws/account-ids").write_text(f"{self.a2}  # 옛 계정\n짧은값\n")
+
+    def test_both_sources_loaded(self):
+        self.assertEqual(ss.known_accounts(self.d), sorted([self.a1, self.a2]))
+
+    def test_found_in_arn_and_bucket_but_not_inside_longer_number(self):
+        acc = ss.known_accounts(self.d)
+        out = ss.scan_lines([("a.md", 1, f"arn:aws:iam::{self.a1}:role/x"),
+                             ("b.tf", 2, f"bucket = \"urlshortener-tfstate-{self.a2}-ap-northeast-2\""),
+                             ("c.txt", 3, f"id 9{self.a1}9"),
+                             ("d.md", 4, "<account-id>")], {}, acc)
+        self.assertEqual([o.split("  ")[0] for o in out], ["a.md:1", "b.tf:2"])
+        self.assertTrue(all(self.a1 not in o and self.a2 not in o for o in out))   # 끝 4자리만
+        self.assertIn("…" + self.a1[-4:], out[0])
+
+    def test_missing_files_mean_no_accounts(self):
+        self.assertEqual(ss.known_accounts(self.d / "none"), [])
+
+
 class StagedTest(unittest.TestCase):
     """임시 저장소에서 --staged가 새로 들어가는 줄만 보고 막는지."""
 
