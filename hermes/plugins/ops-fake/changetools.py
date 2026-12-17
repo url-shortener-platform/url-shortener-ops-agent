@@ -891,9 +891,16 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
         cat = load_catalog()
         st, files = ghapp.api("GET", f"/repos/{{repo}}/pulls/{src}/files?per_page=100")
         names = [f["filename"] for f in files or []]
-        if len(names) != 1 or path_findings(cat, names[0], dns=True):
-            return _revert_rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다", names)], goal)
-        file, merge_sha = names[0], pr["merge_commit_sha"]
+        # 후속 작업(C1·C2)이 붙은 DNS PR은 요청 파일도 함께 바꿨다. 되돌리기는 값 파일만 되돌리고 요청 파일은 기록으로 둔다
+        # (followup.yml은 요청 파일이 바뀐 push에서만 돌므로 되돌리기 병합이 후속 작업을 다시 부르지 않는다)
+        req = [n for n in names if re.fullmatch(r"ops/requests/op-[0-9a-f]{8}\.json", n)]
+        values = [n for n in names if n not in req]
+        if (len(values) != 1 or path_findings(cat, values[0], dns=True) or len(req) > 1
+                or (req and (values[0] != DNS_FILE
+                             or not ((pr.get("head") or {}).get("ref") or "").startswith("ops/" + req[0][len("ops/requests/"):-len(".json")] + "-")))):
+            return _revert_rejected(rid, [_f("R4", "source_pr", "카탈로그 값 파일 하나만 바꾼 PR만 되돌린다"
+                                             "(DNS 값 PR의 후속 요청 파일 하나는 함께 있어도 됨)", names)], goal)
+        file, merge_sha = values[0], pr["merge_commit_sha"]
         busy = _dns_reserve(rid) if file == DNS_FILE else []
         if busy:
             return _revert_rejected(rid, busy, goal)

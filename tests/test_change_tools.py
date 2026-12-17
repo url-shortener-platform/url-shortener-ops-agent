@@ -276,6 +276,8 @@ class FakeGitHub:
         m = re.fullmatch(r"pulls/(\d+)/files", p)
         if m:
             pr = self.pulls[int(m.group(1))]
+            if "_files" in pr:
+                return 200, [{"filename": f} for f in pr["_files"]]
             merged = self.commits[pr["merge_commit_sha"]]
             before = self.commits[merged["parents"][0]]["files"]
             return 200, [{"filename": f} for f in merged["files"] if merged["files"][f] != before.get(f)]
@@ -1183,6 +1185,46 @@ class DnsToolTest(GhBase):
         self.assertTrue(r["ok"], r)
         written = json.loads(self.gh._files(self.gh.pulls[r["pr"]]["head"]["ref"])[DNS])
         self.assertNotIn("status", written["dns_records"])
+
+    def test_revert_of_dns_pr_with_followup_request_file(self):
+        """후속 작업이 붙은 DNS PR(값 파일 + ops/requests/<rid>.json)도 되돌린다. 요청 파일은 건드리지 않는다(12-17 실물 PR #126)."""
+        self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": "1764641111.000111",
+                                           "message": "1764641111.000111", "platform": "slack"})
+        first = self.open_dns(then={"playbook": "noop"})
+        self.assertTrue(first["ok"], first)
+        src = first["pr"]
+        self.assertEqual(len(self.gh._files(self.gh.pulls[src]["head"]["ref"])) - len(self.gh._files("main")), 1)
+        self.gh.merge(src)
+        self.issue_comments.append({"user": {"login": EXEC_BOT},
+                                    "body": "<!-- dns-apply-result:48600000001:rejected:0123456789ab -->🌐 끝"})
+        self.assertEqual(self.call(self.ct.pr_status, pr=src)["final"], "rejected")
+        self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": base.THREAD,
+                                           "message": base.THREAD, "platform": "slack"})
+        r = self.call(self.ct.open_revert_pr, source_pr=src)
+        self.assertTrue(r["ok"], r)
+        head = self.gh._files(self.gh.pulls[r["pr"]]["head"]["ref"])
+        self.assertNotIn("status", json.loads(head[DNS])["dns_records"])
+        main = self.gh._files("main")
+        self.assertEqual({k for k in head if head[k] != main.get(k)} | {k for k in main if k not in head}, {DNS})
+
+    def test_revert_refuses_request_file_with_non_dns_value_or_two_requests(self):
+        """요청 파일과 함께 있어도 되는 값 파일은 DNS 하나뿐이고, 요청 파일은 하나까지."""
+        src = 777
+        for i, files in enumerate(([DNS, "ops/requests/op-0123abcd.json", "ops/requests/op-0123abce.json"],
+                                   [TF, "ops/requests/op-0123abcd.json"],
+                                   ["ops/requests/op-0123abcd.json"],
+                                   [DNS, "ops/requests/op-0123abcd.json", "README.md"],
+                                   [DNS, "ops/requests/x/op-0123abcd.json"],
+                                   [DNS, "ops/requests/op-0123ABCD.json"],
+                                   [DNS, "ops/requests/op-0123abce.json"])):   # 요청 번호가 원래 PR 브랜치(ops/op-0123abcd-)와 다름
+            with self.subTest(files=files):
+                self._other_thread(f"176464{i}000.000001")
+                self.gh.pulls[src] = {"number": src, "merged": True, "base": {"ref": "main"},
+                                      "user": {"login": BOT}, "merge_commit_sha": "x" * 40,
+                                      "head": {"ref": "ops/op-0123abcd-1797509560"}, "_files": files}
+                r = self.call(self.ct.open_revert_pr, source_pr=src)
+                self.assertEqual(r.get("error"), "rejected", r)
+                self.assertIn("후속 요청 파일 하나는 함께", json.dumps(r, ensure_ascii=False))
 
 
 class VendoredCatalogTest(unittest.TestCase):
