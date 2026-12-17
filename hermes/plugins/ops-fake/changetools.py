@@ -42,7 +42,7 @@ DNS_ZONE = "ops.bidservice.store"
 # 결과는 ops-exec가 요청 Issue에 남기고 이어보기로 부른다. 그동안 요청이 15분 무진행으로 닫히지 않게 기다림을 적는다.
 DNS_APPLY_WAIT_MIN = 45
 # 후속 작업(C1·C2, 6단계-1). DNS 값 PR에 ops/requests/<요청 번호>.json을 함께 넣는다. 병합 push가 apply.yml과 followup.yml을
-# 같은 SHA로 시작하고, apply가 실제로 반영되면(applied·noop) ops-exec가 검사 뒤 ops-run으로 이어 실행한다.
+# 같은 SHA로 시작하고, apply가 실제로 반영되면(applied만) ops-exec가 검사 뒤 ops-run으로 이어 실행한다.
 # 승인은 DNS 화면 승인 클릭이 겸한다(카드에 후속 작업과 확인 코드를 보인다). 확인 코드 = 정규화 JSON의 sha256 앞 12자리.
 # ops-exec(opsrun.followup_digest)와 같은 계산이다. 이 파일과 장부(exec_request)의 확인 코드가 다르면 ops-run이 거절한다.
 FOLLOWUP_DIR = "ops/requests"
@@ -248,7 +248,7 @@ def followup_spec(rid: str, then: Any, requester: Optional[str]) -> Tuple[Option
 def followup_body(spec: Dict[str, Any], dg: str) -> List[str]:
     return ["", "### 후속 작업(C1·C2)", "",
             "병합 push가 DNS apply와 후속 작업 대기(followup.yml)를 같은 커밋으로 시작한다. DNS apply가 화면 승인 뒤 실제로 반영되면"
-            "(applied·noop) ops-exec가 다시 검사하고 이어서 실행한다. apply가 거절·만료·실패하거나 반영을 확인하지 못하면 0회.", "",
+            "(applied) ops-exec가 다시 검사하고 이어서 실행한다. apply가 거절·만료·실패하거나, 바뀐 레코드가 없거나(noop), 반영을 확인하지 못하면 0회.", "",
             "| playbook | 인자 | 기한 | 확인 코드 |", "|---|---|---|---|",
             f"| `{spec['playbook']}` | `{json.dumps(spec['args'], ensure_ascii=False)}` | 병합 뒤 {spec['until_hours']}시간 | `{dg}` |", "",
             f"요청 파일 `{FOLLOWUP_DIR}/{spec['request_id']}.json`. DNS 승인 카드의 후속 작업 확인 코드가 이 값과 같은지 보고 승인한다."]
