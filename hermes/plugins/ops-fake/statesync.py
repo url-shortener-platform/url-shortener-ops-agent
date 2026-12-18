@@ -55,8 +55,14 @@ def snapshot(d: Dict[str, Any]) -> Dict[str, Any]:
     """Issue에 둘 칸만 고른다. 값은 장부 그대로이며 IP·비밀값은 장부에도 없다(그래도 IPv4 모양이면 뺀다)."""
     keep = ("id", "version", "kind", "state", "chat_id", "thread_ts", "created_at", "created_kst", "updated_at",
             "settled", "asking", "sg_applied", "run", "exec_request", "exec")
+    # 접근 요청(6단계-2c-3): ops-exec ops-access가 읽는 칸은 access_request {minutes, ip_ts}뿐이다(IP 값이 아니라 글 위치)
     st: Dict[str, Any] = {k: d[k] for k in keep if k in d}
     st["requester_key"] = _person_key(d.get("requester"))
+    req = d.get("access_request")
+    if isinstance(req, dict):
+        st["access_request"] = {k: req.get(k) for k in ("minutes", "ip_ts")}
+    if isinstance(d.get("access"), dict):
+        st["access"] = {k: d["access"].get(k) for k in ("run", "minutes", "requested_kst", "result")}
     st["steps"] = [{k: s.get(k) for k in ("kst", "tool", "goal", "outcome")} for s in (d.get("steps") or [])[-40:]]
     ch = d.get("change")
     if ch:

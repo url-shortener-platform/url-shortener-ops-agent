@@ -1,7 +1,7 @@
 """ops-fake: 첫 시연용 가짜 운영 툴 6개와 안전 훅."""
 from __future__ import annotations
 
-from . import autochain, changetools, draftboard, hooks, instance, llmguard, logmask, oncalltools, readtools, statesync, tools, waits
+from . import accesstools, autochain, changetools, draftboard, hooks, instance, llmguard, logmask, oncalltools, readtools, statesync, tools, waits
 
 
 def register(ctx) -> None:
@@ -36,6 +36,10 @@ def register(ctx) -> None:
                           description=schema["description"], emoji=emoji)
     # 자동 사슬(5단계-4, 설계 P7·I3·결정 6): 알람 봇 스레드의 활성 알람을 고정 대응표로만 조치. 시작 알림 뒤에만 ops-run
     for name, schema, handler, emoji in autochain.TOOLS:
+        ctx.register_tool(name=name, toolset="ops-change", schema=schema, handler=handler,
+                          description=schema["description"], emoji=emoji)
+    # prod DB 접근(6단계-2c-3, 설계 C4·T2): ops-exec ops-access → 화면 승인 → bastion SSH 터널. IP는 툴이 Slack 원문에서 위치만 찾는다
+    for name, schema, handler, emoji in accesstools.TOOLS:
         ctx.register_tool(name=name, toolset="ops-change", schema=schema, handler=handler,
                           description=schema["description"], emoji=emoji)
     # 요청 상태 Issue로 장부 사본 보내기(2단계-5). hermes-exec 키가 연결돼 있을 때만 켜진다

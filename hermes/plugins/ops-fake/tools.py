@@ -20,6 +20,15 @@ PLAN_S = 10               # 병합 뒤 plan까지
 APPLY_S = 10              # 승인 뒤 apply 완료까지
 AUTO_ACTIONS = {"register-access-ip"}  # 결정 4의 자동 실행 4종 중 가짜 경로에 남은 것(api 재시작은 3단계-4부터 실제 경로 exectools)
 ALIAS = "home-mac"
+# 옛 시연용 가짜 prod DB 접근 경로(IP 등록·tfvars PR·승인·계정이 모두 가짜). 실제 경로(accesstools, 6단계-2c-3)가 생겨
+# 실제 Hermes에서는 막는다: 모델이 옛 툴을 부르면 "발급 완료" 같은 거짓 결과가 나갈 수 있어서. 단위 시험·시연만 켠다
+FAKE_ACCESS_ENV = "OPS_FAKE_ACCESS"
+
+
+def fake_access_retired() -> Optional[str]:
+    if os.environ.get(FAKE_ACCESS_ENV) == "1":
+        return None
+    return _err("retired", "옛 시연용 가짜 접근 경로는 쓰지 않는다. prod DB 접근은 ops_access_request로 요청한다(실제 경로). 변경 0건")
 
 
 # ---------- 공통 ----------
@@ -120,6 +129,11 @@ def aws_get_service(args: Dict[str, Any], **_kw: Any) -> str:
     infra_on = sc.get("infra", "on") == "on"
     rid, ctx, err = _rid(args)
     data = None
+    if kind == "change" or target in ("prod-bastion-sg", "rds"):
+        # 접근 규칙·RDS 조회도 가짜 시나리오 값이라, 실제 접근이 열려 있는 동안 "규칙 없음"으로 답할 수 있다(검토 L4)
+        retired = fake_access_retired()
+        if retired:
+            return retired
     if kind == "change":
         if err:
             return err
@@ -168,6 +182,9 @@ def run_playbook(args: Dict[str, Any], **_kw: Any) -> str:
         return err
     if exectools.is_real(pb, args):  # 정해진 실행 경로(ops-exec ops-run.yml, 3단계-3~)
         return exectools.request(rid, ctx, pb, goal, _open, args)
+    retired = fake_access_retired()
+    if retired:
+        return retired
     data = ledger.load(rid)
     if not data:
         return _err("no_request", "이 스레드에 열린 요청이 없음. 먼저 ops_aws_get_service(kind=change)로 요청을 열 것")
@@ -245,6 +262,9 @@ def exec_run_status(args: Dict[str, Any], **_kw: Any) -> str:
 
 # ---------- 3. ops_github_open_tfvars_pr ----------
 def open_tfvars_pr(args: Dict[str, Any], **_kw: Any) -> str:
+    retired = fake_access_retired()
+    if retired:
+        return retired
     rid, ctx, err = _rid(args)
     if err:
         return err
@@ -270,6 +290,9 @@ def open_tfvars_pr(args: Dict[str, Any], **_kw: Any) -> str:
 
 # ---------- 4. ops_github_get_pr_status ----------
 def get_pr_status(args: Dict[str, Any], **_kw: Any) -> str:
+    retired = fake_access_retired()
+    if retired:
+        return retired
     rid, ctx, err = _rid(args)
     if err:
         return err
@@ -288,6 +311,9 @@ def get_pr_status(args: Dict[str, Any], **_kw: Any) -> str:
 
 # ---------- 5. ops_github_get_workflow_run ----------
 def get_workflow_run(args: Dict[str, Any], **_kw: Any) -> str:
+    retired = fake_access_retired()
+    if retired:
+        return retired
     rid, ctx, err = _rid(args)
     if err:
         return err
@@ -408,12 +434,9 @@ def cancel_request(args: Dict[str, Any], **_kw: Any) -> str:
     if actor != data.get("requester") and not people.has_role(actor, "admin"):
         return _err("not_requester", "요청자 본인이나 관리자만 취소할 수 있다")
 
-    if data.get("exec_request"):  # 정해진 실행을 이미 보냈다(3단계-6 시험에서 발견: 취소로 닫았는데 run이 실행됨)
-        run = (data.get("exec") or {}).get("run")
-        return _err("exec_dispatched",
-                    f"정해진 실행이 이미 접수됨{f'(run {run})' if run else ''}. 에이전트는 실행을 멈출 수 없고, 이 요청을 취소로 닫지 않는다. "
-                    "멈추려면 관리자가 ops-exec 정지 표시(OPS_EXEC_STOP)를 켜야 한다(조치 직전 검사에서 멈춤). "
-                    "결과는 끝나면 이 스레드에 올라온다", run=run)
+    dispatched = _dispatched_err(data)
+    if dispatched:
+        return dispatched
 
     closed_pr = None
     if data.get("change"):  # 값 변경 PR 요청(2단계-4): 이 요청이 연 PR이 열려 있으면 닫는다
@@ -421,6 +444,9 @@ def cancel_request(args: Dict[str, Any], **_kw: Any) -> str:
         closed_pr = changetools.close_for_cancel(data)
 
     def fn(d):
+        # 잠금 안에서 다시 본다: 읽은 뒤 다른 턴이 실행·접근을 접수했거나 닫았으면 취소로 닫지 않는다(6-2c-3 재검토)
+        if d.get("state") == "settled" or _dispatched_err(d):
+            return None
         changes = _changes(d)
         if closed_pr:
             changes.append(f"PR #{closed_pr} 닫음(병합 안 됨)")
@@ -431,9 +457,29 @@ def cancel_request(args: Dict[str, Any], **_kw: Any) -> str:
         ledger.settle(d, "cancelled", f"🛑 취소됨 — 요청자가 멈추라고 해서 닫았습니다. {tail}.")
         return changes
     changes = ledger.update(rid, fn)
+    if changes is None:
+        cur = ledger.load(rid) or {}
+        return _dispatched_err(cur) or _err("settled", "이미 끝난 요청", outcome=(cur.get("settled") or {}).get("outcome"))
     return _ok(request_id=rid, status="cancelled", changed=len(changes), changes=changes,
                note="결과물은 ops-report가 게시한다. summary 한 줄과 🏁 로그 끝만 쓸 것",
                summary=ledger.load(rid)["settled"]["summary"])
+
+
+def _dispatched_err(data: Dict[str, Any]) -> Optional[str]:
+    """ops-exec에 이미 보낸 요청이면 취소 거절 오류. 에이전트는 접수된 run을 멈출 수 없다."""
+    if data.get("exec_request"):  # 정해진 실행을 이미 보냈다(3단계-6 시험에서 발견: 취소로 닫았는데 run이 실행됨)
+        run = (data.get("exec") or {}).get("run")
+        return _err("exec_dispatched",
+                    f"정해진 실행이 이미 접수됨{f'(run {run})' if run else ''}. 에이전트는 실행을 멈출 수 없고, 이 요청을 취소로 닫지 않는다. "
+                    "멈추려면 관리자가 ops-exec 정지 표시(OPS_EXEC_STOP)를 켜야 한다(조치 직전 검사에서 멈춤). "
+                    "결과는 끝나면 이 스레드에 올라온다", run=run)
+    if data.get("access_request"):  # 접근 요청을 ops-exec에 보냈다(6단계-2c-3). 승인 대기 run은 에이전트가 멈출 수 없다
+        run = (data.get("access") or {}).get("run")
+        return _err("access_dispatched",
+                    f"접근 요청이 이미 ops-exec에 접수됨{f'(run {run})' if run else ''}. 에이전트는 멈출 수 없고, 이 요청을 취소로 닫지 않는다. "
+                    "승인 전이면 승인자가 승인 카드의 GitHub 화면에서 거절(Reject)하면 부여 0회로 끝나고, 30분 안에 승인이 없어도 부여 0회로 끝난다. "
+                    "이미 열렸으면 승인한 시간이 지나면 자동으로 닫힌다. 결과는 이 스레드에 올라온다", run=run)
+    return None
 
 
 def _schema(name: str, description: str, props: Dict[str, Any], required=("goal",)) -> Dict[str, Any]:

@@ -52,6 +52,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="ops-fake-test-")
         os.environ["OPS_FAKE_HOME"] = self.tmp
+        os.environ["OPS_FAKE_ACCESS"] = "1"  # 옛 시연용 가짜 접근 경로(실제 Hermes에서는 막힘, tools.fake_access_retired)
         # 감사 기록기(별도 프로세스 대신 같은 프로세스의 스레드). 플러그인은 주소로만 보낸다.
         self.audit_file = Path(self.tmp) / "audit.jsonl"
         self.sink = None
@@ -91,6 +92,7 @@ class Base(unittest.TestCase):
         self.stop_sink()
         shutil.rmtree(self.tmp, ignore_errors=True)
         os.environ.pop("OPS_FAKE_HOME", None)
+        os.environ.pop("OPS_FAKE_ACCESS", None)
         os.environ.pop("OPS_AUDIT_SINK", None)
 
     def start_sink(self):
@@ -812,14 +814,15 @@ class RegisterTest(Base):
         self.assertEqual(lang, "ko")
         self.assertEqual(sorted(msgs), ["gateway.clarify.expired", "gateway.clarify.skip_hint",
                                         "platform.slack.clarify.expired"])
-        self.assertEqual(len(calls["tools"]), 24)  # 4단계-4: ops_github_open_dns_pr, 5단계-2: ops_page_oncall, 5단계-4: ops_auto_chain, 5단계-6: ops_prom_targets
+        self.assertEqual(len(calls["tools"]), 26)  # 4단계-4: ops_github_open_dns_pr, 5단계-2: ops_page_oncall, 5단계-4: ops_auto_chain, 5단계-6: ops_prom_targets, 6단계-2c-3: 접근 2개
         from collections import Counter
-        self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 8, "ops-read": 7, "ops-change": 9}))
+        self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 8, "ops-read": 7, "ops-change": 11}))
         self.assertEqual(sorted(calls["hooks"]),
                          ["api_request_error", "post_api_request", "post_llm_call", "post_tool_call", "pre_api_request",
                           "pre_gateway_dispatch", "pre_llm_call", "pre_tool_call", "transform_llm_output"])  # 5단계-8: LLM 훅 5개
         for _n, schema, _h, _e in (self.tools.TOOLS + sys.modules["ops_fake_under_test.readtools"].TOOLS
-                                    + sys.modules["ops_fake_under_test.changetools"].TOOLS):
+                                    + sys.modules["ops_fake_under_test.changetools"].TOOLS
+                                    + sys.modules["ops_fake_under_test.accesstools"].TOOLS):
             props = schema["parameters"]["properties"]
             for bad in ("query", "text", "command", "path", "name", "prompt", "code"):
                 self.assertNotIn(bad, props, "미리보기가 goal보다 먼저 이 인자를 보여 줌")

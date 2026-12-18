@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -211,7 +212,17 @@ def _find_issue(rid: str) -> Optional[Dict[str, Any]]:
         if code != 200 or not items:
             break
         found += [it for it in items if it.get("title") == title and "pull_request" not in it]
-    return max(found, key=lambda it: it.get("number") or 0) if found else None
+    # 같은 요청 Issue가 둘이면(12-07 op-7e2255b1) ops-state·ops-exec와 같은 것을 고른다:
+    # 본문 상태 버전이 가장 높은 것, 같으면 먼저 만든 것(opsstate.newest). 번호만 보면 닫힌 중복을 읽을 수 있다
+    return max(found, key=lambda it: (_issue_version(it), -int(it.get("number") or 0))) if found else None
+
+
+def _issue_version(issue: Dict[str, Any]) -> int:
+    m = re.search(r"<!-- ops-state:([A-Za-z0-9+/=]+) -->", issue.get("body") or "")
+    try:
+        return int((json.loads(base64.b64decode(m.group(1)).decode()) if m else {}).get("version") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return 0
 
 
 def _comments(number: int) -> List[Dict[str, Any]]:

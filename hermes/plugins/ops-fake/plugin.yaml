@@ -12,6 +12,7 @@ description: >
   승격 PR 툴(ops-change, 2단계-8-3): Argo CD가 dev에서 검증한 커밋을 그대로 main으로 올리는 PR을 연다.
   Grafana 초안 툴(ops-change, 2단계-8-5): ops-draft 폴더에만 쓰는 키로 초안 대시보드를 만든다(실제 minikube Grafana).
   비상 호출 툴(ops-change, 5단계-2): Grafana IRM 통합 하나로 사람 휴대폰을 부른다(알람 스레드·관리자만).
+  prod DB 접근 툴 2개(ops-change, 6단계-2c-3): ops-exec ops-access로 화면 승인 뒤 bastion SSH 터널을 연다(IP는 Slack 원문에서 위치만).
 author: ops-agent
 kind: standalone
 provides_tools:
@@ -37,6 +38,8 @@ provides_tools:
   - ops_github_open_promotion_pr
   - ops_grafana_draft_dashboard
   - ops_page_oncall
+  - ops_access_request
+  - ops_access_status
 provides_hooks:
   - pre_tool_call
   - post_tool_call

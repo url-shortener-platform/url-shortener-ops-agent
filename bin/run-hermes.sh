@@ -73,11 +73,13 @@ if [ "${OPS_LLM_FAULT:-}" = "badkey" ]; then
   FAULT_ARGS+=(-e "$LLM_KEY=invalid-test-key-5-8")
   echo "⚠️ 시험 모드: $LLM_KEY 를 틀린 값으로 띄움(OPS_LLM_FAULT=badkey)" >&2
 fi
+# OPS_FAKE_ACCESS=0 고정(6-2c-3): .env에 1이 남아도 옛 시연용 가짜 prod 접근 경로(거짓 "발급 완료")가 다시 켜지지 않게.
+# -e 값이 --env-file 값보다 이긴다(로컬 컨테이너로 확인)
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   --env-file "$ENVF" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \
   -e OPS_LLM_CAP_USD="${OPS_LLM_CAP_USD:-10}" -e OPS_LLM_SINCE="${OPS_LLM_SINCE:-2026-12-17}" \
-  -e OPS_FOLLOWUP="${OPS_FOLLOWUP:-on}" \
+  -e OPS_FOLLOWUP="${OPS_FOLLOWUP:-on}" -e OPS_FAKE_ACCESS=0 \
   ${FAULT_ARGS[@]+"${FAULT_ARGS[@]}"} \
   -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" -e HERMES_DISABLE_LAZY_INSTALLS=1 \
   -v "$BASE/hermes-data:/opt/data" \
