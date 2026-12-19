@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from . import audit, context, guard, instance, ledger, llmguard, logmask, people, waits
+from . import audit, context, guard, instance, ledger, llmguard, logmask, people, slackread, waits
 
 BLOCK_IP = ("차단: 툴 인자에 IP 주소가 들어 있습니다. IP는 툴이 요청자 원문에서 직접 읽으므로 "
             "인자에서 빼고 다시 부르세요.")
@@ -162,14 +162,30 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
         uid = str(getattr(source, "user_id", None) or "")
         if not uid:
             return {"action": "skip", "reason": "ops-fake: 보낸 사람 ID 없음(Webhook 등)"}
-        if people.find(uid) is None:
+        who = people.find(uid)
+        if who is None:
             return {"action": "skip", "reason": f"ops-fake: 신원 대응표에 없는 발신자 {uid}"}
+        # 스레드 이전 글(Hermes가 모델 맥락으로 붙이는 channel_context)에서 ops-report가 올린 DB 접근 결과물의
+        # 접속 안내 줄을 뺀다(6단계-2e-3 후속). 사람 글은 그대로. 대화 저장보다 먼저라 세션 기록에도 남지 않는다.
+        # rewrite는 text만 바꾸므로 같은 이벤트의 칸을 직접 고친다(rewrite의 dataclasses.replace도 이 값을 옮긴다).
+        cc = getattr(event, "channel_context", None)
+        if isinstance(cc, str) and cc:
+            try:
+                scrubbed = slackread.scrub_event_context(cc, str(getattr(source, "chat_id", None) or ""),
+                                                         str(getattr(source, "thread_id", None) or ""))
+            except Exception as e:  # 거르기 실패: 맥락만 가리고 이번 글은 그대로 넘긴다(글을 조용히 버리지 않게)
+                scrubbed = f"[스레드 이전 글 가림: 거르기 실패({type(e).__name__})]\n\n"
+            if scrubbed != cc:
+                event.channel_context = scrubbed
         # 입구에서 IPv4·비밀값을 가린다(12-03 발견: Hermes 세션 DB·검색 색인·수신 기록·제목에 원문이 남음).
         # rewrite는 대화 저장보다 먼저 적용된다(v0.23.5 gateway/run_inbound_hooks.py). IP 등록 툴은
         # Slack 원문을 직접 읽으므로(slackread) 모델에게 가린 글을 줘도 기능은 그대로다.
         text = getattr(event, "text", None)
         if isinstance(text, str) and text:
-            masked = guard.mask(text)
+            masked = text
+            if who.get("kind") == "bot" or "reporter" in (who.get("roles") or []):
+                masked = slackread.strip_guide_text(masked)  # 봇이 Hermes를 불러 올린 글(이어보기 등)에 안내가 섞여도
+            masked = guard.mask(masked)
             if masked != text:
                 return {"action": "rewrite", "text": masked}
         return None
