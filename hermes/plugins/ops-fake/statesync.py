@@ -32,7 +32,9 @@ MAX_INPUT = 60_000      # workflow_dispatch 입력 합계 상한(65,535자) 아�
 RETRY_S = (5, 15, 60)   # 실패하면 이 간격으로 다시, 그 뒤는 주기 훑기(RESCAN_S)가 맡는다
 RESCAN_S = 60
 REMOTE_TTL_S = 20
-IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+# 루프백 127.0.0.1 하나만 뺀다: DB 접속 안내의 psql hostaddr(터널 로컬 끝, 6-2e-3)이고 요청자 IP는 공인 /32만 받으므로
+# 이 값일 수 없다. ops-exec opsstate.SNAPSHOT_IPV4_RE(사본 검사)와 같은 식이다
+IPV4 = re.compile(r"\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b")
 
 _lock = threading.Condition()
 _pending: Dict[str, float] = {}   # 요청 번호 → 보낼 수 있는 가장 이른 시각

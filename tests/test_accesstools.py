@@ -24,6 +24,20 @@ KEY = "ssh-ed25519 " + base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x0
 BASTION = "ec2-3-34-10-20.ap-northeast-2.compute.amazonaws.com"
 REPLICA = "url-shortener-db-replica.c1abcd2efgh3.ap-northeast-2.rds.amazonaws.com"
 PRIMARY = "url-shortener-db.c1abcd2efgh3.ap-northeast-2.rds.amazonaws.com"
+DBNAME = "urlshortener"
+# ops-exec tests/test_access.py와 같은 값·같은 안내 글자(두 저장소의 안내가 어긋나면 양쪽에서 깨진다). 지문은 ssh-keygen -lf로 확인
+HOSTKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/"
+HOSTKEY_FP = "SHA256:LVC7PY6ur9Dk+WVIYQsgEU2uvTXAor8XoYLl+ZmNyRo"
+OPTS = ("-o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/op-0000aaaa.known_hosts -o GlobalKnownHostsFile=/dev/null "
+        "-o HostKeyAlgorithms=ssh-ed25519")
+GUIDE = [
+    f"① 호스트 키 고정(지문 `{HOSTKEY_FP}`): `printf '%s\\n' '{BASTION} {HOSTKEY}' > ~/.ssh/op-0000aaaa.known_hosts`",
+    f"② 터널(열어 둠): `ssh -N -o ExitOnForwardFailure=yes -L 5432:{REPLICA}:5432 {OPTS} op-0000aaaa@{BASTION}`",
+    f"③ 접속(토큰은 15분, 새 접속마다 다시 받음): `PGPASSWORD=\"$(ssh -T {OPTS} op-0000aaaa@{BASTION})\" psql \"host={REPLICA} "
+    f"hostaddr=127.0.0.1 port=5432 sslmode=verify-full sslrootcert=rds-ca-ap-northeast-2.pem dbname={DBNAME} user=op_0000aaaa\"`",
+    f"범위: 읽기 복제본 `{REPLICA}` · 전체 읽기(쓰기 불가) · DB 사용자 `op_0000aaaa` · 만료 12-18 23:00 KST"
+    " · CA 묶음은 플랫폼 저장소 `ops/access/rds-ca-ap-northeast-2.pem`",
+]
 
 
 class FakeExec:
@@ -395,7 +409,8 @@ class RequestTest(AccessTest):
 class StatusTest(AccessTest):
     def result(self, run="4242", **rec):
         body = {"run": run, "gate": "777", "outcome": "granted", "rule_id": "sgr-0abc", "expires": "2026-12-19T05:00:00Z",
-                "bastion": BASTION, "db": {"primary": PRIMARY, "replica": REPLICA}}
+                "bastion": BASTION, "db": {"replica": REPLICA}, "dbname": DBNAME, "db_user": "op_" + self.rid()[3:],
+                "hostkey": HOSTKEY, "hostkey_fp": HOSTKEY_FP}
         body.update(rec)
         return f"<!-- ops-access-result:{json.dumps(body, separators=(',', ':'))} -->✅ 부여 확인 · run {run} · 12-19 12:00:00 KST"
 
@@ -410,21 +425,70 @@ class StatusTest(AccessTest):
         self.assertEqual(self.call("ops_access_status", goal="2/2")["status"], "granting")
         self.assertNotEqual(self.ledger.load(self.rid())["state"], "settled")
 
-    def test_granted_summary_has_tunnel_guide_without_ip(self):
+    def test_guide_matches_ops_exec(self):
+        g = self.at.guide_values("op-0000aaaa", {"bastion": BASTION, "db": {"replica": REPLICA}, "dbname": DBNAME,
+                                                 "db_user": "op_0000aaaa", "hostkey": HOSTKEY, "hostkey_fp": HOSTKEY_FP})
+        self.assertEqual(self.at.guide_lines("op-0000aaaa", g, "2026-12-18T14:00:00Z"), GUIDE)
+
+    def test_granted_summary_has_guide_without_ip(self):
         self.dispatched()
         self.fake.comments.append(c(self.result()))
         r = self.call("ops_access_status", goal="2/2")
         self.assertEqual((r["status"], r["final"]), ("granted", True))
         d = self.ledger.load(self.rid())
         s = d["settled"]["summary"]
+        rid, user = self.rid(), "op_" + self.rid()[3:]
         self.assertEqual(d["settled"]["outcome"], "success")
-        self.assertIn(f"ssh -N -L 5432:{REPLICA}:5432 {self.rid()}@{BASTION}", s)
-        self.assertIn("만료 14:00 KST(120분)", s)
-        self.assertIn(PRIMARY, s)
-        self.assertIsNone(re.search(base.IP_RE_TEXT, s))
-        # 사본도 IP 가림에 걸리지 않고 그대로 간다
+        lines = s.split("\n")
+        self.assertEqual(len(lines), 5)
+        self.assertIn(f"✅ {self.at.TITLE} 열림: 요청 `{rid}` · DB 사용자 `{user}` · 만료 14:00 KST(120분)", lines[0])
+        self.assertIn(f"'{BASTION} {HOSTKEY}' > ~/.ssh/{rid}.known_hosts", lines[1])
+        self.assertIn(HOSTKEY_FP, lines[1])
+        self.assertIn(f"ssh -N -o ExitOnForwardFailure=yes -L 5432:{REPLICA}:5432 -o StrictHostKeyChecking=yes "
+                      f"-o UserKnownHostsFile=~/.ssh/{rid}.known_hosts -o GlobalKnownHostsFile=/dev/null "
+                      f"-o HostKeyAlgorithms=ssh-ed25519 {rid}@{BASTION}", lines[2])
+        self.assertIn(f"ssh -T -o StrictHostKeyChecking=yes", lines[3])
+        self.assertIn(f"host={REPLICA} hostaddr=127.0.0.1 port=5432 sslmode=verify-full sslrootcert=rds-ca-ap-northeast-2.pem "
+                      f"dbname={DBNAME} user={user}", lines[3])
+        self.assertIn("전체 읽기(쓰기 불가)", lines[4])
+        self.assertNotIn(PRIMARY, s)
+        self.assertEqual(s.lower().count("password="), 1)   # PGPASSWORD="$(ssh -T …)"뿐(토큰 값은 글에 없다)
+        self.assertIn('PGPASSWORD="$(ssh -T ', s)
+        # IPv4 모양은 터널 로컬 끝 하나뿐이고, 사본도 가림 없이 그대로 간다(ops-exec 사본 검사도 이것만 뺀다)
+        self.assertEqual(re.findall(base.IP_RE_TEXT, s), ["127.0.0.1"])
         snap = self.ss.snapshot(d)
         self.assertEqual(snap["settled"]["summary"], s)
+        # 안내 글·호스트 키는 툴 결과(모델로 가는 값)에 넣지 않는다
+        raw = json.dumps(r, ensure_ascii=False)
+        for secretish in (HOSTKEY, HOSTKEY_FP, BASTION, REPLICA, "ssh ", "psql"):
+            self.assertNotIn(secretish, raw)
+
+    def test_statesync_masks_other_ips_but_not_loopback(self):
+        self.dispatched()
+        self.fake.comments.append(c(self.result()))
+        self.call("ops_access_status", goal="2/2")
+        d = self.ledger.load(self.rid())
+        d["settled"]["summary"] += " 203.0.114.7 127.0.0.10"
+        snap = self.ss.snapshot(d)["settled"]["summary"]
+        self.assertIn("hostaddr=127.0.0.1 ", snap)
+        self.assertNotIn("203.0.114.7", snap)
+        self.assertNotIn("127.0.0.10", snap)
+
+    def test_bad_guide_values_mean_partial(self):
+        cases = [dict(hostkey=HOSTKEY + " root@ip-10-0-1-5"), dict(hostkey_fp="SHA256:" + "A" * 43), dict(hostkey=None),
+                 dict(db_user="op_ffffffff"), dict(dbname="Url; DROP"), dict(dbname=None),
+                 dict(db={"primary": PRIMARY}), dict(hostkey="ssh-rsa AAAAB3NzaC1yc2E", hostkey_fp=HOSTKEY_FP)]
+        for i, bad in enumerate(cases):
+            if i:   # 사례마다 새 요청(같은 스레드 장부를 다시 쓰지 않게). 앞 사례의 바꿔 둔 값은 먼저 되돌린다
+                self.tearDown()
+                self.setUp()
+            self.dispatched()
+            self.fake.comments.append(c(self.result(**bad)))
+            self.call("ops_access_status", goal="2/2")
+            d = self.ledger.load(self.rid())
+            self.assertEqual((d["settled"]["outcome"], d["access"]["result"]), ("partial", "partial"), bad)
+            self.assertNotIn("ssh ", d["settled"]["summary"], bad)
+            self.assertIn("호스트 키", d["settled"]["summary"])
 
     def test_untrusted_or_other_run_comments_are_ignored(self):
         self.dispatched()
@@ -440,7 +504,7 @@ class StatusTest(AccessTest):
         # 주소 없이 '열림'이라 단정하지 않는다(검토 M2: bastion이 꺼져 있어도 규칙은 생길 수 있음)
         d = self.ledger.load(self.rid())
         self.assertEqual((d["settled"]["outcome"], d["access"]["result"]), ("partial", "partial"))
-        self.assertIn("접속 정보(bastion·DB 주소)가 없음", s)
+        self.assertIn("접속 안내 값(bastion·복제본 주소·DB 이름·호스트 키)이 없거나 맞지 않음", s)
         self.assertNotIn("열림", s)
         self.assertNotIn("evil", s)
         self.assertIsNone(re.search(base.IP_RE_TEXT, s))

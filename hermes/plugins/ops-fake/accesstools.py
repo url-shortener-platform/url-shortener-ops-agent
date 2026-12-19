@@ -8,8 +8,11 @@
 2. ops-access가 IP 등록 → 승인 카드 → 화면 승인 → 부여 → 확인을 하고, 끝나면 이 스레드에
    "▶ 접근 요청 처리 끝남(…) 이어보기 op-…"를 올린다.
 3. `ops_access_status`: 요청 Issue에서 github-actions가 남기고 고치지 않은 댓글 중 이번 run의 것만 읽어 결과를 정하고 장부를 닫는다.
-   성공 결과물에는 접속 안내를 넣는다. bastion 이름·DB 호스트는 ops-exec가 SSM 접속 정보(/ops/access/endpoint, 플랫폼 terraform이
-   bastion을 켤 때 씀)에서 읽어 결과 표지에 실은 값이고, 여기서 형식을 다시 본다.
+   성공 결과물에는 접속 안내를 넣는다(6-2e-3): known_hosts 한 줄·지문, 토큰 받기, 복제본 터널, psql(verify-full), 범위·만료.
+   bastion 이름·복제본 주소·DB 이름·호스트 키는 ops-exec가 SSM 두 개(/ops/access/endpoint, /ops/access/hostkey)를 대조해
+   결과 표지에 실은 값이고, 여기서 형식과 지문을 다시 본다. 하나라도 없거나 틀리면 안내 없이 '일부만 완료'로 닫는다
+   (안내 명령은 StrictHostKeyChecking=yes라 호스트 키 없이 처음 보는 키를 믿는 길로 떨어지지 않는다).
+   안내 글은 장부(결과물)에만 둔다. 툴 결과(모델로 가는 값)에는 상태·run 번호만 넣는다.
 
 요청자·역할·공개키·IP 글·정지 표시는 ops-exec가 다시 검사한다(정본). 여기 검사는 Slack에서 빨리 거절하기 위한 사본이다.
 """
@@ -18,6 +21,7 @@ from __future__ import annotations
 import base64
 import binascii
 import datetime as dt
+import hashlib
 import ipaddress
 import json
 import re
@@ -28,7 +32,7 @@ from . import exectools, ghapp, ledger, people, slackread, statesync, waits
 
 WORKFLOW = "ops-access.yml"
 KIND = "access"
-TITLE = "prod DB 접근(bastion SSH 터널)"
+TITLE = "prod DB 접근(bastion SSH 터널·읽기 복제본)"
 TOOL_REQ, TOOL_STATUS = "ops_access_request", "ops_access_status"
 MINUTES_CHOICES = (10, 30, 60, 120, 240)   # ops-exec는 10~240분 정수를 받는다. 버튼·원문 값은 이 다섯 중 하나
 # ops-exec는 스레드 첫 글·IP 글이 60분보다 오래되면 거절한다(THREAD_FRESH_MIN). 호출·대기열 시간을 남겨 더 짧게 본다
@@ -45,6 +49,11 @@ DOTTED_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)+)((?:/\d+)*)")   # ops-exec ops
 BASTION_RE = re.compile(r"^ec2-\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3}\.[a-z0-9-]+\.compute\.amazonaws\.com\Z")
 DB_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}\.[a-z0-9]{6,20}\.[a-z0-9-]+\.rds\.amazonaws\.com\Z")
 EXPIRES_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+# 접속 안내 값(ops-exec opsaccess.DBNAME_RE·HOSTKEY_RE와 같다). 호스트 키는 주석 없는 ed25519 정규형만
+DBNAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}\Z")
+HOSTKEY_RE = re.compile(r"^ssh-ed25519 ([A-Za-z0-9+/]{68})\Z")
+FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
+CA_FILE = "rds-ca-ap-northeast-2.pem"   # 플랫폼 ops/access/의 RDS 지역 CA 묶음(공개)
 # 신원 대응표 검사 사본(ops-exec opsaccess.ALIAS_RE·KEY_RE·KEY_BLOB_HEAD와 같다). 정본 검사는 ops-exec가 다시 한다
 ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
 KEY_RE = re.compile(r"^ssh-ed25519 ([A-Za-z0-9+/]{68})(?: [ -~]{0,200})?\Z")
@@ -369,37 +378,73 @@ def judge(comments: List[Dict[str, Any]], run: str) -> Tuple[str, Dict[str, Any]
     return "pending", {}
 
 
-def _kst_hm(utc_text: str) -> Optional[str]:
+def _kst_hm(utc_text: str, fmt: str = "%H:%M") -> Optional[str]:
     try:
         t = dt.datetime.strptime(utc_text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
     except (TypeError, ValueError):
         return None
-    return t.astimezone(ledger.KST).strftime("%H:%M")
+    return t.astimezone(ledger.KST).strftime(fmt)
+
+
+def _hostkey_fp(key: Any) -> Optional[str]:
+    """정규형 ed25519 호스트 키의 OpenSSH 지문(SHA256:…). 형식이 아니면 None."""
+    m = HOSTKEY_RE.match(key) if isinstance(key, str) else None
+    if not m:
+        return None
+    try:
+        blob = base64.b64decode(m.group(1), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if len(blob) != len(KEY_BLOB_HEAD) + 32 or not blob.startswith(KEY_BLOB_HEAD):
+        return None
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode("ascii").rstrip("=")
+
+
+def guide_values(rid: str, rec: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """결과 표지에서 접속 안내 값. 모두 형식이 맞고, DB 사용자가 요청 번호와 짝이고, 지문을 다시 계산해 같을 때만."""
+    bastion, db, name = rec.get("bastion"), rec.get("db"), rec.get("dbname")
+    replica = db.get("replica") if isinstance(db, dict) else None
+    key, fp = rec.get("hostkey"), rec.get("hostkey_fp")
+    if not (isinstance(bastion, str) and BASTION_RE.match(bastion) and isinstance(replica, str) and DB_RE.match(replica)
+            and isinstance(name, str) and DBNAME_RE.match(name) and rec.get("db_user") == "op_" + rid[3:]
+            and isinstance(fp, str) and FP_RE.match(fp) and _hostkey_fp(key) == fp):
+        return None
+    return {"bastion": bastion, "replica": replica, "dbname": name, "hostkey": key, "hostkey_fp": fp}
+
+
+def guide_lines(rid: str, g: Dict[str, str], expires: str) -> List[str]:
+    """접속 안내(ops-exec opsaccess.guide_lines와 같은 글자: 두 저장소 시험이 같은 값을 고정한다). IP·토큰·비밀번호는 없다.
+    psql hostaddr의 127.0.0.1(터널 로컬 끝)만 IPv4 모양이다(statesync·ops-state 사본 검사가 이것만 뺀다)."""
+    b, rep_, user = g["bastion"], g["replica"], "op_" + rid[3:]
+    kh = f"~/.ssh/{rid}.known_hosts"
+    opts = f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={kh} -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519"
+    return [
+        f"① 호스트 키 고정(지문 `{g['hostkey_fp']}`): `printf '%s\\n' '{b} {g['hostkey']}' > {kh}`",
+        f"② 터널(열어 둠): `ssh -N -o ExitOnForwardFailure=yes -L 5432:{rep_}:5432 {opts} {rid}@{b}`",
+        f"③ 접속(토큰은 15분, 새 접속마다 다시 받음): `PGPASSWORD=\"$(ssh -T {opts} {rid}@{b})\" psql \"host={rep_} "
+        f"hostaddr=127.0.0.1 port=5432 sslmode=verify-full sslrootcert={CA_FILE} dbname={g['dbname']} user={user}\"`",
+        f"범위: 읽기 복제본 `{rep_}` · 전체 읽기(쓰기 불가) · DB 사용자 `{user}` · 만료 {_kst_hm(expires, '%m-%d %H:%M') or '?'} KST"
+        f" · CA 묶음은 플랫폼 저장소 `ops/access/{CA_FILE}`",
+    ]
 
 
 def granted_summary(rid: str, run: str, minutes: Any, rec: Dict[str, Any]) -> Tuple[str, str, str]:
-    """(결과, 장부 결과 칸, 결과물 한 줄). IP·비밀번호는 없다. 접속 주소는 형식이 맞을 때만 쓴다.
-    주소가 없으면(bastion이 꺼졌거나 접속 정보를 못 읽음) '열림'이라 단정하지 않는다(검토 M2)."""
+    """(결과, 장부 결과 칸, 결과물). IP·토큰·비밀번호는 없다. 접속 안내는 값이 모두 맞을 때만 쓴다.
+    안내가 없으면(bastion이 꺼졌거나, 접속 정보·호스트 키를 못 읽었거나 맞지 않음) '열림'이라 단정하지 않는다(검토 M2).
+    결과물은 여러 줄이다: 첫 줄이 상태(ops-state가 굵게), 나머지가 안내."""
     exp = rec.get("expires") if isinstance(rec.get("expires"), str) and EXPIRES_RE.match(rec.get("expires") or "") else ""
     hm = _kst_hm(exp) if exp else None
     until = f"만료 {hm} KST" if hm else "만료는 승인한 시간대로"
     span = f"({minutes}분)" if isinstance(minutes, int) and not isinstance(minutes, bool) else ""
-    bastion = rec.get("bastion") if isinstance(rec.get("bastion"), str) and BASTION_RE.match(rec.get("bastion") or "") else ""
-    db = rec.get("db") if isinstance(rec.get("db"), dict) else {}
-    replica = db.get("replica") if isinstance(db.get("replica"), str) and DB_RE.match(db.get("replica") or "") else ""
-    primary = db.get("primary") if isinstance(db.get("primary"), str) and DB_RE.match(db.get("primary") or "") else ""
-    target = replica or primary
-    if not (bastion and target):
+    g = guide_values(rid, rec)
+    if not g or not exp:
         return ("partial", "partial",
-                f"⚠️ 일부만 완료: {TITLE} — 접근 규칙은 부여됐지만 접속 정보(bastion·DB 주소)가 없음(bastion이 꺼졌거나 접속 정보를 못 읽음). "
-                f"쓸 수 없는 접근일 수 있어 운영자 확인 필요 · 규칙은 {until}{span}에 자동으로 닫힘 — run {run}")
-    other = f" · 기본(쓰기) 인스턴스는 `{primary}`" if replica and primary else ""
-    return ("success", "granted",
-            f"✅ {TITLE} 열림: 계정 `{rid}` · {until}{span}"
-            f" · 터널: `ssh -N -L 5432:{target}:5432 {rid}@{bastion}` 뒤 DB 도구는 `localhost:5432`로 "
-            f"(DB `{target}`{'= 읽기 복제본' if replica else ''}{other}) · 처음 접속하면 bastion 호스트 키를 묻습니다(켤 때마다 새로 만들어짐)"
-            " · 계정은 승인 뒤 1분 안에 bastion에 생기고, 만료되면 규칙·계정·세션이 자동으로 닫힘 · "
-            f"DB 로그인 계정은 이 요청에 없음 — run {run}")
+                f"⚠️ 일부만 완료: {TITLE} — 접근 규칙은 부여됐지만 접속 안내 값(bastion·복제본 주소·DB 이름·호스트 키)이 없거나 맞지 않음"
+                f"(bastion이 꺼졌거나 바꿔 만든 직후일 수 있음). 쓸 수 없는 접근일 수 있어 운영자 확인 필요 · "
+                f"규칙·DB 계정은 {until}{span}에 자동으로 닫힘 — run {run}")
+    head = (f"✅ {TITLE} 열림: 요청 `{rid}` · DB 사용자 `op_{rid[3:]}` · {until}{span} · "
+            f"만료되면 규칙·계정·세션이 자동으로 닫힘 — run {run}")
+    return ("success", "granted", "\n".join([head] + guide_lines(rid, g, exp)))
 
 
 def status(args: Dict[str, Any], **_kw: Any) -> str:
@@ -489,7 +534,7 @@ def _schema(name: str, description: str, props: Dict[str, Any], required=("goal"
 TOOLS = [
     (TOOL_REQ, _schema(
         TOOL_REQ,
-        "prod DB(RDS) 임시 접근을 요청한다(실제 경로: ops-exec ops-access → 화면 승인 → bastion SSH 터널). "
+        "prod DB(RDS) 읽기 복제본 임시 접근을 요청한다(실제 경로: ops-exec ops-access → 화면 승인 → bastion SSH 터널). "
         "IP 인자는 없다. 접속 IP는 서버가 요청자 본인의 Slack 글에서 직접 찾는다. 같은 스레드에서 IP 답글·시간 답을 받을 때마다 다시 부른다.",
         {"minutes": {"type": "integer", "enum": list(MINUTES_CHOICES),
                      "description": "사용 시간(분). 요청자 원문이나 버튼 답의 값만. 모르면 빼고 부른다"}}), request, "🔐"),
