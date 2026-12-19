@@ -22,7 +22,7 @@ sink = importlib.util.module_from_spec(_sspec)
 _sspec.loader.exec_module(sink)
 # 12-03부터 감사 기록은 별도 기록기 파일에 있다. 12-02 시연 기록은 보관 폴더로 옮겼다(Hermes가 닿지 않게).
 AUDIT_FILES = [fr.BASE / "audit" / "archive" / "demo-20261202.jsonl", fr.BASE / "audit" / "audit.jsonl"]
-IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 
 
 def p95(xs):

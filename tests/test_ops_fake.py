@@ -157,6 +157,21 @@ class GuardTest(Base):
         self.assertTrue(g.has_secret("xoxb-1234567890-abcdef"))
         self.assertFalse(g.has_secret("temp_ro_20261202"))
 
+    def test_ipv4_numeric_boundary(self):
+        # 숫자 경계(후속 작업 12-19): 문장 끝 마침표·글자에 붙은 IP·뒤에 이름이 붙은 IP도 잡고, 5마디 버전은 두지 않는다
+        g = self.guard
+        self.assertEqual(g.find_ipv4("제 IP는 203.0.113.10."), ["203.0.113.10"])
+        self.assertEqual(g.find_ipv4("ip203.0.113.10, _198.51.100.7, 주소192.0.2.4입니다"),
+                         ["203.0.113.10", "198.51.100.7", "192.0.2.4"])
+        self.assertEqual(g.find_ipv4("10.0.0.1.nip.io"), ["10.0.0.1"])
+        self.assertEqual(g.find_ipv4("v1.2.3.4.5 1734567890.123456 203.0.113.256 1203.0.113.5"), [])
+        self.assertEqual(g.mask("답: 10.1.2.3."), f"답: {g.IP_MASK}.")
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("audit_sink_under_test", ROOT / "sink" / "audit_sink.py")
+        sink = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sink)
+        self.assertEqual(sink.IPV4.pattern, g.IPV4.pattern, "audit_sink와 guard의 IP 식은 같아야 한다")
+
     def test_public_ipv4(self):
         g = self.guard
         self.assertFalse(g.public_ipv4("10.0.0.5"))

@@ -80,6 +80,28 @@ class StateSyncTest(base.Base):
         self.assertEqual(set(st["steps"][0]), {"kst", "tool", "goal", "outcome"})
         self.assertEqual((st["chat_id"], st["thread_ts"]), (base.CHAN, base.THREAD))
 
+    def test_ipv4_numeric_boundary_matches_ops_exec_cases(self):
+        # ops-exec tests/test_opsstate.py test_snapshot_ipv4_numeric_boundary와 같은 표(두 식은 같아야 한다)
+        caught = ("ip203.0.113.5", "_203.0.113.5", "주소203.0.113.5", "203.0.113.5입니다", "IP는 203.0.113.5.",
+                  "입203.0.113.5", "127.0.0.10", "127.0.0.1 그리고 3.34.10.20", "10.0.0.1.nip.io", "1.2.3.4",
+                  "1.203.0.113.5", "203.0.113.5.1", "127.0.0.1.5", "1.2.3.4.5", "\x01203.0.113.5", "\x10203.0.113.5")
+        passed = ("psql hostaddr=127.0.0.1 port=5432", "127.0.0.1.", "127.0.0.1:5432", "v0.23.5",
+                  "1734567890.123456", "1234.1.1.1", "2026-12-19T14:00:00Z", "\x01127.0.0.1")
+        for bad in caught:  # 원문과 사본 직렬화(제어 문자가 \u00XX로 바뀜) 양쪽에서 잡혀야 한다
+            self.assertIsNotNone(self.ss.IPV4.search(bad), bad)
+            self.assertIsNotNone(self.ss.IPV4.search(self.ss.ip_text({"summary": bad})), bad)
+        for ok in passed:
+            self.assertIsNone(self.ss.IPV4.search(ok), ok)
+            self.assertIsNone(self.ss.IPV4.search(self.ss.ip_text({"summary": ok})), ok)
+        self.assertEqual(self.ss.IPV4.pattern,
+                         r"(?<!\d)(?<!\d\.)(?!127\.0\.0\.1(?!\.?\d))\d{1,3}(?:\.\d{1,3}){3,}(?!\.?\d)")
+
+    def test_snapshot_blanks_steps_with_glued_ip(self):
+        self.make(steps=[{"kst": "10:00", "tool": "t", "goal": "확인", "outcome": "주소ip203.0.113.5 확인"}])
+        st = self.ss.snapshot(self.ledger.load(self.rid))
+        self.assertEqual(st["steps"][-1]["outcome"], "")
+        self.assertIsNone(self.ss.IPV4.search(json.dumps(st, ensure_ascii=False)))
+
     def test_send_once_per_version_and_resend_after_failure(self):
         self.make()
         self.assertEqual(self.ss.send(self.rid), "sent")

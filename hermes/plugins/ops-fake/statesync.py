@@ -33,8 +33,16 @@ RETRY_S = (5, 15, 60)   # 실패하면 이 간격으로 다시, 그 뒤는 주�
 RESCAN_S = 60
 REMOTE_TTL_S = 20
 # 루프백 127.0.0.1 하나만 뺀다: DB 접속 안내의 psql hostaddr(터널 로컬 끝, 6-2e-3)이고 요청자 IP는 공인 /32만 받으므로
-# 이 값일 수 없다. ops-exec opsstate.SNAPSHOT_IPV4_RE(사본 검사)와 같은 식이다
-IPV4 = re.compile(r"\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b")
+# 이 값일 수 없다. ops-exec opsstate.SNAPSHOT_IPV4_RE(사본 검사)와 같은 식이다.
+# 경계는 \b가 아니라 숫자 경계다: 글자·밑줄·한글에 붙은 IP(ip203.0.113.5)도 잡고, 문장 끝 마침표(…5.)는 막지 않는다
+# 점으로 이은 숫자 묶음이 5개 이상이어도 통째로 잡는다(옛 \b 식이 잡던 1.203.0.113.5·203.0.113.5.1을 놓치지 않게)
+IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(?!127\.0\.0\.1(?!\.?\d))\d{1,3}(?:\.\d{1,3}){3,}(?!\.?\d)")
+
+
+def ip_text(obj: Any) -> str:
+    """IPv4 검사용 직렬화. 남은 \\uXXXX 이스케이프(제어 문자 등)는 공백으로 바꾼다: 끝 숫자가 IP 앞에 붙어 숨지 않게.
+    ops-exec opsstate.snapshot_text와 같은 처리다."""
+    return re.sub(r"\\u[0-9a-fA-F]{4}", " ", json.dumps(obj, ensure_ascii=False))
 
 _lock = threading.Condition()
 _pending: Dict[str, float] = {}   # 요청 번호 → 보낼 수 있는 가장 이른 시각
@@ -81,11 +89,10 @@ def snapshot(d: Dict[str, Any]) -> Dict[str, Any]:
         st["account"] = {"name": d["account"].get("name")}
     if d.get("cancel"):
         st["cancel"] = {"changes": (d["cancel"].get("changes") or [])}
-    text = json.dumps(st, ensure_ascii=False)
-    if IPV4.search(text):  # 장부에 IP를 두지 않지만, 혹시 섞이면 단계 글만 비운다
+    if IPV4.search(ip_text(st)):  # 장부에 IP를 두지 않지만, 혹시 섞이면 단계 글만 비운다
         st["steps"] = [{"kst": s.get("kst"), "tool": s.get("tool"), "goal": "", "outcome": ""} for s in st["steps"]]
         for k in ("settled",):
-            if st.get(k) and IPV4.search(json.dumps(st[k], ensure_ascii=False)):
+            if st.get(k) and IPV4.search(ip_text(st[k])):
                 st[k] = dict(st[k], summary=IPV4.sub("x.x.x.x", st[k].get("summary", "")))
     return st
 

@@ -25,7 +25,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 ROOT = Path(__file__).resolve().parents[1]
 KST = dt.timezone(dt.timedelta(hours=9))
 CARD = {"OpsApiMemoryHigh": "I8", "HighErrorRate": "I9", "OpsTargetDown": "I10"}
-IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 FLOOR_MIN = 20  # Alertmanager irm-oncall 20분 바닥(5-2)
 GAP_LIMIT_S = 20.0
 SCORECARD = ROOT / "eval" / "drill" / "scorecard.json"

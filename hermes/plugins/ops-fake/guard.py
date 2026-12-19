@@ -5,7 +5,8 @@ import ipaddress
 import re
 from typing import Any, Iterable, Tuple
 
-IPV4 = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])")
+# 숫자 경계: 앞뒤가 숫자이거나 '숫자.'·'.숫자'로 이어지면 IP가 아니다(1.2.3.4.5). 문장 끝 마침표(…5.)·글자에 붙은 IP는 잡는다
+IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?!\.?\d)")
 
 SECRET_PATTERNS = [re.compile(p) for p in (
     r"sk-ant-[A-Za-z0-9_\-]{8,}",          # Anthropic 키

@@ -31,7 +31,8 @@ GENESIS = "0" * 64
 MAX_LINE = 64 * 1024
 RESERVED = ("at", "kst", "prev", "hash")
 KST = dt.timezone(dt.timedelta(hours=9))
-IPV4 = re.compile(r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])")
+# guard.IPV4와 같은 식(숫자 경계, 문장 끝 마침표·글자에 붙은 IP도 가린다)
+IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?!\.?\d)")
 IP_MASK = "[IP 가림]"
 
 
