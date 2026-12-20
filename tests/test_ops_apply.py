@@ -117,7 +117,8 @@ class OpsApplyTest(unittest.TestCase):
             json.dumps({"backend": {"config": {"key": "urlshortener/practice/terraform.tfstate"}}}))
         (self.tf / ".terraform/environment").unlink(missing_ok=True)
         (self.tf / "terraform.tfvars").unlink(missing_ok=True)
-        drop = [k for k in os.environ if k.startswith("TF_CLI_ARGS")] + ["TF_DATA_DIR", "TF_WORKSPACE"]
+        drop = [k for k in os.environ if k.startswith("TF_CLI_ARGS")] + ["TF_DATA_DIR", "TF_WORKSPACE", "TF_CLI_CONFIG_FILE",
+                                                                          "TERRAFORM_CONFIG"]
         self.env = {k: os.environ.get(k) for k in ("AWS_PROFILE", "TF_VAR_environment", *oa.guard.ENV_KEYS, *drop)}
         os.environ.update(AWS_PROFILE="p", TF_VAR_environment="practice")
         for k in (*oa.guard.ENV_KEYS, *drop):
@@ -588,7 +589,7 @@ class OpsApplyPathTest(unittest.TestCase):
             subprocess.run(git + args, check=True, capture_output=True, env=genv)
         self.sha = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True, env=genv).stdout.strip()
         self.env = {k: v for k, v in genv.items() if k not in oa.guard.ENV_KEYS and not k.startswith("TF_")
-                    and k not in ("OPS_AGENT_HOME", "OPS_AWS_KEEP")}
+                    and k not in ("OPS_AGENT_HOME", "OPS_AWS_KEEP", "TERRAFORM_CONFIG")}
         self.env.update(PATH=f"{fb}:{self.env['PATH']}", HOME=str(d / "home"), AWS_PROFILE="p", TF_VAR_environment="practice",
                         FAKE_LOG=str(d / "log"), FAKE_ACC=ACC, FAKE_SHA=self.sha, FAKE_SECRET=SECRET)
         self.cmd = [str(ROOT / "bin/ops-apply.sh"), "--tfdir", str(self.tf)]

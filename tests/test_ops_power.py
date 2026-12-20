@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -223,7 +224,8 @@ class OpsPowerTest(unittest.TestCase):
         (self.tf / ".terraform").mkdir(parents=True, exist_ok=True)
         (self.tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "urlshortener/practice/terraform.tfstate"}}}))
         drop = [k for k in os.environ if k.startswith("TF_CLI_ARGS")] + ["TF_DATA_DIR", "TF_WORKSPACE", "OPS_EKS_CLUSTER",
-                                                                          op.ROLE_ARN_ENV, "TF_VAR_aws_region"]
+                                                                          op.ROLE_ARN_ENV, "TF_VAR_aws_region",
+                                                                          "TF_CLI_CONFIG_FILE", "TERRAFORM_CONFIG"]
         self.env = {k: os.environ.get(k) for k in ("AWS_PROFILE", "TF_VAR_environment", *op.guard.ENV_KEYS, *drop)}
         os.environ.update(AWS_PROFILE="p", TF_VAR_environment="practice")
         for k in (*op.guard.ENV_KEYS, *drop):
@@ -398,7 +400,8 @@ class OpsPowerTest(unittest.TestCase):
 
     # ── 6-3b 검토 반영 ─────────────────────────────────────
     def test_tf_overrides_refused_before_anything(self):
-        for k, v in (("TF_CLI_ARGS_destroy", "-auto-approve"), ("TF_DATA_DIR", "/x"), ("TF_WORKSPACE", "prod")):
+        for k, v in (("TF_CLI_ARGS_destroy", "-auto-approve"), ("TF_DATA_DIR", "/x"), ("TF_WORKSPACE", "prod"),
+                     ("TF_CLI_CONFIG_FILE", "/tmp/rc"), ("TERRAFORM_CONFIG", "/tmp/rc2")):
             os.environ[k] = v
             self.w, self.out = World(), []
             self.assertEqual(self.down(), 3, k)
@@ -443,6 +446,38 @@ class OpsPowerTest(unittest.TestCase):
         self.assertFalse(self.destroyed())
         self.assertFalse((HOME / "evidence").exists())
         self.assertIn("url-shortener", "".join(self.out))                    # 지울 이름공간을 먼저 보인다
+
+    def test_confirmation_requires_terminal(self):
+        class Piped(io.StringIO):
+            def isatty(self):
+                return False
+        p = op.Power("p", run=self.w, http=self.http, sleep=self.clock.sleep, clock=self.clock, now=lambda: NOW,
+                     out=self.out.append)                                      # 기본 입력(input)
+        old = sys.stdin
+        sys.stdin = Piped("urlshortener\n")                                   # echo urlshortener | ops-power.sh down
+        try:
+            rc = op.main(["down", "--tfdir", str(self.tf), "--profile", "p"], power=p, who=lambda _: ACC)
+        finally:
+            sys.stdin = old
+        self.assertEqual(rc, 1)
+        self.assertFalse(self.mutated())
+        self.assertFalse(self.destroyed())
+        self.assertTrue(any("터미널에서 직접 입력" in o for o in self.out))
+
+    def test_confirmation_on_terminal_passes(self):
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+        p = op.Power("p", run=self.w, http=self.http, sleep=self.clock.sleep, clock=self.clock, now=lambda: NOW,
+                     out=self.out.append)
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin, sys.stdout = Tty("urlshortener\n"), io.StringIO()            # input()의 질문 문장은 버린다
+        try:
+            rc = op.main(["down", "--tfdir", str(self.tf), "--profile", "p"], power=p, who=lambda _: ACC)
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+        self.assertEqual(rc, 0, self.out)
+        self.assertTrue(self.destroyed())
 
     def test_confirmation_eof_changes_nothing(self):
         def eof(_):
@@ -910,7 +945,7 @@ class OpsPowerPathTest(unittest.TestCase):
             (tf / ".terraform").mkdir(parents=True)
             (tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "x/practice/s"}}}))
             env = {k: v for k, v in os.environ.items() if k not in op.guard.ENV_KEYS and not k.startswith("TF_")
-                   and k not in ("OPS_AGENT_HOME", "OPS_AWS_KEEP", "OPS_EKS_CLUSTER", "OPS_AWS_REGION")}
+                   and k not in ("OPS_AGENT_HOME", "OPS_AWS_KEEP", "OPS_EKS_CLUSTER", "OPS_AWS_REGION", "TERRAFORM_CONFIG")}
             env.update(PATH=f"{fb}:{env['PATH']}", HOME=str(home), AWS_PROFILE="p", TF_VAR_environment="practice",
                        FAKE_LOG=str(d / "log"), FAKE_ACC=ACC, OPS_AWS_READ_PROFILE="r")
             r = subprocess.run([str(ROOT / "bin/ops-power.sh"), "down", "--tfdir", str(tf)], capture_output=True, text=True,
@@ -940,7 +975,8 @@ class OpsPowerPathTest(unittest.TestCase):
             (agent / "aws/keep.json").write_text(json.dumps({"account": ACC, "keep": {}}))
             (agent / "aws/hermes-eks-role.arn").write_text(ROLE)
             env = {k: v for k, v in os.environ.items() if k not in op.guard.ENV_KEYS and not k.startswith("TF_")
-                   and k not in ("OPS_AGENT_HOME", "OPS_AWS_KEEP", "OPS_EKS_CLUSTER", "OPS_AWS_REGION", op.ROLE_ARN_ENV)}
+                   and k not in ("OPS_AGENT_HOME", "OPS_AWS_KEEP", "OPS_EKS_CLUSTER", "OPS_AWS_REGION", op.ROLE_ARN_ENV,
+                                 "TERRAFORM_CONFIG")}
             env.update(PATH=f"{fb}:{env['PATH']}", HOME=str(home), AWS_PROFILE="p", FAKE_LOG=str(d / "log"), FAKE_ACC=ACC,
                        FAKE_CLUSTER="1", FAKE_SECRET=SECRET)
             r = subprocess.run([str(ROOT / "bin/ops-power.sh"), "up"], capture_output=True, text=True, env=env, timeout=120)

@@ -297,7 +297,7 @@ class Applier:
         self.out(f"통과: 커밋 상태 {STATUS_CONTEXT}=success → {sha[:12]}")
 
     def apply(self, tfdir: str, new_state: bool = False, who=None) -> int:
-        bad = power.tf_overrides(tfdir) + self.overrides()
+        bad = sorted(set(power.tf_overrides(tfdir) + self.overrides()))     # 두 검사가 겹치는 이름은 한 번만
         if bad:
             self.out(f"막음: apply 대상·입력을 바꾸는 설정이 있다({', '.join(bad)}). 빼고 다시 돌린다"
                      f"(state·provider·저장소 판단이나 yes 확인이 바뀔 수 있음)")

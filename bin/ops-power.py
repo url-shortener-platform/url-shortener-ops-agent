@@ -25,12 +25,12 @@ renew: 가드 → 켜진 세션과 cluster.json이 있는지 → 같은 역할�
 up·renew가 남기는 파일과 출력에는 계정 ID를 넣지 않는다(오류 문장은 ops-evidence.Masker로 가린다).
 
 down 순서(계획 검토: "끄기는 k8s LB·PVC·NodePool을 먼저 지운 뒤 destroy, 잔존 점검은 계정·리전 전체를 종류별로"):
-  0 terraform 동작을 바꾸는 환경 변수(TF_CLI_ARGS*·TF_DATA_DIR·TF_WORKSPACE)나 default가 아닌 workspace가 있으면 명령 0.
+  0 terraform 동작을 바꾸는 환경 변수(TF_CLI_ARGS*·TF_DATA_DIR·TF_WORKSPACE·TF_CLI_CONFIG_FILE·TERRAFORM_CONFIG)나 default가 아닌 workspace가 있으면 명령 0.
   1 가드: 계정이 남겨 둘 것 목록의 계정인지, backend가 practice인지, environment=practice인지(bin/aws-guard.py). 아니면 명령 0.
     terraform 쪽도 provider allowed_account_ids로 다른 계정을 거부한다(플랫폼 providers.tf).
   2 대상: 클러스터 이름은 terraform output eks_cluster_name(없으면 OPS_EKS_CLUSTER·기본값), 리전은 endpoint와 대조.
   3 클러스터가 있으면(없으면 리전에 다른 클러스터도 없는지 본 뒤 건너뜀 = 다시 돌리기)
-    3-1 지울 것을 보이고 클러스터 이름을 입력받는다(잘못 친 down이 바로 지우지 않게)
+    3-1 지울 것을 보이고 클러스터 이름을 입력받는다(잘못 친 down이 바로 지우지 않게). 표준 입력이 터미널이어야 한다
     3-2 증거 반출(bin/ops-evidence.py). 필수 증거가 실패하면 멈춤(--skip-evidence로만 넘김)
     3-3 Argo 자동 복구 멈춤(application-controller 0개, 파드 0 대기): 지운 것을 Argo가 다시 만들지 않게
     3-4 Ingress·LoadBalancer Service 삭제 → 0 대기. 컨트롤러가 살아 있을 때 지워야 NLB·ALB·SG가 함께 사라진다
