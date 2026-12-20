@@ -39,16 +39,42 @@ def _slack_fetch(channel: str, thread_ts: str, timeout: float = 10) -> List[Dict
     return body.get("messages") or []
 
 
+# 호스트명 속 IP(10.0.0.1.nip.io, app.203.0.113.5.sslip.io)는 요청자 IP 답글이 아니다: 뒤에 이름 묶음이 두 개 이상
+# (".글자….글자") 붙으면 뺀다. 문장 끝 마침표(…5.)·붙여 쓴 한 단어(…5.Thanks)는 그대로 받는다.
+# 가림(guard.mask)은 이와 따로 호스트명 속 IP도 가린다.
+_IN_HOSTNAME = re.compile(r"\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*\.[A-Za-z]")
+_PREFIX = re.compile(r"/(\d{1,2})(?!\d)")
+
+
+def reply_ipv4s(text: str) -> Tuple[List[str], Optional[str]]:
+    """(요청자 답글의 IP 후보(중복 없이, 나온 순서), 문제). guard.IPV4 숫자 경계, 호스트명 속 IP는 뺀다.
+    /32가 아닌 범위가 붙으면 문제로 낸다(accesstools.judge_ip_text와 같은 방향, 문구에 IP를 넣지 않는다)."""
+    text = text or ""
+    found: List[str] = []
+    for m in guard.IPV4.finditer(text):
+        if _IN_HOSTNAME.match(text, m.end()):
+            continue
+        pre = _PREFIX.match(text, m.end())
+        if pre and pre.group(1) != "32":
+            return [m.group(0)], "IP 글에 /32가 아닌 범위가 있음(주소 하나만)"
+        if m.group(0) not in found:
+            found.append(m.group(0))
+    return found, None
+
+
 def requester_ipv4(channel: str, thread_ts: str, requester: str, allow_test_net: bool = False,
                    window_s: int = 600) -> Tuple[Optional[str], str]:
-    """(IP 또는 None, 사유). 요청자 글이 아니거나, 편집됐거나, 10분이 지났으면 보지 않는다."""
+    """(IP 또는 None, 사유). 요청자 글이 아니거나, 편집됐거나, 10분이 지났으면 보지 않는다.
+    IP 후보가 있는 글 중 가장 최근 글 하나만 판정한다: 그 글에 주소가 둘 이상이거나, 범위이거나, 사설·예약 대역이면
+    거절하고 앞 글로 물러나지 않는다(요청자가 마지막에 보낸 뜻을 따른다, accesstools.find_ip_message와 같은 방향).
+    앞선 글의 사설 IP나 호스트명 속 IP는 판정을 막지 않는다."""
     fetch = _FETCH or _slack_fetch
     try:
         messages = fetch(channel, thread_ts)
     except Exception as e:  # 네트워크·권한 오류
         return None, f"스레드를 읽지 못함({type(e).__name__})"
     now = time.time()
-    found: Optional[str] = None
+    latest: Optional[Tuple[List[str], Optional[str]]] = None
     for m in messages:
         if m.get("user") != requester or m.get("edited") or m.get("bot_id") or m.get("subtype"):
             continue
@@ -57,15 +83,19 @@ def requester_ipv4(channel: str, thread_ts: str, requester: str, allow_test_net:
                 continue
         except ValueError:
             continue
-        ips = guard.find_ipv4(m.get("text", ""))
-        if len(ips) != 1:
-            continue
-        if not guard.public_ipv4(ips[0], allow_test_net=allow_test_net):
-            return None, "요청자가 보낸 주소가 공인 IPv4가 아님(사설·예약 대역 거절)"
-        found = ips[0]  # 가장 최근 글이 이긴다(메시지는 시간순)
-    if found is None:
+        ips, problem = reply_ipv4s(m.get("text", ""))
+        if ips:
+            latest = (ips, problem)  # 메시지는 시간순이다
+    if latest is None:
         return None, "요청자 본인이 10분 안에 보낸 편집되지 않은 글에서 IPv4를 찾지 못함"
-    return found, "요청자 원문 1건"
+    ips, problem = latest
+    if problem:
+        return None, problem
+    if len(ips) > 1:
+        return None, "가장 최근 IP 글에 IPv4 주소가 둘 이상(하나만 다시 보내야 함)"
+    if not guard.public_ipv4(ips[0], allow_test_net=allow_test_net):
+        return None, "요청자가 보낸 주소가 공인 IPv4가 아님(사설·예약 대역 거절)"
+    return ips[0], "요청자 원문 1건"
 
 
 # ---------- 스레드 맥락 거르기(6단계-2e-3 후속) ----------
