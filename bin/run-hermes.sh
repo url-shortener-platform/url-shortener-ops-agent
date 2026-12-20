@@ -9,16 +9,19 @@ NAME="${OPS_AGENT_NAME:-ops-agent-hermes}"
 # 컨테이너 가드(5단계-8): 같은 데이터 폴더(또는 그 아래)를 연결한 다른 컨테이너가 돌고 있으면 시작하지 않는다.
 # 이름만 바꿔 두 번 띄우면 docker rm -f가 앞의 것을 지우지 못해 Hermes가 둘이 된다. 플러그인도 데이터 폴더 잠금으로
 # 두 번째 Hermes의 글·툴을 막는다(hermes/plugins/ops-fake/instance.py). 여기서는 토큰·env 파일을 만들기 전에 알려 주고 멈춘다.
-for c in $(docker ps -q); do
-  n="$(docker inspect -f '{{.Name}}' "$c" 2>/dev/null)" || continue  # 그 사이 끝난 컨테이너
-  n="${n#/}"
-  [ "$n" = "$NAME" ] && continue
-  mounts="$(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$c" 2>/dev/null)" || continue
-  if printf '%s\n' "$mounts" | grep -Fxq -e "$BASE/hermes-data" -e "$BASE" || printf '%s\n' "$mounts" | grep -Fq "$BASE/hermes-data/"; then
-    echo "시작 거부: 컨테이너 $n 이(가) 같은 데이터 폴더($BASE/hermes-data)를 쓰는 중입니다. 하나만 남기세요." >&2
-    exit 1
-  fi
-done
+guard_shared_data() {  # 소켓 정리 직전에 한 번 더 부른다(그 사이 다른 이름으로 띄운 Hermes의 소켓을 지우지 않게)
+  for c in $(docker ps -q); do
+    n="$(docker inspect -f '{{.Name}}' "$c" 2>/dev/null)" || continue  # 그 사이 끝난 컨테이너
+    n="${n#/}"
+    [ "$n" = "$NAME" ] && continue
+    mounts="$(docker inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$c" 2>/dev/null)" || continue
+    if printf '%s\n' "$mounts" | grep -Fxq -e "$BASE/hermes-data" -e "$BASE" || printf '%s\n' "$mounts" | grep -Fq "$BASE/hermes-data/"; then
+      echo "시작 거부: 컨테이너 $n 이(가) 같은 데이터 폴더($BASE/hermes-data)를 쓰는 중입니다. 하나만 남기세요." >&2
+      exit 1
+    fi
+  done
+}
+guard_shared_data
 python3 "$REPO/bin/check-env.py" --need hermes
 "$REPO/bin/setup-data.sh"
 # 감사 기록기가 없으면 먼저 띄운다(Hermes는 기록기 없이는 툴을 실행하지 않는다)
@@ -75,7 +78,45 @@ if [ "${OPS_LLM_FAULT:-}" = "badkey" ]; then
 fi
 # OPS_FAKE_ACCESS=0 고정(6-2c-3): .env에 1이 남아도 옛 시연용 가짜 prod 접근 경로(거짓 "발급 완료")가 다시 켜지지 않게.
 # -e 값이 --env-file 값보다 이긴다(로컬 컨테이너로 확인)
+# 정상 종료 먼저(stop-hermes.sh와 같은 이유: SIGKILL이면 control socket 항목이 연결 폴더에 남는다).
+docker stop -t 30 "$NAME" >/dev/null 2>&1 || true
 docker rm -f "$NAME" >/dev/null 2>&1 || true
+if docker inspect "$NAME" >/dev/null 2>&1; then
+  echo "시작 거부: 앞의 $NAME 을(를) 멈추지 못했습니다(소켓을 건드리지 않음)." >&2
+  exit 1
+fi
+guard_shared_data
+# 남은 control socket 정리(12-19 발견): Docker Desktop 연결 폴더에 남은 gateway.sock 항목은 호스트에서 지워도
+# 컨테이너 안에서 bind가 EADDRINUSE로 실패해 게이트웨이가 약 20초마다 재시작을 되풀이했다(12-19 12:59~23:40 KST).
+# 별도 컨테이너에서 같은 이름으로 bind했다 지우면 항목이 비워진다(그날 이 방법으로 복구). 게이트웨이와 같은 uid·네트워크 없이 돈다.
+# 소켓에 접속되면(살아 있는 리스너) 손대지 않고 멈추고, 정리 뒤에도 항목이 보이면 멈춘다(Hermes는 남의 uid 소켓이면 시작을 거부).
+# 옛 fallback 포인터(gateway.sock.path)도 지운다: 지금 게이트웨이가 없으므로 가리킬 리스너가 없다.
+docker run --rm --user "$(id -u):$(id -g)" --network none -v "$BASE/hermes-data:/opt/data" \
+  --entrypoint /opt/hermes/.venv/bin/python "$IMG" -c '
+import os, socket, sys
+p = "/opt/data/gateway.sock"
+probe = socket.socket(socket.AF_UNIX)
+probe.settimeout(2)
+try:
+    probe.connect(p)
+    sys.exit("control socket에 살아 있는 리스너가 있음: 다른 Hermes가 돌고 있다. 시작하지 않음")
+except OSError:
+    pass
+for q in (p, "/opt/data/gateway.sock.path"):
+    try:
+        os.unlink(q)
+    except OSError:
+        pass
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.bind(p)
+    s.close()
+    os.unlink(p)
+except OSError as e:
+    sys.exit("control socket 정리 실패(errno %s): 게이트웨이가 시작하지 못하므로 멈춤" % e.errno)
+if os.path.lexists(p):
+    sys.exit("control socket 항목이 남음: 게이트웨이가 시작하지 못하므로 멈춤")
+'
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   --env-file "$ENVF" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \
   -e OPS_LLM_CAP_USD="${OPS_LLM_CAP_USD:-10}" -e OPS_LLM_SINCE="${OPS_LLM_SINCE:-2026-12-17}" \

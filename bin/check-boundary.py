@@ -239,6 +239,64 @@ def gateway_user() -> Optional[str]:
     return None
 
 
+# 게이트웨이 생존(12-19 발견): control socket을 열지 못하면 게이트웨이가 시작 단계에서 죽고 s6가 약 20초마다 되살린다.
+# 컨테이너는 Running이고 다른 점검은 모두 통과해 Slack 응답이 멈춘 것을 못 봤다. Hermes 클라이언트와 같은 순서로
+# 소켓(직접 경로, 없으면 gateway.sock.path 포인터가 가리키는 control.sock)에 붙어 보고, 듣는 프로세스(SO_PEERCRED)가
+# 60초 넘게 살아 있어야 통과한다(소켓을 연 뒤 죽는 재시작 반복도 잡게). 재시작 직후면 최대 90초 기다린다.
+# 이 점검은 게이트웨이 프로세스 생존만 본다(Slack 연결 끊김은 범위 밖).
+GATEWAY_MIN_AGE_S = 60
+GATEWAY_PROBE = r"""
+import os, socket, struct, time
+HOME = "/opt/data"
+def target():
+    d = os.path.join(HOME, "gateway.sock")
+    if os.path.exists(d):
+        return d
+    try:
+        t = open(os.path.join(HOME, "gateway.sock.path"), encoding="utf-8-sig").read().strip()
+    except OSError:
+        return None
+    return t if t.endswith("/control.sock") and os.path.exists(t) else None
+def age(pid):
+    start = int(open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[19])
+    return float(open("/proc/uptime").read().split()[0]) - start / os.sysconf("SC_CLK_TCK")
+last = "no-socket"
+deadline = time.time() + 90
+while True:
+    t = target()
+    if t:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(3)
+        try:
+            s.connect(t)
+            pid = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+            last = "ok %d" % age(pid)
+        except OSError as e:
+            last = "errno %s" % e.errno
+        finally:
+            s.close()
+    else:
+        last = "no-socket"
+    if last.startswith("ok") and int(last.split()[1]) >= MIN_AGE or time.time() > deadline:
+        break
+    time.sleep(5)
+print(last)
+""".replace("MIN_AGE", str(GATEWAY_MIN_AGE_S))
+
+
+def judge_gateway(code: int, out: str) -> Tuple[bool, str]:
+    words = out.strip().split()
+    ok = code == 0 and len(words) == 2 and words[0] == "ok" and words[1].isdigit() and int(words[1]) >= GATEWAY_MIN_AGE_S
+    why = "" if ok else (f" — {(out.strip() or '출력 없음')[:60]}"
+                         ". 'ok N'이면 듣는 프로세스가 N초째(재시작 반복 의심), errno·no-socket이면 소켓을 못 염."
+                         " docker logs에서 control socket 오류를 보고 bin/run-hermes.sh로 다시 띄운다")
+    return ok, f"게이트웨이 control socket 응답·{GATEWAY_MIN_AGE_S}초 이상 생존(시작 실패로 재시작을 되풀이하지 않음, Slack 연결은 범위 밖){why}"
+
+
+def gateway_checks() -> List[Tuple[bool, str]]:
+    return [judge_gateway(*sh(["docker", "exec", NAME, "/opt/hermes/.venv/bin/python", "-c", GATEWAY_PROBE]))]
+
+
 def thread_checks(ts: str) -> List[Tuple[bool, str]]:
     """그 스레드에서 Hermes가 부른 툴이 0건인지: Hermes 세션 기록과 OPS 감사 기록 두 곳에서 센다."""
     db = DATA / "state.db"
@@ -482,6 +540,7 @@ def main() -> int:
     rows += read_account_checks(inspect)
     rows += runner_checks(inspect)
     rows += verify_checks()
+    rows += gateway_checks()
     user = gateway_user()
     rows.append((bool(user) and user != "root", f"gateway 실행 계정 {user or '알 수 없음'}(root 아님)"))
     rows.append((same_config(ROOT / "hermes" / "config.yaml", DATA / "config.yaml", profile),

@@ -416,7 +416,7 @@ class DispatchHookTest(Base):
         self.assertEqual(self.hooks.pre_gateway_dispatch(event=mk("UOTHERBOT9", True))["action"], "skip")
 
 
-HHMM = r"^\d{2}:\d{2}$"
+HHMM = r"^(?:\d{2}-\d{2} )?\d{2}:\d{2}$"  # 마감이 자정을 넘으면 waits.deadline_kst가 날짜를 붙인다
 
 
 def clarify_result(outcome):

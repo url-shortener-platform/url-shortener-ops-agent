@@ -170,6 +170,16 @@ class ContainerTest(unittest.TestCase):
         self.assertEqual(len(bad), 2)
         self.assertTrue(all(ok for ok, _ in cb.judge_listen(ports[:2])))
 
+    def test_gateway_socket(self):
+        self.assertTrue(cb.judge_gateway(0, "ok 3600\n")[0])
+        self.assertTrue(cb.judge_gateway(0, "ok 60")[0])
+        self.assertFalse(cb.judge_gateway(0, "ok 12\n")[0], "소켓을 연 뒤 곧 죽는 재시작 반복")
+        self.assertFalse(cb.judge_gateway(0, "errno 111\n")[0])
+        self.assertFalse(cb.judge_gateway(0, "no-socket\n")[0])
+        self.assertFalse(cb.judge_gateway(0, "ok\n")[0])
+        self.assertFalse(cb.judge_gateway(1, "Error response from daemon: container is not running")[0])
+        self.assertIn("errno 98", cb.judge_gateway(0, "errno 98")[1])
+
     def test_same_config_ignores_hermes_version_line(self):
         d = Path(tempfile.mkdtemp())
         (d / "a.yaml").write_text("x: 1\n")
