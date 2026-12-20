@@ -168,11 +168,14 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
         # 스레드 이전 글(Hermes가 모델 맥락으로 붙이는 channel_context)에서 ops-report가 올린 DB 접근 결과물의
         # 접속 안내 줄을 뺀다(6단계-2e-3 후속). 사람 글은 그대로. 대화 저장보다 먼저라 세션 기록에도 남지 않는다.
         # rewrite는 text만 바꾸므로 같은 이벤트의 칸을 직접 고친다(rewrite의 dataclasses.replace도 이 값을 옮긴다).
+        # 이어서 IPv4·비밀값을 가린다(아래 이번 턴 글과 같은 가림): 요청자가 Hermes를 부르지 않고 스레드에 쓴 IP도
+        # 나중에 부르면 이 맥락으로 들어온다. 안내 거르기는 원문과 글자로 대조하므로 가림은 그 뒤에 한다.
         cc = getattr(event, "channel_context", None)
         if isinstance(cc, str) and cc:
             try:
                 scrubbed = slackread.scrub_event_context(cc, str(getattr(source, "chat_id", None) or ""),
                                                          str(getattr(source, "thread_id", None) or ""))
+                scrubbed = guard.mask(scrubbed)
             except Exception as e:  # 거르기 실패: 맥락만 가리고 이번 글은 그대로 넘긴다(글을 조용히 버리지 않게)
                 scrubbed = f"[스레드 이전 글 가림: 거르기 실패({type(e).__name__})]\n\n"
             if scrubbed != cc:

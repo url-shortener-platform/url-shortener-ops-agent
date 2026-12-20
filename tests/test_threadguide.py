@@ -239,6 +239,28 @@ class ThreadGuideTest(base.Base):
         self.assertNoGuide(ev.channel_context)
         self.assertIn("거르기 실패", ev.channel_context)
 
+    def test_hook_masks_ip_and_secret_in_context(self):
+        """스레드 이전 글(맥락)의 IPv4·비밀값도 가린다. 이번 턴 글이 깨끗해도(rewrite 없이) 맥락은 고친다."""
+        ip_line = "홍길동: 내 IP는 203.0.113.10 이고 키는 xoxb-1234567890-abcdef 야"
+        ev = self.event(A, "<@UHERMES01> 등록해 줘", context(ip_line, bot_line()))
+        self.assertIsNone(self.hooks.pre_gateway_dispatch(event=ev))
+        self.assertNotIn("203.0.113.10", ev.channel_context)
+        self.assertNotIn("xoxb-1234567890", ev.channel_context)
+        self.assertIn(self.guard.IP_MASK, ev.channel_context)
+        self.assertIn("홍길동: 내 IP는", ev.channel_context)     # 사람 글의 나머지는 그대로
+        self.assertNoGuide(ev.channel_context)                    # 안내 거르기도 그대로 된다(가림이 대조를 깨지 않음)
+        self.assertIn(collapse(NUM), ev.channel_context)
+        # 안내 모양이 없는 맥락(스레드를 다시 읽지 않는 길)도 가린다
+        ev = self.event(A, "등록해 줘", context("홍길동: 198.51.100.7 로 해 줘"))
+        self.assertIsNone(self.hooks.pre_gateway_dispatch(event=ev))
+        self.assertNotIn("198.51.100.7", ev.channel_context)
+        self.assertEqual(self.fetches, 1)
+        # 가릴 것이 없으면 맥락을 바꾸지 않는다
+        clean = context("홍길동: 앱 정상이야?")
+        ev = self.event(A, "확인해 줘", clean)
+        self.assertIsNone(self.hooks.pre_gateway_dispatch(event=ev))
+        self.assertEqual(ev.channel_context, clean)
+
     def test_tool_result_has_no_guide(self):
         """툴 결과(모델로 가는 값)에도 안내가 없다: 스레드에 결과물이 있어도 접근 툴은 스레드 원문을 결과로 내지 않는다.
         허가된 뒤 결과에 안내가 없는 것은 test_accesstools(granted 시험)가 본다."""
