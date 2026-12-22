@@ -676,7 +676,7 @@ class OpsPowerUpTest(unittest.TestCase):
             self.assertNotIn(ACC, text, name)                                    # 저장도 계정 ID 0
         self.secret_free()
         self.assertTrue(any("4시간" in o for o in self.out), self.out)
-        self.assertTrue(any("판정: 켜기 끝" == o for o in self.out), self.out)
+        self.assertTrue(any("판정: 켜기 끝, 연결과 자격만(설치는 --tfdir)" == o for o in self.out), self.out)
 
     def test_kubeconfig_is_separate_and_default_context_untouched(self):
         self.assertEqual(self.cmd("up"), 0, self.out)

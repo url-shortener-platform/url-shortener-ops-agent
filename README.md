@@ -90,6 +90,13 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 6. **다시 켜기**: Docker Desktop이나 Mac을 다시 켠 뒤에는 `bin/lab-up.sh` 하나로 minikube → Hermes·기록기 → 러너 시작기 → 점검 순서로 세운다(5단계-6). 컨테이너 자동 재시작 정책은 쓰지 않는다(minikube API 포트가 바뀌어 순서가 필요함)
 7. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
 
+### AWS 세션 켜기·끄기(6단계-3h)
+
+- 켜기: `bin/ops-apply.sh`로 클러스터를 만든 뒤 `bin/ops-power.sh up --tfdir <플랫폼 main 폴더>/terraform`. 연결, Hermes 자격, 앱·관측 설치 21단계(`bin/ops-install.py`), 점검까지 한다. 멈추면 이유를 고치고 같은 명령을 다시 돌린다. `--tfdir`이 없으면 연결과 자격만 한다.
+- 설치 전에 원본이 GitHub main 그대로인지, 비밀값 파일·채널·URL이 맞는지 모두 본다. 하나라도 어긋나면 클러스터를 바꾸지 않는다.
+- 비밀값 파일: `.env`(prod 채널 ID, 봇 토큰), `oncall/irm-eks-alertmanager.url`, `oncall/hc-eks-watchdog.url`, `~/.local/share/url-shortener-install/credentials/`(DB·Redis·Grafana·Slack Webhook). 모두 권한 600.
+- 끄기: `bin/ops-power.sh down --tfdir <같은 폴더>`.
+
 ### EKS 읽기(6단계-3f)
 
 - 자격: `bin/ops-power.sh up`·`renew`가 최대 4시간짜리 임시 자격을 `hermes-data/ops-read-eks/`에 쓴다. Hermes에는 이 폴더를 읽기 전용으로 덮어 연결하고, 플러그인이 15분짜리 접속 토큰을 메모리에서만 만든다(`ekstoken.py`).

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """AWS 세션 켜기·끄기(6단계-3, 결정 1·2·10). 사용자 터미널에서만 돌린다. down·status는 6-3b, up·renew는 6-3c.
 
-  bin/ops-power.sh up [--profile P]          # 클러스터는 bin/ops-apply.sh로 먼저 만든다
+  bin/ops-power.sh up --tfdir <플랫폼 main 폴더>/terraform [--profile P]   # 클러스터는 bin/ops-apply.sh로 먼저 만든다
+  bin/ops-power.sh up [--profile P]          # 설치 없이 연결과 Hermes 자격만(1~7)
   bin/ops-power.sh renew [--profile P]       # Hermes EKS 읽기 자격만 다시 받는다
   bin/ops-power.sh down --tfdir <플랫폼 terraform 폴더> [--profile P] [--skip-evidence] [--skip-k8s] [--force-destroy]
   bin/ops-power.sh status [--profile P]
@@ -20,6 +21,10 @@ up 순서(결정 ㉠·㉤):
       credentials.json  {"AccessKeyId","SecretAccessKey","SessionToken","Expiration"}  (값은 화면에 내지 않는다)
       cluster.json      {"cluster","region","endpoint","context"}
       ca.crt            클러스터 CA(PEM)
+  --tfdir이 있으면 설치까지 한다(6단계-3h, bin/ops-install.py). 이때 1은 down과 같은 가드(계정·practice backend·environment)이고,
+  클러스터 이름·리전과 역할 ARN을 그 폴더의 terraform output과 맞춰 본다(ARN 파일이 없으면 output 값으로 만든다).
+  비밀값 파일·채널·IRM URL·설치 원본(GitHub main 그대로)은 4보다 먼저 모두 확인한다. 하나라도 어긋나면 클러스터 변경 0.
+  8 설치 21단계(순서와 까닭은 ops-install.py). 멈추면 고친 뒤 같은 명령을 다시 돌린다. 세션 3시간이 지나면 새 단계를 시작하지 않는다.
 renew: 가드 → 켜진 세션과 cluster.json이 있는지 → 같은 역할로 credentials.json만 다시 쓴다. 세션 경과는 status와 같은
   기준(3:00 철거 준비, 3:30 철거 시작 시각 지남)으로 보인다.
 up·renew가 남기는 파일과 출력에는 계정 ID를 넣지 않는다(오류 문장은 ops-evidence.Masker로 가린다).
@@ -61,6 +66,7 @@ import signal
 import subprocess
 import sys
 import time
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -112,8 +118,9 @@ guard = _load("aws_guard", "aws-guard.py")
 evidence = _load("ops_evidence", "ops-evidence.py")
 
 
-def run_cmd(cmd: List[str], interactive: bool = False, env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
-    """명령 한 번. interactive면 화면·입력을 그대로 넘긴다(terraform destroy의 yes)."""
+def run_cmd(cmd: List[str], interactive: bool = False, env: Optional[Dict[str, str]] = None,
+            stdin: Optional[str] = None) -> Tuple[int, str, str]:
+    """명령 한 번. interactive면 화면·입력을 그대로 넘긴다(terraform destroy의 yes). stdin은 비밀값이 든 문서를 넘길 때 쓴다."""
     e = dict(os.environ, **(env or {}))
     try:
         if interactive:
@@ -125,7 +132,7 @@ def run_cmd(cmd: List[str], interactive: bool = False, env: Optional[Dict[str, s
                 return p.wait(), "", ""
             finally:
                 signal.signal(signal.SIGINT, old)
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=e)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=e, input=stdin)
     except subprocess.TimeoutExpired:
         return 124, "", "timeout"
     except OSError as err:
@@ -262,6 +269,8 @@ class Stop(Exception):
 
 
 class Power:
+    installer = staticmethod(lambda *a: _load("ops_install", "ops-install.py").Installer(*a))      # 시험에서 바꾼다
+
     def __init__(self, profile: str, run: Runner = run_cmd, http: Http = http_json,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc), out=print,
@@ -270,6 +279,7 @@ class Power:
         self.ask, self.spawn = ask, spawn
         self.cluster = os.environ.get("OPS_EKS_CLUSTER") or CLUSTER
         self.info: Dict[str, Any] = {}          # eks describe-cluster의 cluster
+        self.outs: Dict[str, Any] = {}          # terraform output -json(target이 채운다)
 
     # ── 명령 꼴 ────────────────────────────────────────────
     def aws(self, *args: str) -> List[str]:
@@ -323,7 +333,8 @@ class Power:
             outs = json.loads(so or "{}")
         except ValueError:
             raise Stop(3, "막음: terraform output 결과가 JSON이 아니다")
-        name = (outs.get("eks_cluster_name") or {}).get("value")
+        self.outs = outs if isinstance(outs, dict) else {}
+        name = (self.outs.get("eks_cluster_name") or {}).get("value")
         env_name = os.environ.get("OPS_EKS_CLUSTER")
         if name and env_name and name != env_name:
             raise Stop(3, f"막음: terraform state의 클러스터({name})와 OPS_EKS_CLUSTER({env_name})가 다르다")
@@ -632,8 +643,8 @@ class Power:
         self.out("통과: 잠자기 막기 시작(caffeinate)")
         return ""
 
-    def role_arn(self) -> str:
-        """환경·파일에서 역할 ARN을 읽고 실습 계정의 그 역할인지 본다. 값은 출력하지 않는다."""
+    def role_arn(self, tf: str = "") -> str:
+        """환경·파일(없으면 terraform output 값 tf)에서 역할 ARN을 읽고 실습 계정의 그 역할인지 본다. 값은 출력하지 않는다."""
         env = (os.environ.get(ROLE_ARN_ENV) or "").strip()
         try:
             f = ROLE_ARN_FILE.read_text().strip()
@@ -641,7 +652,9 @@ class Power:
             f = ""
         if env and f and env != f:
             raise Stop(3, f"막음: Hermes 읽기 역할 ARN이 {ROLE_ARN_ENV}와 aws/{ROLE_ARN_FILE.name}에서 다르다. 하나만 둔다")
-        arn = env or f
+        arn = env or f or tf
+        if tf and arn != tf:
+            raise Stop(3, f"막음: Hermes 읽기 역할 ARN({ROLE_ARN_ENV} 또는 aws/{ROLE_ARN_FILE.name})이 terraform output과 다르다")
         if not arn:
             raise Stop(3, f"막음: Hermes 읽기 역할 ARN이 없다. {ROLE_ARN_ENV} 또는 aws/{ROLE_ARN_FILE.name}에 둔다"
                           f"(핵심 인프라 terraform output)")
@@ -689,21 +702,37 @@ class Power:
             {"cluster": self.cluster, "region": REGION, "endpoint": ep, "context": CONTEXT}))
 
     # ── 명령 ───────────────────────────────────────────────
-    def up(self, who=None) -> int:
-        code, lines = guard.check_account(self.profile, **({"who": who} if who else {}))
+    def up(self, who=None, tfdir: str = "") -> int:
+        if tfdir:
+            bad = tf_overrides(tfdir)
+            if bad:
+                self.out(f"막음: terraform 동작을 바꾸는 설정이 있다({', '.join(bad)}). 빼고 다시 돌린다(다른 state의 값으로 설치할 수 있음)")
+                return 3
+        code, lines = (guard.check_tf(tfdir, self.profile, **({"who": who} if who else {})) if tfdir
+                       else guard.check_account(self.profile, **({"who": who} if who else {})))
         for ln in lines:
             self.out(ln)
         if code != 0:
             return code
         warn = []
         try:
-            arn = self.role_arn()
+            inst, tf_arn = None, ""
+            if tfdir:
+                self.target(tfdir)
+                if not self.bound:
+                    raise Stop(1, "막음: terraform state에 클러스터 출력이 없다. bin/ops-apply.sh로 먼저 만든다")
+                inst = self.installer(types.SimpleNamespace(**globals()), self, tfdir)
+                inst.preflight()
+                tf_arn = inst.roles[ROLE_NAME]
+            arn = self.role_arn(tf_arn)
             if self.cluster_state() == "absent":
                 raise Stop(1, f"막음: 클러스터 {self.cluster} 없음(리전 {REGION}). bin/ops-apply.sh로 먼저 만든다")
             status = self.info.get("status")
             if status != "ACTIVE":
                 raise Stop(1, f"막음: 클러스터 {self.cluster}이(가) 아직 ACTIVE가 아니다({status or '?'}). 기다린 뒤 다시 up")
             self.endpoint_ca()
+            if tf_arn and not ROLE_ARN_FILE.exists():
+                write_private(ROLE_ARN_FILE, arn + "\n")                # renew는 tfdir 없이 돈다
             w = self.ensure_caffeinate()
             if w:
                 warn.append(w)
@@ -712,8 +741,13 @@ class Power:
             self.out(f"통과: kubeconfig {KUBECONFIG.name}(context {CONTEXT}), kubectl 연결")
             self.write_cluster_files()
             self.issue(arn)
+            if inst:
+                inst.install()
+                warn += inst.warn
         except Stop as s:
             self.out(str(s))
+            if self.active_start():
+                self.out(self.session_line())
             return s.code
         except OSError as e:
             self.out(f"막음: 로컬 파일 쓰기 실패({type(e).__name__}). 고친 뒤 다시 up(이어서 한다)")
@@ -721,7 +755,7 @@ class Power:
         for w in warn:
             self.out(w)
         self.out(self.session_line())
-        self.out("판정: 켜기 끝" + (f"(경고 {len(warn)})" if warn else ""))
+        self.out(("판정: 켜기 끝" if tfdir else "판정: 켜기 끝, 연결과 자격만(설치는 --tfdir)") + (f"(경고 {len(warn)})" if warn else ""))
         return 0
 
     def renew(self, who=None) -> int:
@@ -854,7 +888,10 @@ def main(argv=None, power: Optional[Power] = None, who=None) -> int:
     ap = argparse.ArgumentParser(description="AWS 세션 켜기·끄기(사용자 터미널 전용)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("up", "renew"):
-        sub.add_parser(name).add_argument("--profile", default=os.environ.get("AWS_PROFILE") or guard.DEFAULT_PROFILE)
+        u = sub.add_parser(name)
+        u.add_argument("--profile", default=os.environ.get("AWS_PROFILE") or guard.DEFAULT_PROFILE)
+        if name == "up":
+            u.add_argument("--tfdir", default="", help="플랫폼 main 폴더의 terraform/. 있으면 앱·관측까지 설치한다")
     d = sub.add_parser("down")
     d.add_argument("--tfdir", required=True)
     d.add_argument("--profile", default=os.environ.get("AWS_PROFILE") or guard.DEFAULT_PROFILE)
@@ -868,8 +905,10 @@ def main(argv=None, power: Optional[Power] = None, who=None) -> int:
     p.profile = a.profile
     if a.cmd == "down":
         return p.down(a.tfdir, a.skip_evidence, a.skip_k8s, a.force_destroy, who)
-    if a.cmd in ("up", "renew"):
-        return getattr(p, a.cmd)(who)
+    if a.cmd == "up":
+        return p.up(who, a.tfdir)
+    if a.cmd == "renew":
+        return p.renew(who)
     return p.status(who)
 
 
