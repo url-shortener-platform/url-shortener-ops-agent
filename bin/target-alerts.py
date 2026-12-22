@@ -102,8 +102,10 @@ def config(channel: str, aid: str, mark: str = "", irm: bool = False, hc: bool =
     mark: 훈련 표시(drill_mark). 멘션 바로 뒤, 굵은 제목 앞에 붙는다."""
     first = (f'{{{{ if eq .Status "firing" }}}}<@{aid}> {mark}*🚨 알람 발생: {{{{ .CommonLabels.alertname }}}}*'
              f'{{{{ else }}}}{mark}*✅ 알람 해소: {{{{ .CommonLabels.alertname }}}}*{{{{ end }}}}')
-    start = '{{ ((index .Alerts 0).StartsAt | tz "Asia/Seoul").Format "15:04:05" }}'
-    summary = '{{ (index .Alerts 0).Annotations.summary }}'
+    # 한 묶음에 해소된 알람이 섞여도 발생 중인 알람을 가리킨다(Hermes는 지문이 활성일 때만 조치한다). prod 글과 같은 방식(6-3e)
+    one = "(index (or .Alerts.Firing .Alerts) 0)"
+    start = f'{{{{ ({one}.StartsAt | tz "Asia/Seoul").Format "15:04:05" }}}}'
+    summary = f"{{{{ {one}.Annotations.summary }}}}"
     routes = ""
     receivers = ""
     if hc:
@@ -159,9 +161,10 @@ def config(channel: str, aid: str, mark: str = "", irm: bool = False, hc: bool =
           *위치:* {{{{ .CommonLabels.namespace }}}} · {{{{ .CommonLabels.cluster_id }}}}
           *요약:* {summary}
           *시작:* {start} KST
-          *지문:* `{{{{ (index .Alerts 0).Fingerprint }}}}`
-        title: ''
-        text: ''
+          *지문:* `{{{{ {one}.Fingerprint }}}}`
+        title: '{{{{ "" }}}}'
+        title_link: '{{{{ "" }}}}'
+        text: '{{{{ "" }}}}'
         fallback: '{mark}{{{{ .CommonLabels.alertname }}}} {{{{ .Status }}}}'
         send_resolved: true
 """

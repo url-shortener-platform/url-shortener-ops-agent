@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from . import audit, context, guard, instance, ledger, llmguard, logmask, people, slackread, waits
+from . import audit, clusters, context, guard, instance, ledger, llmguard, logmask, people, slackread, waits
 
 BLOCK_IP = ("차단: 툴 인자에 IP 주소가 들어 있습니다. IP는 툴이 요청자 원문에서 직접 읽으므로 "
             "인자에서 빼고 다시 부르세요.")
@@ -133,6 +133,34 @@ def post_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, r
             pass  # 닫기 실패면 가짜 ops-report가 clarify 마감 뒤에 닫는다(fake-report/post.py expiry)
 
 
+def transform_tool_result(tool_name: str = "", result: Any = None, **_kw: Any) -> Optional[str]:
+    """모든 툴 결과에서 AWS 계정 ID를 가린 뒤 모델에 넘긴다(6단계-3f, 결정 12). 바꿀 것이 없으면 None.
+    읽기 툴은 자기 안에서 이미 가렸다. Hermes는 이 훅이 실패하면 원문을 넘기므로 오류는 여기서 잡아 결과를 버린다."""
+    if not isinstance(result, str) or not result:
+        return None
+    try:
+        strict = clusters.strict_here()
+        try:
+            body = json.loads(result)
+        except ValueError:
+            body = None
+        if isinstance(body, (dict, list)):  # 수는 그대로 두고 글자 칸만 가린다
+            masked = guard.mask_accounts_obj(body, strict)
+            text = result if masked == body else json.dumps(masked, ensure_ascii=False)
+            for a in guard.known_accounts():  # 칸 이름이나 수로 온 우리 계정 ID까지
+                text = text.replace(a, guard.ACCOUNT_MASK)
+            return text if text != result else None
+        out = guard.mask_accounts(result, strict)
+        return out if out != result else None
+    except Exception as e:
+        return json.dumps({"ok": False, "error": "mask_failed",
+                           "message": f"결과에서 계정 ID를 가리지 못해 버림({type(e).__name__}). 툴은 이미 실행됐으니 다시 부르기 전에 상태를 확인"},
+                          ensure_ascii=False)
+
+
+MEDIA_NOTE = "[첨부 파일 뺌: prod 채널에서는 그림·파일을 모델에 넘기지 않는다(글로 풀린 내용만 읽음). 필요한 내용은 글로 받을 것]"
+
+
 def _platform(source: Any) -> str:
     p = getattr(source, "platform", None)
     return str(getattr(p, "value", p) or "").lower()
@@ -154,6 +182,7 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
         if not instance.owner():  # 컨테이너 가드: 주인이 아닌 Hermes는 어떤 글도 모델에 넘기지 않는다
             return {"action": "skip", "reason": "ops-fake: 같은 데이터 폴더를 다른 Hermes가 쓰는 중"}
         source = getattr(event, "source", None)
+        strict = clusters.strict_here(str(getattr(source, "chat_id", None) or ""))  # prod 채널이면 계정 ID를 엄격하게
         platform = _platform(source)
         if not platform:
             return {"action": "skip", "reason": "ops-fake: 발신 경로를 알 수 없음"}
@@ -175,11 +204,14 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
             try:
                 scrubbed = slackread.scrub_event_context(cc, str(getattr(source, "chat_id", None) or ""),
                                                          str(getattr(source, "thread_id", None) or ""))
-                scrubbed = guard.mask(scrubbed)
+                scrubbed = guard.mask(scrubbed, strict)
             except Exception as e:  # 거르기 실패: 맥락만 가리고 이번 글은 그대로 넘긴다(글을 조용히 버리지 않게)
                 scrubbed = f"[스레드 이전 글 가림: 거르기 실패({type(e).__name__})]\n\n"
             if scrubbed != cc:
                 event.channel_context = scrubbed
+        quoted = getattr(event, "reply_to_text", None)  # 답글이 가리키는 글: Hermes가 이번 글 앞에 붙인다(run_inbound.py)
+        if isinstance(quoted, str) and quoted:
+            event.reply_to_text = guard.mask(quoted, strict)
         # 입구에서 IPv4·비밀값을 가린다(12-03 발견: Hermes 세션 DB·검색 색인·수신 기록·제목에 원문이 남음).
         # rewrite는 대화 저장보다 먼저 적용된다(v0.23.5 gateway/run_inbound_hooks.py). IP 등록 툴은
         # Slack 원문을 직접 읽으므로(slackread) 모델에게 가린 글을 줘도 기능은 그대로다.
@@ -188,9 +220,17 @@ def pre_gateway_dispatch(event: Any = None, **_kw: Any):
             masked = text
             if who.get("kind") == "bot" or "reporter" in (who.get("roles") or []):
                 masked = slackread.strip_guide_text(masked)  # 봇이 Hermes를 불러 올린 글(이어보기 등)에 안내가 섞여도
-            masked = guard.mask(masked)
-            if masked != text:
-                return {"action": "rewrite", "text": masked}
+            masked = guard.mask(masked, strict)
+        else:
+            text = masked = ""
+        if strict and getattr(event, "media_urls", None):  # 그림 속 계정 ID·IP는 가릴 수 없다. prod 채널에서는 모델에 넘기지 않는다
+            event.media_urls, event.media_types = [], []
+            for extra in ("media_text_inlined", "media_filenames"):
+                if hasattr(event, extra):
+                    setattr(event, extra, [])
+            masked = (masked + "\n\n" + MEDIA_NOTE).strip()
+        if masked != text:
+            return {"action": "rewrite", "text": masked}
         return None
     except Exception as e:  # 대응표를 못 읽는 등 → 버린다
         return {"action": "skip", "reason": f"ops-fake: 발신자 확인 실패({type(e).__name__})"}
@@ -201,7 +241,7 @@ def transform_llm_output(response_text: str = "", **_kw: Any) -> Optional[str]:
     바꿀 것이 없으면 None(원문 유지)."""
     if not response_text:
         return None
-    out = guard.mask(response_text)
+    out = guard.mask(response_text, clusters.strict_here())
     try:
         if not out.startswith(llmguard.BLOCK_HEAD):  # 상한 막기 글에는 붙이지 않는다
             out += llmguard.budget_note()

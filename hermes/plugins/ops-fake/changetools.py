@@ -22,7 +22,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import ghapp, ledger, opscatalog as oc, people, readtools, tools, waits
+from . import clusters, ghapp, ledger, opscatalog as oc, people, readtools, tools, waits
 
 KIND_VALUE, KIND_REVERT, KIND_PROMOTE = "value-pr", "revert-pr", "promote-pr"
 BASE = "main"
@@ -230,6 +230,8 @@ def followup_spec(rid: str, then: Any, requester: Optional[str]) -> Tuple[Option
     entry = exectools.PLAYBOOKS.get(name)
     if not entry or not entry.get("followup"):
         return None, [_f("F1", "then.playbook", "후속 작업으로 쓸 수 없는 playbook", ok)]
+    if not clusters.runs_here(entry, clusters.current()):  # 병합 뒤 lab에서 도는 작업을 prod 채널에서 걸지 않게(6단계-3f)
+        return None, [_f("F1", "then.playbook", "이 채널의 클러스터에는 이 작업의 실행 경로가 없음. lab 채널에서 요청할 것", None)]
     given = then.get("args") if then.get("args") is not None else {}
     if not isinstance(given, dict):
         return None, [_f("F1", "then.args", "인자는 객체여야 함", entry["args"])]
@@ -974,7 +976,7 @@ def promote_findings(cat: Dict[str, Any], files: List[Dict[str, Any]]) -> List[D
 
 def argo_view() -> Dict[str, Any]:
     """minikube Argo CD 앱(url-shortener)의 동기화·건강·배포 커밋. 읽기 계정은 이 앱 하나만 get할 수 있다."""
-    d = readtools._get(ARGO_APP)
+    d = readtools._get(ARGO_APP)  # 승격 근거는 늘 lab(minikube) Argo CD다(채널과 상관없음)
     st = (d or {}).get("status") or {}
     op = (st.get("operationState") or {})
     return {"sync": (st.get("sync") or {}).get("status"), "health": (st.get("health") or {}).get("status"),

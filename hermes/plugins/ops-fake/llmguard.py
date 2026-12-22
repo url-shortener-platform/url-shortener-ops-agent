@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from . import context, ledger, oncalltools, people
+from . import clusters, context, ledger, oncalltools, people
 
 OUTAGE_SEC = 90.0
 EXTEND_MAX = 3  # 타이머 때 요청이 진행 중이면(느린 재시도) 다시 건다. 최대 90초×4
@@ -40,7 +40,7 @@ SPEND_TTL = 60.0
 NOTE_RATIO = 0.8
 
 _lock = threading.Lock()
-_turns: Dict[str, Dict[str, Any]] = {}   # turn_id → {"err_since": 첫 미해결 오류 시각|None, "reason", "alarm": (name, thread)|None, "paged"}
+_turns: Dict[str, Dict[str, Any]] = {}   # turn_id → {"err_since": 첫 미해결 오류 시각|None, "reason", "alarm": (name, thread, cluster)|None, "paged"}
 _threads: Dict[str, str] = {}            # 알람 스레드 → 알람 이름(장애 훅은 글을 못 받으므로 pre_llm_call에서 적어 둠)
 _spend_cache: Dict[str, Any] = {"at": 0.0, "usd": None}
 _spend_fn: Optional[Callable[[], Optional[float]]] = None  # 시험에서 바꿔 끼운다
@@ -93,7 +93,7 @@ def spend() -> Optional[float]:
 
 
 def _alarm_turn(user_message: Any = None) -> Optional[tuple]:
-    """알람 봇이 시작한 턴이면 (알람 이름, 스레드). 사람이 쓴 글의 턴은 None(사람에게는 답이 곧 알림)."""
+    """알람 봇이 시작한 턴이면 (알람 이름, 스레드, 채널의 클러스터). 사람이 쓴 글의 턴은 None(사람에게는 답이 곧 알림)."""
     ctx = context.get()
     thread = ctx.get("thread", "")
     if not thread or not people.has_role(ctx.get("actor", ""), "alert"):
@@ -106,7 +106,7 @@ def _alarm_turn(user_message: Any = None) -> Optional[tuple]:
         if m:
             _threads[thread] = m.group(1)
         name = _threads.get(thread, FALLBACK_ALERT)
-    return name, thread
+    return name, thread, clusters.for_channel(ctx.get("chat"), clusters.LAB)
 
 
 def _page(alarm: tuple, summary: str) -> Optional[bool]:
@@ -116,7 +116,7 @@ def _page(alarm: tuple, summary: str) -> Optional[bool]:
 
     def go() -> None:
         try:
-            box["r"] = json.loads(oncalltools.send("trigger", alarm[0], alarm[1], "llm_unavailable", summary))
+            box["r"] = json.loads(oncalltools.send("trigger", alarm[0], alarm[1], "llm_unavailable", summary, alarm[2]))
         except Exception as e:
             box["r"] = {"ok": False, "error": type(e).__name__}
     th = threading.Thread(target=go, name="ops-llm-page", daemon=True)

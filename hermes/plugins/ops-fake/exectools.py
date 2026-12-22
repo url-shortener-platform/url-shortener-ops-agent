@@ -18,7 +18,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import context, ghapp, ledger, people, statesync, waits
+from . import clusters, context, ghapp, ledger, people, statesync, waits
 
 WORKFLOW = "ops-run.yml"
 # 화면 승인 대기(4단계-1). ops-run gate job은 30분 기다린 뒤 exec-gate를 취소하고 거절을 알린다.
@@ -27,14 +27,18 @@ WORKFLOW = "ops-run.yml"
 APPROVAL_WAIT_MIN = 40
 # 자동 사슬은 ops-run이 제안 모드(스위치·오판 2회)로 바꿀 수 있어 Hermes는 미리 모른다. 늘 승인 대기로 적어
 # 유휴 정리가 먼저 닫지 않게 한다: 승인 30분 + 조치 + 복구 검증(최대 10분). 12-15 15:23 실물에서 제안 모드 요청을 15분 만에 닫은 것을 고침
-AUTO_WAIT_MIN = 50
+# prod는 job 제한 시간의 합(접수 5 + 승인 40 + 시작 전 확인 10 + 조치 15 + 검증 10 + 정리 5 = 85분)보다 길고, ops-sweep이
+# 실행 중인 요청의 마감을 미루는 시간(opsstate INFLIGHT_MIN 90분)과 같다(6단계-3g).
+# 먼저 닫히면 실패 결과를 읽어도 비상 호출이 나가지 않으므로 넉넉한 쪽으로 둔다
+AUTO_WAIT_MIN = {clusters.LAB.id: 50, clusters.EKS.id: 90}
 BOT = "github-actions[bot]"
 # 실제 경로로 실행하는 playbook(ops-exec playbooks/catalog.json에서 켠 것). 나머지는 아직 가짜 경로다.
 PLAYBOOKS: Dict[str, Dict[str, Any]] = {
     # followup: DNS 값 PR의 후속 작업(C1·C2, 6단계-1)으로 쓸 수 있는 것. 지금은 시험용 noop만
     "noop": {"roles": ["admin"], "title": "실행 경로 시험(noop)", "args": {}, "followup": True},
     # 결정 4 자동 실행(A1, 3단계-4). 같은 대상 60분 2회 상한은 ops-run이 실행 장부로 센다(정본 하나)
-    "rolling-restart": {"roles": ["auto_exec"], "title": "api 재시작", "args": {"target": "api"}},
+    # clusters: 실행 경로가 있는 클러스터(칸이 없으면 lab만). prod는 자동 사슬만 쓴다(아래 request가 사람 요청을 거절, 6단계-3g)
+    "rolling-restart": {"roles": ["auto_exec"], "title": "api 재시작", "args": {"target": "api"}, "clusters": ["ops-lab", "urlshortener"]},
     # A3(3단계-5). dev(ops-lab) DB만. 자동 4종 밖이라 approver·admin만(결정 3). 인자는 툴 입력에서 허용 값만 받는다(build_args)
     # screen: 화면 승인(4단계-1 결정 4). ops-run이 Slack 원문으로 승인 카드를 올리고 GitHub 환경 승인 뒤에만 실행한다
     "rds-temp-user": {"roles": ["approver", "admin"], "title": "dev DB 읽기 전용 임시 계정", "args": None, "screen": True},
@@ -118,6 +122,16 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
     """auto: 자동 사슬(autochain)이 부를 때만. 알람 봇이 연 스레드의 조치는 자동 사슬로만 한다(5단계-4에서 닫은 빈틈:
     알람 스레드에서 사람 말 한마디와 모델 판단만으로 재시작이 되던 길)."""
     entry = PLAYBOOKS[playbook]
+    try:
+        cl = clusters.for_channel(ctx.get("chat"))
+    except clusters.UnknownChannel as e:
+        return _err("cluster_no_exec", f"{e}. 실행 0건")
+    if not clusters.runs_here(entry, cl):  # prod 채널의 요청이 lab을 조치하지 않게(6단계-3f)
+        return _err("cluster_no_exec", f"이 채널은 {cl.title}이고 '{entry['title']}'의 실행 경로는 lab(ops-lab)에만 있다. "
+                                       "lab 조치면 lab 채널에서 새 메시지로 요청할 것. 실행 0건")
+    if cl is not clusters.LAB and not auto:  # prod 조치는 알람 봇 스레드의 자동 사슬만(6단계-3g). ops-run도 같은 이유로 거절한다
+        return _err("cluster_no_exec", f"이 채널은 {cl.title}이고 prod 조치는 알람의 자동 사슬로만 한다. 사람 요청으로는 실행하지 않는다. "
+                                       "lab 조치면 lab 채널에서 새 메시지로 요청할 것. 실행 0건")
     run_args, bad = build_args(playbook, tool_args or {})
     if bad:
         return bad
@@ -165,7 +179,8 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         return _err("exec_unavailable", "실행 경로(hermes-exec 키)가 연결되지 않음. 실행 0건")
 
     def put(d):
-        d["exec_request"] = {"playbook": playbook, "args": run_args, **(auto or {})}
+        # cluster는 채널에서 정한 값만 적는다(ops-run이 채널·알람 글·시작 알림과 다시 대조한다)
+        d["exec_request"] = {"playbook": playbook, "args": run_args, **(dict(auto, cluster=cl.id) if auto else {})}
         d["state"] = "running"
         _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 실행 요청")
     ledger.update(rid, put)
@@ -193,7 +208,7 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         if entry.get("screen"):
             waits.start(d, "approval", APPROVAL_WAIT_MIN)
         elif auto:
-            waits.start(d, "approval", AUTO_WAIT_MIN)
+            waits.start(d, "approval", AUTO_WAIT_MIN[cl.id])
         _step(d, "ops_run_ansible_playbook", goal, f"ops-run 접수(run {run})")
     ledger.update(rid, mark)
     if entry.get("screen"):
@@ -249,7 +264,7 @@ def judge(comments: List[Dict[str, Any]], run: str) -> Tuple[str, Optional[str]]
     for line in mine:
         if "이미 실행한 요청" in line:
             continue
-        m = re.search(r"(?:정해진 실행 거절|조치 직전 검사에서 멈춤|실행 전에 멈춤)[:(]\s*([^·\n]*)", line)
+        m = re.search(r"(?:정해진 실행 거절|조치 직전 검사에서 멈춤|실행 전에 멈춤|화면 승인 단계에서 멈춤)[:(]\s*([^·\n]*)", line)
         if m:
             return "rejected", re.sub(r"\.\s*조치 0회\.?$", "", m.group(1).strip()).strip(" .")
     if "ops-run-claim" in text or "실행 시작" in text:
@@ -312,14 +327,17 @@ def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
 
 
 def failed_summary(title: str, run: str, why: Optional[str]) -> str:
-    """시작 전 확인에서 멈춘 실패(배포 중)는 이유와 조치 0회를 알린다. 복구 검증 실패(5단계-3)는 조치가 끝났지만
+    """시작 전 확인에서 멈춘 실패(배포 중, prod는 정지 표시·바뀐 배포 등도)는 이유와 조치 0회를 알린다. 복구 검증 실패(5단계-3)는 조치가 끝났지만
     복구를 확인하지 못했다고 수치와 함께 알린다. 그 밖의 실패는 다음 할 일을 붙인다(4단계 drift 시험에서 실패 뒤 답이
     "로그 끝"뿐이던 것, 6단계-0b). 같은 요청 다시 실행·Re-run은 ops-run이 조치하지 않으므로 새 요청으로 안내한다."""
     v = VERIFY_RE.search(why or "")
     if v and v.group(1) != "통과":
         return (f"❌ 실패: {title} — 조치는 끝났지만 복구 검증 {v.group(1)}(`{v.group(2) or '?'}`). "
                 f"복구되지 않았을 수 있으니 사람이 확인해야 함 — run {run}")
-    m = re.search(r"시작 전 확인에서 멈춤, 배포 중 `([^`]+)`", why or "")
+    m = re.search(r"시작 전 확인에서 멈춤, (?:배포 중 )?`([^`]+)`", why or "")
+    if m and "배포 중" not in m.group(0):
+        return (f"❌ 실패: {title} — 시작 전 확인에서 멈춤(`{m.group(1)}`), 조치 0회. "
+                f"대상은 바뀌지 않음. 이유 확인 필요 — run {run}")
     if m:
         return (f"❌ 실패: {title} — 배포 중이라 시작하지 않음(`{m.group(1)}`), 조치 0회. "
                 f"배포가 끝난 뒤 새 메시지로 다시 요청 — run {run}")
@@ -438,6 +456,8 @@ def status(rid: str, goal: str) -> str:
 def page_reason(state: str, why: Optional[str]) -> Optional[str]:
     """자동 사슬 결과가 사람을 불러야 하는가(결정 6·I6). 같은 알람을 다른 요청이 이미 조치한 중복은 부르지 않는다."""
     w = why or ""
+    if state == "rejected" and w.startswith("알람이 이미 풀림"):
+        return None  # prod 조치 직전에 EKS Alertmanager를 다시 읽어 활성이 아님(ops-run NOT_ACTIVE, 6단계-3g). 다시 발생하면 새 알람이 온다
     if state == "success" or "이미 조치함" in w or "이미 실행한" in w or "화면 승인 거절" in w:
         return None  # 중복, 또는 제안 모드에서 사람이 거절함(사람이 이미 결정했다). 만료는 아무도 답하지 않은 것이라 부른다
     if state == "failed":
@@ -455,7 +475,7 @@ def _page_if_auto(data: Dict[str, Any], state: str, why: Optional[str], summary:
     from . import oncalltools
     try:
         out = json.loads(oncalltools.send("trigger", req.get("alertname", ""), data.get("thread_ts", ""), reason,
-                                          re.sub(r"\s+", " ", summary)[:200]))
+                                          re.sub(r"\s+", " ", summary)[:200], clusters.for_channel(data.get("chat_id"), clusters.LAB)))
     except Exception as e:
         out = {"ok": False, "error": type(e).__name__}
     return {"paged": bool(out.get("ok")), "page_reason": reason,

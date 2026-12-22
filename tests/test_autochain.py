@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -26,12 +27,12 @@ class AutoChainTest(te.ExecTest):
         self.oc = sys.modules["ops_fake_under_test.oncalltools"]
         self.events = []
         self.first = {"ts": base.THREAD, "user": base.ALERT, "text": ALERT_TEXT}
-        self.am = [{"fingerprint": FP, "labels": {"alertname": "OpsApiMemoryHigh"}, "status": {"state": "active"},
+        self.am = [{"fingerprint": FP, "labels": {"alertname": "OpsApiMemoryHigh", "cluster_id": "ops-lab"}, "status": {"state": "active"},
                     "startsAt": STARTS}]
         self.post_fail = False
         self.slackread.set_fetch(lambda ch, th: [dict(self.first, ts=th)])
         self._get = self.rt._get
-        self.rt._get = lambda path, raw=False: self.am
+        self.rt._get = lambda path, raw=False, cluster=None: self.am
 
         def post(ch, th, text):
             if self.post_fail:
@@ -74,7 +75,8 @@ class AutoChainTest(te.ExecTest):
         self.assertEqual(d["requester"], base.ALERT)
         self.assertEqual(d["exec_request"], {"playbook": "rolling-restart", "args": {"target": "api"}, "origin": "auto-chain",
                                              "alertname": "OpsApiMemoryHigh", "fingerprint": FP, "starts_at": STARTS,
-                                             "notice_ts": "1797308000.000200"})
+                                             "notice_ts": "1797308000.000200", "cluster": "ops-lab"})
+        self.assertIn("*대상:* lab(dev) `ops-lab`\n", notice)
 
     def test_slack_stored_shortcode_form_with_drill_mark(self):
         """Slack이 돌려주는 실제 모양: 이모지는 :코드:, 훈련 표시가 멘션 뒤에 붙음(12-15 14:47 실물에서 not_firing으로 멈춘 경우)."""
@@ -110,6 +112,17 @@ class AutoChainTest(te.ExecTest):
         self.assertEqual(self.events, [])
 
     # ---- 5-6 결정 4: I9는 코드가 바로 호출 ----
+    def test_api_down_pages_by_code_at_once(self):
+        """준비된 api 파드 0은 재시작하지 않고 바로 부른다(6단계-3g 결정). 풀린 알람이면 부르지 않는다."""
+        self.first["text"] = ALERT_TEXT.replace("OpsApiMemoryHigh", "OpsApiDown")
+        self.am = [dict(self.am[0], labels={"alertname": "OpsApiDown", "cluster_id": "ops-lab"})]
+        r = self.chain()
+        self.assertEqual((r["status"], r["paged"], r["card"]), ("paged", True, "api 전체 다운"), r)
+        self.assertEqual(self.events, [("page", "always_page")])
+        self.am[0]["status"] = {"state": "resolved"}
+        self.assertEqual(self.chain()["error"], "not_active")
+        self.assertEqual(self.kinds(), ["page"])
+
     def i9(self):
         self.first["text"] = ALERT_TEXT.replace("OpsApiMemoryHigh", "HighErrorRate")
         self.am = [dict(self.am[0], labels={"alertname": "HighErrorRate"})]
@@ -148,13 +161,13 @@ class AutoChainTest(te.ExecTest):
         self.assertEqual(self.events, [])
 
     # ---- 5-6 결정 2: 60분 안 세 번째 재발은 알림·조치 없이 호출 ----
-    def ledger_with(self, minutes_ago, playbook="rolling-restart", key="api", login="github-actions[bot]"):
+    def ledger_with(self, minutes_ago, playbook="rolling-restart", key="api", login="github-actions[bot]", **more):
         import datetime as dt
         now = dt.datetime.now(dt.timezone.utc)
         cs = []
         for i, m in enumerate(minutes_ago):
             rec = {"rid": f"op-prev{i:04d}", "run": str(100 + i), "playbook": playbook, "key": key,
-                   "at": (now - dt.timedelta(minutes=m)).isoformat()}
+                   "at": (now - dt.timedelta(minutes=m)).isoformat(), **more}
             cs.append({"user": {"login": login}, "body": f"<!-- ops-run-ledger:{json.dumps(rec)} -->x"})
         inner = self.gh.exec_api
 
@@ -252,6 +265,16 @@ class AutoChainTest(te.ExecTest):
         self.assertIsNone(ex.page_reason("rejected", "조치 직전 검사에서 멈춤: 화면 승인 거절(aa). 조치 0회"))
         self.assertEqual(ex.page_reason("rejected", "화면 승인 만료(30분 안에 승인 없음, exec-gate run 취소)"), "action_failed")
 
+    def test_alert_gone_before_action_does_not_page(self):
+        """prod: 조치 직전에 알람이 풀려 있으면 조치 0회·호출 없음(6단계-3g). 다른 이유의 멈춤은 그대로 부른다."""
+        r = self.finish("🚫 조치 직전 검사에서 멈춤: 알람이 이미 풀림(또는 묵음) — 조치할 것이 없음. 조치 0회")
+        self.assertEqual(r["status"], "rejected")
+        self.assertNotIn("paged", r)
+        self.assertEqual(self.events, [])
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        self.assertEqual(ex.page_reason("rejected", "시작 전 확인 결과가 없음"), "action_failed")
+        self.assertEqual(ex.page_reason("failed", "실행 끝: 실패(알람이 이미 풀림)"), "action_failed", "실패는 문구와 상관없이 부른다")
+
     def test_success_does_not_page(self):
         r = self.finish("✅ 실행 끝: 성공 · 복구 검증 통과 `probe=60/60 alerts=0/2 samples=3/3 logs=0`")
         self.assertEqual(r["status"], "success")
@@ -268,19 +291,81 @@ for _name in dir(te.ExecTest):
         setattr(AutoChainTest, _name, None)
 
 
+def ops_exec():
+    """대조할 ops-exec 체크아웃(6단계-3g 작업 트리가 있으면 그쪽). 없으면 None."""
+    return next((p for n in ("exec-s6-3g", "ops-exec") if (p := Path.home() / "dev" / n) and (p / "playbooks/catalog.json").exists()), None)
+
+
+class ContractTest(unittest.TestCase):
+    """Hermes가 쓴 글을 실제 ops-run 코드가 받아들이고, 다른 클러스터의 글은 거절한다."""
+
+    def setUp(self):
+        root = ops_exec()
+        if not root or "first_post_problem" not in (root / "scripts/opsrun.py").read_text(encoding="utf-8"):
+            self.skipTest("6단계-3g ops-exec 체크아웃 없음")
+        sys.path.insert(0, str(root / "scripts"))
+        self.addCleanup(sys.path.remove, str(root / "scripts"))
+        import opsrun
+        self.R = opsrun
+        base.Base  # noqa: B018
+        self.ac, self.cl = sys.modules["ops_fake_under_test.autochain"], sys.modules["ops_fake_under_test.clusters"]
+
+    def test_notice_names_the_cluster_ops_run_checks(self):
+        auto = {"notice_ts": "1.2", "fingerprint": FP}
+        for name, row in self.ac.TABLE.items():
+            for c in self.cl.ALL.values():
+                text = self.ac.notice_text("op-0000aaaa", name, row, FP, c)
+                msg = [{"ts": "1.2", "user": "UAGENT", "text": text}]
+                for want in self.cl.ALL:
+                    got = self.R.notice_problem(msg, auto, "UAGENT", "op-0000aaaa", want)
+                    self.assertEqual(got is None, want == c.id, (name, c.id, want, got))
+
+    def test_not_active_wording(self):
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        why = self.R.pre_problem("urlshortener", "inactive", "", "")
+        body = f"🚫 조치 직전 검사에서 멈춤: {why}. 조치 0회 · run 555 · x"
+        state, got = ex.judge([{"user": {"login": ex.BOT}, "body": body}], "555")
+        self.assertEqual((state, ex.page_reason(state, got)), ("rejected", None))
+
+    def test_every_other_stop_pages(self):
+        """ops-run이 조치 없이 멈추며 남기는 글마다 Hermes가 끝으로 읽고 비상 호출한다(풀림·중복·사람의 거절만 빼고)."""
+        ex, R = sys.modules["ops_fake_under_test.exectools"], self.R
+        whys = [R.pre_problem("urlshortener", "unknown", "", ""), "접수한 뒤 요청 내용이 바뀜", "알람 시작 시각이 스레드 첫 글과 다름"]
+        notes = [f"🚫 조치 직전 검사에서 멈춤: {w}. 조치 0회" for w in whys] + [
+            R.finish_plan("", "", "skipped", "", "", check="failure")[1], R.finish_plan("true", "", "skipped", "", "")[1],
+            R.finish_plan("true", "", "failure", "", "")[1],
+            R.finish_plan("true", "", "skipped", "", "", screen="true", gate="failure")[1]]
+        for n in notes:
+            body = f"{n} · run 555 · x"
+            accept = {"user": {"login": ex.BOT}, "body": "<!-- ops-run-accept:555 -->⏳ 정해진 실행 접수 · run 555 · x"}
+            state, got = ex.judge([accept, {"user": {"login": ex.BOT}, "body": body}], "555")
+            self.assertEqual((state, ex.page_reason(state, got)), ("rejected", "action_failed"), n)
+
+    def test_alert_start_line_is_readable(self):
+        """알람 글의 시작 시각 줄(bin/target-alerts.py)을 ops-run이 읽는다. 못 읽으면 자동 조치가 모두 거절된다."""
+        m = re.search(r"시작:\*.*", ALERT_TEXT)
+        self.assertIsNotNone(m, ALERT_TEXT)
+        self.assertIsNotNone(self.R.post_start(ALERT_TEXT, "1797308000.000200"))
+
+
 class TableTest(unittest.TestCase):
     def test_matches_ops_exec_catalog_when_checked_out(self):
-        path = Path.home() / "dev" / "ops-exec" / "playbooks" / "catalog.json"
-        if not path.exists():
+        root = ops_exec()
+        if not root:
             self.skipTest("ops-exec 체크아웃 없음")
-        cat = json.loads(path.read_text(encoding="utf-8")).get("auto_chain") or {}
+        book = json.loads((root / "playbooks/catalog.json").read_text(encoding="utf-8"))
+        cat = book.get("auto_chain") or {}
         if not cat:
             self.skipTest("이 체크아웃에는 auto_chain 표가 아직 없음")
         base.Base  # noqa: B018  모듈을 불러 플러그인을 올린다
         ac = sys.modules["ops_fake_under_test.autochain"]
-        mine = {k: (v["card"], v["playbook"], v["args"], v["revert"]) for k, v in ac.TABLE.items()}
-        theirs = {k: (v["card"], v["playbook"], v["args"], v["revert"]) for k, v in cat.items() if not k.startswith("_")}
+        mine = {k: (v["card"], v["playbook"], v["args"], v["revert"], sorted(v["clusters"])) for k, v in ac.TABLE.items()}
+        theirs = {k: (v["card"], v["playbook"], v["args"], v["revert"], sorted(v.get("clusters", ["ops-lab"])))
+                  for k, v in cat.items() if not k.startswith("_")}
         self.assertEqual(mine, theirs)
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        where = lambda d: {k: sorted(v.get("clusters", ["ops-lab"])) for k, v in d.items() if k in ex.PLAYBOOKS}  # noqa: E731
+        self.assertEqual(where(ex.PLAYBOOKS), where(book["playbooks"]))
 
 
 
@@ -292,7 +377,10 @@ class AlertTemplateTest(unittest.TestCase):
         ta = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ta)
         cfg = ta.config("C1", "UAGENT")
-        self.assertIn("*지문:* `{{ (index .Alerts 0).Fingerprint }}`", cfg)
+        self.assertIn("*지문:* `{{ (index (or .Alerts.Firing .Alerts) 0).Fingerprint }}`", cfg)
+        self.assertNotIn("(index .Alerts 0)", cfg, "해소된 알람이 섞인 묶음에서 풀린 알람을 가리키면 조치가 빠진다")
+        for k in ("title", "title_link", "text"):  # 빈 문자열은 설정을 다시 쓸 때 지워져 Slack 기본값이 되살아난다
+            self.assertIn(f"\n        {k}: '{{{{ \"\" }}}}'\n", cfg)
         base.Base  # noqa: B018
         ac = sys.modules.get("ops_fake_under_test.autochain")
         if ac:

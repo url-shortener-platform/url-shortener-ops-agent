@@ -57,8 +57,28 @@ class Catalog(unittest.TestCase):
                                                                          "b": {"roles": ["auto_exec"]}})))
         self.assertFalse(CE.judge_catalog(self.CAT, {"a": {"roles": ["auto_exec"]}})[0][0])
 
+    def test_cluster_mismatch(self):
+        """Hermes만 prod를 알면 옛 ops-run이 lab을 조치한다(6단계-3g). 칸이 없으면 lab만으로 본다."""
+        both = ["ops-lab", "urlshortener"]
+        cat = lambda c: {"playbooks": {"a": {"enabled": True, "auth": {"auto_exec": True}, **c}}}  # noqa: E731
+        ok = lambda c, h: all(g for g, _ in CE.judge_catalog(cat(c), {"a": {"roles": ["auto_exec"], **h}}))  # noqa: E731
+        self.assertTrue(ok({"clusters": both}, {"clusters": both[::-1]}))
+        self.assertTrue(ok({}, {"clusters": ["ops-lab"]}))
+        self.assertFalse(ok({}, {"clusters": both}))
+        self.assertFalse(ok({"clusters": both}, {}))
+
     def test_real_hermes_playbooks_parse(self):
         self.assertIn("security-patch", CE.hermes_playbooks())
+
+
+class Branches(unittest.TestCase):
+    def test_only_main_and_open_prs(self):
+        ok = lambda b, h=(): all(g for g, _ in CE.judge_branches(b, list(h)))  # noqa: E731
+        self.assertTrue(ok(["main"]))
+        self.assertTrue(ok(["main", "claude/x"], ["claude/x"]))
+        self.assertFalse(ok(["main", "stage5-6-cards"], ["claude/x"]))
+        self.assertFalse(ok([]), "못 읽으면 통과가 아니다")
+        self.assertIn("6개: b0, b1, b2, b3, b4 등", CE.judge_branches(["main"] + [f"b{i}" for i in range(6)], [])[0][1])
 
 
 if __name__ == "__main__":

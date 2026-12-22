@@ -723,7 +723,7 @@ class ReadToolsTest(Base):
         r = self.run_tool("ops_k8s_pod_logs", pod="api-1", tail_lines=30, goal="x")
         self.assertEqual(len(r["lines"]), 30)
         self.assertIn("tailLines=30", self.paths[-1])
-        prom = self.rt.PROM
+        prom = self.rt.clusters.LAB.prom
         self.reply[prom + "/api/v1/query_range"] = (200, {"status": "success", "data": {"resultType": "matrix", "result": [
             {"metric": {"path": f"/p{i}", "instance": "10.244.0.9:8000"}, "values": [[1, "1"], [2, "3"]]} for i in range(30)]}})
         r = self.run_tool("ops_prom_query", promql="rate(http_request_total[5m])", minutes=30, goal="x")
@@ -737,7 +737,7 @@ class ReadToolsTest(Base):
         s0 = self.run_tool("ops_prom_query", promql="x", minutes=30, goal="x")["series"][0]
         self.assertEqual(s0["max_kst"], "12-03 13:31:00 KST")
         self.assertEqual(s0["high_window_kst"], ["12-03 13:28:00 KST", "12-03 13:34:00 KST"])
-        self.reply[self.rt.LOKI + "/loki/api/v1/query_range"] = (200, {"data": {"result": [{
+        self.reply[self.rt.clusters.LAB.loki + "/loki/api/v1/query_range"] = (200, {"data": {"result": [{
             "stream": {"pod": "api-1", "container": "api"},
             "values": [[str(1796270000 + i) + "000000000", "x" * 300 + " 198.51.100.7"] for i in range(100)]}]}})
         r = self.run_tool("ops_loki_query", logql='{namespace="url-shortener"}', limit=100, goal="x")
@@ -748,14 +748,14 @@ class ReadToolsTest(Base):
 
 class AlertsToolTest(ReadToolsTest):
     def test_ai_alerts_detailed_others_counted(self):
-        prom = self.rt.PROM
+        prom = self.rt.clusters.LAB.prom
         alerts = [{"labels": {"alertname": "HighErrorRate", "ai_ops": "enabled", "namespace": "url-shortener"},
                    "state": "firing", "activeAt": "2026-12-03T08:13:50Z", "annotations": {"summary": "x"}}]
         alerts += [{"labels": {"alertname": "KubePodNotReady", "namespace": "kube-system"}, "state": "pending",
                     "annotations": {"description": "y" * 500}} for _ in range(40)]
         alerts += [{"labels": {"alertname": "Watchdog"}, "state": "firing"}]
         self.reply[prom + "/api/v1/alerts"] = (200, {"data": {"alerts": alerts}})
-        self.reply[self.rt.AM + "/api/v2/alerts"] = (200, [{"labels": {"alertname": "HighErrorRate"}}])
+        self.reply[self.rt.clusters.LAB.am + "/api/v2/alerts"] = (200, [{"labels": {"alertname": "HighErrorRate"}}])
         r = self.run_tool("ops_alerts", goal="x")
         self.assertEqual([a["alertname"] for a in r["alerts"]], ["HighErrorRate"])
         self.assertEqual(r["alerts"][0]["since_kst"], "12-03 17:13:50 KST")
@@ -765,10 +765,10 @@ class AlertsToolTest(ReadToolsTest):
 
     def test_alerts_carry_rule_expr_for_ai_rules(self):
         """5-6: 원인 분석이 라벨을 짐작하지 않게 규칙 조건식을 같이 준다(minikube는 container="" 파드 단위)."""
-        prom = self.rt.PROM
+        prom = self.rt.clusters.LAB.prom
         self.reply[prom + "/api/v1/alerts"] = (200, {"data": {"alerts": [
             {"labels": {"alertname": "OpsApiMemoryHigh", "ai_ops": "enabled"}, "state": "firing", "annotations": {}}]}})
-        self.reply[self.rt.AM + "/api/v2/alerts"] = (200, [])
+        self.reply[self.rt.clusters.LAB.am + "/api/v2/alerts"] = (200, [])
         self.reply[prom + "/api/v1/rules?type=alert"] = (200, {"data": {"groups": [{"rules": [
             {"name": "OpsApiMemoryHigh", "labels": {"ai_ops": "enabled"},
              "query": 'max by (namespace, pod) (container_memory_working_set_bytes{container=""})\n  > 0.9'},
@@ -778,7 +778,7 @@ class AlertsToolTest(ReadToolsTest):
         self.assertIn("rule_note", r)
 
     def test_prom_targets_masks_address_and_filters_job(self):
-        prom = self.rt.PROM
+        prom = self.rt.clusters.LAB.prom
         self.reply[prom + "/api/v1/targets?state=active"] = (200, {"data": {"activeTargets": [
             {"labels": {"job": "dev-bastion", "instance": "192.168.49.10:9100"}, "health": "down",
              "lastError": 'Get "http://192.168.49.10:9100/metrics": dial tcp 192.168.49.10:9100: connect: connection refused',
@@ -834,7 +834,8 @@ class RegisterTest(Base):
         self.assertEqual(Counter(ts for _n, ts in calls["tools"]), Counter({"ops-fake": 8, "ops-read": 7, "ops-change": 11}))
         self.assertEqual(sorted(calls["hooks"]),
                          ["api_request_error", "post_api_request", "post_llm_call", "post_tool_call", "pre_api_request",
-                          "pre_gateway_dispatch", "pre_llm_call", "pre_tool_call", "transform_llm_output"])  # 5단계-8: LLM 훅 5개
+                          "pre_gateway_dispatch", "pre_llm_call", "pre_tool_call", "transform_llm_output",
+                          "transform_tool_result"])  # 5단계-8: LLM 훅 5개, 6단계-3f: 계정 ID 가림
         for _n, schema, _h, _e in (self.tools.TOOLS + sys.modules["ops_fake_under_test.readtools"].TOOLS
                                     + sys.modules["ops_fake_under_test.changetools"].TOOLS
                                     + sys.modules["ops_fake_under_test.accesstools"].TOOLS):

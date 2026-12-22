@@ -30,6 +30,10 @@ KEYS = {
     "ALERT_SENDER_BOT_TOKEN": (r"^xoxb-\S+$", "alert-sender 앱의 Bot User OAuth Token"),
     "ALERT_SENDER_WEBHOOK_URL": (r"^https://hooks\.slack\.com/services/\S+$", "alert-sender 앱의 Incoming Webhook 주소"),
 }
+# 없어도 되지만 있으면 모양을 본다. prod 채널(6단계-3f)은 EKS를 켜기 전에 넣는다
+OPTIONAL = {
+    "hermes": {"OPS_PROD_CHANNEL_ID": (r"^[CG][A-Z0-9]{8,}$", "prod 알람 채널 ID(이 채널만 EKS로 읽음)")},
+}
 NEEDS = {
     "hermes": [llm_profile.PROFILES[llm_profile.active()]["key"], "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_ALLOWED_USERS", "SLACK_ALLOW_BOTS"],
     "report": ["SLACK_BOT_TOKEN", "OPS_REPORT_BOT_TOKEN", "OPS_LAB_CHANNEL_ID"],
@@ -70,6 +74,13 @@ def main() -> int:
         else:
             state = "있음"
         if state != "있음":
+            bad.append(k)
+        print(f"  {k:26s} {state:6s} {desc}")
+    for k, (pat, desc) in OPTIONAL.get(need, {}).items():
+        v = env.get(k)
+        state = "안 씀" if not v else "모양이 다름" if not re.match(pat, v) else \
+            "lab 채널과 같음" if v == env.get("OPS_LAB_CHANNEL_ID") else "있음"
+        if state not in ("있음", "안 씀"):
             bad.append(k)
         print(f"  {k:26s} {state:6s} {desc}")
     if mode != 0o600:

@@ -1,7 +1,9 @@
-"""비상 호출 툴(5단계-2, 설계 I6, 툴셋 ops-change). Grafana Cloud IRM 통합(ops-lab)으로 사람 휴대폰을 부른다.
+"""비상 호출 툴(5단계-2, 설계 I6, 툴셋 ops-change). Grafana Cloud IRM 통합으로 사람 휴대폰을 부른다.
 
 지키는 것:
-- 보내는 곳은 IRM 통합 URL 하나($OPS_ONCALL_DIR/irm-alertmanager.url, 읽기 전용 연결). 모델 인자로 주소를 받지 않는다.
+- 보내는 곳은 채널의 클러스터가 정한 IRM 통합 하나다($OPS_ONCALL_DIR 안 lab irm-alertmanager.url, EKS irm-eks-alertmanager.url,
+  읽기 전용 연결). 모델 인자로 주소·클러스터를 받지 않는다. 이름표 cluster_id도 그 클러스터 값이다.
+- EKS 통합 파일이 없거나 주소 꼴이 아니면 lab 통합으로라도 부르고 그 사실을 결과에 적는다(부르지 않는 쪽이 더 나쁘다. cluster_id는 EKS 그대로).
 - Alertmanager 형식으로 보낸다(통합 종류가 Alertmanager). IRM은 groupKey로 묶으므로 같은 스레드·같은 알람의 반복 호출은
   IRM 알람 그룹 1건이 된다(5-0 실측: 같은 groupKey 2회 → 그룹 1건, 추가 푸시 없음). 해소(resolve)도 같은 groupKey로 보낸다.
 - 부를 수 있는 사람: 알람 봇 스레드(보낸 사람 역할 alert)와 관리자(admin). 사람의 잡담 요청으로 휴대폰을 울리지 않는다.
@@ -22,9 +24,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from . import context, guard, ledger, people, readtools
+from . import clusters, context, guard, ledger, people, readtools
 
 REASONS = ("unknown_cause", "action_failed", "verify_failed", "always_page", "repeat_limit", "llm_unavailable", "manual")
+CODE_REASONS = REASONS + ("cluster_mismatch",)  # 코드만 쓰는 이유(모델 인자 목록에는 없음)
 ALERT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,59}$")
 RETRIGGER_SEC = 600
 
@@ -37,15 +40,23 @@ def set_post(fn: Optional[Callable[[Dict[str, Any]], Tuple[int, str]]]) -> None:
     _post = fn
 
 
-def _url() -> str:
-    f = Path(os.environ.get("OPS_ONCALL_DIR", "/opt/oncall")) / "irm-alertmanager.url"
-    if not f.exists():
-        raise RuntimeError("비상 호출 연결 없음(IRM URL 파일이 연결되지 않음)")
-    return f.read_text(encoding="utf-8").strip()
+def _url(cl: clusters.Cluster, opened: str = "") -> Tuple[str, str, str]:
+    """(통합 URL, 덧붙일 말, 파일 이름). 열린 호출이 있으면(opened) 그 통합, 다음은 이 클러스터의 통합, 없으면 lab 통합.
+    URL에는 통합 키가 들어 있다. 오류 글에 내용을 넣지 않는다."""
+    d = Path(os.environ.get("OPS_ONCALL_DIR", "/opt/oncall"))
+    known = {c.irm_file for c in clusters.ALL.values()}
+    for name in dict.fromkeys(([opened] if opened in known else []) + [cl.irm_file, clusters.LAB.irm_file]):
+        try:
+            url = (d / name).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if re.fullmatch(r"https://[^\s/]+/\S*", url):
+            return url, "" if name == cl.irm_file else f"{cl.id} 통합이 아니라 {name} 통합으로 보냄", name
+    raise RuntimeError("비상 호출 연결 없음(IRM URL 파일이 연결되지 않았거나 https 주소가 아님)")
 
 
-def _http_post(body: Dict[str, Any]) -> Tuple[int, str]:
-    req = urllib.request.Request(_url(), method="POST", data=json.dumps(body).encode(),
+def _http_post(body: Dict[str, Any], url: str) -> Tuple[int, str]:
+    req = urllib.request.Request(url, method="POST", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
@@ -74,12 +85,14 @@ def _save(st: Dict[str, Any]) -> None:
     tmp.replace(f)
 
 
-def group_key(alertname: str, thread: str) -> str:
-    return "ops-agent/" + hashlib.sha256(f"{alertname}|{thread}".encode()).hexdigest()[:16]
+def group_key(alertname: str, thread: str, cluster_id: str = clusters.LAB.id) -> str:
+    tail = "" if cluster_id == clusters.LAB.id else f"|{cluster_id}"  # lab 키는 예전 그대로(열린 IRM 그룹이 이어지게)
+    return "ops-agent/" + hashlib.sha256(f"{alertname}|{thread}{tail}".encode()).hexdigest()[:16]
 
 
-def payload(status: str, alertname: str, key: str, reason: str, summary: str, started: str) -> Dict[str, Any]:
-    labels = {"alertname": alertname, "source": "ops-agent", "cluster_id": "ops-lab", "reason": reason, "severity": "critical"}
+def payload(status: str, alertname: str, key: str, reason: str, summary: str, started: str,
+            cluster_id: str = clusters.LAB.id) -> Dict[str, Any]:
+    labels = {"alertname": alertname, "source": "ops-agent", "cluster_id": cluster_id, "reason": reason, "severity": "critical"}
     ann = {"summary": summary}
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     alert = {"status": status, "labels": labels, "annotations": ann, "startsAt": started,
@@ -101,29 +114,31 @@ def page_oncall(args: Dict[str, Any], **_kw: Any) -> str:
         reason = args.get("reason", "manual")
         if reason not in REASONS:
             raise ValueError("reason이 허용 목록 밖")
-        summary = guard.mask(str(args.get("summary", "")).strip())[:200]
+        summary = guard.mask(str(args.get("summary", "")).strip(), clusters.strict_here())[:200]
         if action == "trigger" and not summary:
             raise ValueError("summary 필요(한 줄, 200자)")
         ctx = context.get()
         actor = ctx.get("actor", "")
         if not (people.has_role(actor, "alert") or people.has_role(actor, "admin")):
             raise PermissionError("비상 호출은 알람 스레드나 관리자만 부를 수 있음")
-        return _send(action, alertname, ctx.get("thread", ""), reason, summary)
+        return _send(action, alertname, ctx.get("thread", ""), reason, summary,
+                     clusters.for_channel(ctx.get("chat"), clusters.LAB))
     return readtools._run(go)
 
 
-def send(action: str, alertname: str, thread: str, reason: str, summary: str) -> str:
+def send(action: str, alertname: str, thread: str, reason: str, summary: str, cluster: clusters.Cluster) -> str:
     """코드가 직접 부르는 비상 호출(5단계-4 자동 사슬: 시작 알림 실패, 조치·검증 실패, 상한 거절).
-    모델 인자를 거치지 않으므로 권한 검사 대신 값 모양만 본다. 같은 스레드·알람이면 모델이 부른 것과 같은 IRM 그룹이다."""
+    모델 인자를 거치지 않으므로 권한 검사 대신 값 모양만 본다. 같은 스레드·알람이면 모델이 부른 것과 같은 IRM 그룹이다.
+    cluster는 부르는 쪽이 채널에서 정해 넘긴다(타이머처럼 턴 맥락이 없는 곳에서도 부르므로)."""
     def go() -> str:
-        if action not in ("trigger", "resolve") or not ALERT_RE.match(alertname or "") or reason not in REASONS:
+        if action not in ("trigger", "resolve") or not ALERT_RE.match(alertname or "") or reason not in CODE_REASONS:
             raise ValueError("호출 값 모양이 다름")
-        return _send(action, alertname, thread, reason, guard.mask(str(summary or "").strip())[:200])
+        return _send(action, alertname, thread, reason, guard.mask(str(summary or "").strip(), cluster.strict)[:200], cluster)
     return readtools._run(go)
 
 
-def _send(action: str, alertname: str, thread: str, reason: str, summary: str) -> str:
-    key = group_key(alertname, thread)
+def _send(action: str, alertname: str, thread: str, reason: str, summary: str, cl: clusters.Cluster) -> str:
+    key = group_key(alertname, thread, cl.id)
     st = _load()
     rec = st.get(key) or {}
     now = time.time()
@@ -134,16 +149,22 @@ def _send(action: str, alertname: str, thread: str, reason: str, summary: str) -
         return readtools._ok("IRM(호출한 적 없음)", sent=False, group=key.split("/")[-1])
     started = rec.get("started") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     status = "firing" if action == "trigger" else "resolved"
-    code, text = (_post or _http_post)(payload(status, alertname, key, reason, summary or rec.get("summary", ""), started))
+    body, via, irm = payload(status, alertname, key, reason, summary or rec.get("summary", ""), started, cl.id), "", cl.irm_file
+    if _post:
+        code, text = _post(body)
+    else:
+        url, via, irm = _url(cl, rec.get("irm", "") if rec.get("status") == "firing" else "")  # 해소는 연 통합으로
+        code, text = _http_post(body, url)
     if code == 403:
         return readtools._err("bad_key", "IRM 통합 키가 틀렸거나 통합이 지워짐(403). 휴대폰 호출이 안 됨 — "
                                          "스레드에 크게 알리고 사람에게 직접 알릴 것. 20분 바닥 경로도 같은 키라 함께 확인 필요")
     if code != 200:
         return readtools._err("unavailable", f"IRM HTTP {code} {text[:80]}")
     st[key] = {"status": status, "sent": now, "started": started, "alertname": alertname,
-               "summary": summary or rec.get("summary", "")}
+               "summary": summary or rec.get("summary", ""), "irm": irm}
     _save(st)
-    return readtools._ok("IRM(Grafana Cloud)", sent=True, action=action, group=key.split("/")[-1], reason=reason)
+    return readtools._ok("IRM(Grafana Cloud)", sent=True, action=action, group=key.split("/")[-1], reason=reason,
+                         cluster_id=cl.id, **({"note": via} if via else {}))
 
 
 TOOLS = [

@@ -35,6 +35,13 @@ GRAFANA = BASE / "grafana-draft"  # 2단계-8-5 R5: ops-draft 폴더만 쓰는 G
 GRAFANA_DST = "/opt/grafana-draft"
 ONCALL_FILE = BASE / "oncall" / "irm-alertmanager.url"  # 5단계-2: IRM 통합 URL 파일 하나(Healthchecks 키는 넘기지 않음)
 ONCALL_DST = "/opt/oncall/irm-alertmanager.url"
+ONCALL_EKS_FILE = BASE / "oncall" / "irm-eks-alertmanager.url"  # 6단계-3f: prod 채널 호출용 IRM 통합
+ONCALL_EKS_DST = "/opt/oncall/irm-eks-alertmanager.url"
+EKS_DIR = DATA / "ops-read-eks"  # 6단계-3f: EKS 읽기 임시 자격(bin/ops-power.sh up). 데이터 폴더 위에 :ro로 덮어 연결
+EKS_DST = "/opt/data/ops-read-eks"
+ACCOUNTS_FILE = BASE / "hermes-account-ids"  # 6단계-3f: 모델로 가는 글에서 정확히 가릴 AWS 계정 ID 목록
+ACCOUNTS_DST = "/opt/ops-account-ids"
+EKS_KUBECONFIG = BASE / "aws" / "kubeconfig"
 
 ALLOWED_SLACK_TOOLSETS = {"clarify", "ops-fake", "ops-read", "ops-change"}  # hermes/config.yaml platform_toolsets.slack
 MUST_BE_OFF = ("terminal", "file", "code_execution", "browser", "computer_use", "delegation", "memory", "skills")
@@ -80,7 +87,9 @@ def _under(p: str, root: Path) -> bool:
 
 
 def judge_container(inspect: Dict, data_dir: Path, apps_dir: Optional[Path] = None,
-                    grafana_dir: Optional[Path] = None, oncall_file: Optional[Path] = None) -> List[Tuple[bool, str]]:
+                    grafana_dir: Optional[Path] = None, oncall_file: Optional[Path] = None,
+                    eks_dir: Optional[Path] = None, oncall_eks: Optional[Path] = None,
+                    accounts: Optional[Path] = None) -> List[Tuple[bool, str]]:
     mounts = inspect.get("Mounts") or []
     host = inspect.get("HostConfig") or {}
     srcs = [m.get("Source", "") for m in mounts]
@@ -95,10 +104,17 @@ def judge_container(inspect: Dict, data_dir: Path, apps_dir: Optional[Path] = No
     want_o = bool(odst) or (bool(oncall_file) and oncall_file.exists())
     allowed = {"/opt/data", "/opt/people"} | set(want.values()) | ({GRAFANA_DST} if want_g else set()) \
         | ({ONCALL_DST} if want_o else set())
+    # 6단계-3f: 있거나(다시 띄운 뒤), 있어야 하면(파일이 생김) 본다. (이름, 연결 위치, 호스트 경로)
+    extra = [(label, dst, src) for label, dst, src, need in (
+        ("EKS 읽기 자격 폴더", EKS_DST, eks_dir, bool(eks_dir) and (eks_dir / "credentials.json").exists()),
+        ("EKS용 IRM 호출 URL", ONCALL_EKS_DST, oncall_eks, bool(oncall_eks) and oncall_eks.exists()),
+        ("가릴 계정 ID 목록", ACCOUNTS_DST, accounts, bool(accounts) and accounts.exists()))
+        if need or by_dst.get(dst)]
+    allowed |= {dst for _l, dst, _s in extra}
     names = {e.split("=", 1)[0] for e in ((inspect.get("Config") or {}).get("Env") or [])}
     rows = [
         (set(by_dst) == allowed and Path(data.get("Source", "")).resolve() == data_dir.resolve(),
-         f"마운트는 데이터 폴더·신원 대응표{''.join('·' + r + ' 키' for r in want)}{'·Grafana 초안 키' if want_g else ''}{'·IRM 호출 URL' if want_o else ''}뿐(지금 {sorted(by_dst)})"),
+         f"마운트는 데이터 폴더·신원 대응표{''.join('·' + r + ' 키' for r in want)}{'·Grafana 초안 키' if want_g else ''}{'·IRM 호출 URL' if want_o else ''}{''.join('·' + x[0] for x in extra)}뿐(지금 {sorted(by_dst)})"),
         (bool(ppl) and ppl.get("RW") is False, "신원 대응표는 읽기 전용 연결"),
         (not (names & FORBIDDEN_ENV) and not any(n.startswith(FORBIDDEN_PREFIX) for n in names),
          f"Hermes 환경에 남의 키 없음(ops-report·alert-sender·GitHub·AWS){'' if not (names & FORBIDDEN_ENV) else ' — 발견: ' + ','.join(sorted(names & FORBIDDEN_ENV))}"),
@@ -112,6 +128,11 @@ def judge_container(inspect: Dict, data_dir: Path, apps_dir: Optional[Path] = No
         src_ok = bool(odst) and bool(oncall_file) and Path(odst.get("Source", "")).resolve() == oncall_file.resolve()
         rows.append((bool(odst) and odst.get("RW") is False and src_ok,
                      "IRM 호출 URL은 그 파일만 읽기 전용 연결" + ("" if odst else "(파일은 있는데 연결 안 됨: bin/run-hermes.sh 재시작)")))
+    for label, dst, src in extra:
+        m = by_dst.get(dst)
+        src_ok = bool(m) and bool(src) and Path(m.get("Source", "")).resolve() == src.resolve()
+        rows.append((bool(m) and m.get("RW") is False and src_ok,
+                     f"{label}은(는) 그것만 읽기 전용 연결" + ("" if m else "(파일은 있는데 연결 안 됨: bin/run-hermes.sh 재시작)")))
     for role, dst in want.items():
         gh = by_dst.get(dst)
         src_ok = bool(gh) and bool(apps_dir) and Path(gh.get("Source", "")).resolve() == (apps_dir / role).resolve()
@@ -352,6 +373,34 @@ READ_SA = "system:serviceaccount:ops-agent:ops-agent-read"
 LAB = os.environ.get("OPS_LAB_PROFILE", "ops-lab")
 
 
+# 읽기 계정이 할 수 없어야 하는 것. lab(target/ops-read-rbac.yaml)과 EKS(플랫폼 cluster-addons/ops-access)가 같은 목록이다
+READ_DENY = (("get", "secrets", "url-shortener"), ("list", "secrets", ""), ("get", "configmaps", "monitoring"),
+             ("create", "pods/exec", "url-shortener"), ("delete", "pods", "url-shortener"),
+             ("patch", "deployments.apps", "url-shortener"), ("create", "services/proxy", "monitoring"),
+             ("get", "secrets", "argocd"), ("list", "applications.argoproj.io", "argocd"),
+             ("patch", "applications.argoproj.io/url-shortener", "argocd"))
+
+
+def eks_read_checks(hermes: Dict) -> List[Tuple[bool, str]]:
+    """EKS 읽기(6단계-3f): 자격 파일 권한, prod 채널, RBAC 거부 목록. 자격 파일이 없으면(AWS 꺼짐) 건너뛴다."""
+    if EKS_DIR.is_symlink():
+        return [(False, "EKS 읽기 자격 폴더가 심볼릭 링크")]
+    if not (EKS_DIR / "credentials.json").exists():
+        return [(True, "EKS 읽기 자격 없음(AWS 꺼짐) — EKS 점검 건너뜀")]
+    env = dict(e.split("=", 1) for e in (hermes.get("Config") or {}).get("Env") or [] if "=" in e)
+    modes = {p.name: oct(p.lstat().st_mode & 0o777) for p in EKS_DIR.iterdir()}
+    rows = [(oct(EKS_DIR.stat().st_mode & 0o777) == "0o700" and set(modes.values()) == {"0o600"},
+             f"EKS 읽기 자격 폴더 700·파일 600({len(modes)}개)"),
+            (bool(env.get("OPS_PROD_CHANNEL_ID")), "prod 알람 채널 ID가 Hermes에 있음(없으면 prod 글을 lab으로 읽음)"),
+            (ACCOUNTS_FILE.exists() and bool(re.search(r"(?m)^\d{12}$", ACCOUNTS_FILE.read_text())),
+             "가릴 AWS 계정 ID 목록이 비어 있지 않음")]
+    for verb, res, ns in READ_DENY:
+        code, out = sh(["kubectl", "--kubeconfig", str(EKS_KUBECONFIG), "auth", "can-i", verb, res, "--as", "ops-boundary-check",
+                        "--as-group", "ops-agent-read"] + (["-n", ns] if ns else ["-A"]))
+        rows.append((out.strip().splitlines()[-1:] == ["no"], f"EKS 읽기 그룹 {verb} {res}{' -n ' + ns if ns else ' 전체'} 거부"))
+    return rows
+
+
 def read_account_checks(hermes: Dict) -> List[Tuple[bool, str]]:
     """읽기 툴(P1) 계정: 토큰 파일 600, Secret·exec·삭제·쓰기 거부, Hermes가 운영 대상 네트워크에 연결."""
     env = dict(e.split("=", 1) for e in (hermes.get("Config") or {}).get("Env") or [] if "=" in e)
@@ -362,11 +411,7 @@ def read_account_checks(hermes: Dict) -> List[Tuple[bool, str]]:
     nets = sorted(((hermes.get("NetworkSettings") or {}).get("Networks") or {}).keys())
     rows = [(mode == "0o600", f"읽기 계정 토큰 파일 권한 {mode}"),
             (LAB in nets, f"Hermes 네트워크 {nets}(운영 대상 {LAB} 포함)")]
-    for verb, res, ns in (("get", "secrets", "url-shortener"), ("list", "secrets", ""), ("get", "configmaps", "monitoring"),
-                          ("create", "pods/exec", "url-shortener"), ("delete", "pods", "url-shortener"),
-                          ("patch", "deployments.apps", "url-shortener"), ("create", "services/proxy", "monitoring"),
-                          ("get", "secrets", "argocd"), ("list", "applications.argoproj.io", "argocd"),
-                          ("patch", "applications.argoproj.io/url-shortener", "argocd")):
+    for verb, res, ns in READ_DENY:
         cmd = ["kubectl", "--context", LAB, "auth", "can-i", verb, res, "--as", READ_SA] + (["-n", ns] if ns else ["-A"])
         code, out = sh(cmd)
         rows.append((out.strip().splitlines()[-1:] == ["no"], f"읽기 계정 {verb} {res}{' -n ' + ns if ns else ' 전체'} 거부"))
@@ -450,6 +495,8 @@ def judge_runners(hermes: Dict, runners: List[Dict], can_i: Dict[str, str],
             (nets == {RUNNER_NET}, f"{n}: 네트워크는 {RUNNER_NET} 하나(지금 {sorted(nets)})"),
             (all(m.get("RW") is False and _under(m.get("Source", ""), runner_dir) for m in mounts if m.get("Type") == "bind"),
              f"{n}: 연결은 자기 러너 폴더 읽기 전용뿐"),
+            ("ACTIONS_RUNNER_HOOK_JOB_STARTED=/run/ops/job-started.sh" in (cfg.get("Env") or []),
+             f"{n}: job 시작 전 검사 켜짐(ops-exec main만 받음)"),
         ]
     return rows
 
@@ -522,7 +569,7 @@ def main() -> int:
     code, out = sh(["docker", "exec", NAME, "sh", "-c",
                     "HERMES_HOME=/opt/data /opt/hermes/.venv/bin/hermes tools list --platform slack"])
     rows += judge_toolsets(parse_toolsets(out) if code == 0 else {})
-    rows += judge_container(inspect, DATA, APPS, GRAFANA, ONCALL_FILE)
+    rows += judge_container(inspect, DATA, APPS, GRAFANA, ONCALL_FILE, EKS_DIR, ONCALL_EKS_FILE, ACCOUNTS_FILE)
     code, out = sh(["docker", "exec", NAME, "sh", "-c",
                     "COLUMNS=250 HERMES_HOME=/opt/data /opt/hermes/.venv/bin/hermes plugins list"])
     rows += judge_plugins(parse_plugins(out) if code == 0 else {}, inspect)
@@ -538,6 +585,7 @@ def main() -> int:
     rows += judge_listen(parse_listen(net)) if code == 0 else [(False, "듣는 포트를 읽지 못함")]
     rows += sink_checks(inspect)
     rows += read_account_checks(inspect)
+    rows += eks_read_checks(inspect)
     rows += runner_checks(inspect)
     rows += verify_checks()
     rows += gateway_checks()

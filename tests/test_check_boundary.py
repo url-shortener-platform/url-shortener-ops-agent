@@ -1,11 +1,15 @@
 """경계 점검(bin/check-boundary.py)의 판정 함수 시험. Docker 없이 돈다."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import importlib.util
+import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("check_boundary_under_test", ROOT / "bin" / "check-boundary.py")
@@ -222,6 +226,122 @@ class PluginTest(unittest.TestCase):
         self.assertFalse(all(ok for ok, _ in cb.judge_plugins(p, {"Config": {"Env": []}})))
         self.assertFalse(all(ok for ok, _ in cb.judge_plugins({}, self.ENV)))
         self.assertFalse(all(ok for ok, _ in cb.judge_plugins(cb.parse_plugins(PLUGINS.replace("│ ops-fake │ enabled", "│ ops-fake │ not enabled")), self.ENV)))
+
+
+class EksReadTest(unittest.TestCase):
+    """6단계-3f: EKS 읽기 자격 폴더·IRM 통합 연결과 RBAC 거부 목록."""
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp())
+        self.data = self.base / "hermes-data"
+        self.eks = self.data / "ops-read-eks"
+        self.eks.mkdir(parents=True, mode=0o700)
+        self.eks.chmod(0o700)
+        self.ids = "1234" + "56789012\n"
+        self.irm = self.base / "irm-eks-alertmanager.url"
+        self.mounts = [{"Source": str(self.data), "Destination": "/opt/data", "RW": True},
+                       {"Source": "/x/people", "Destination": "/opt/people", "RW": False}]
+        self.eks_mount = {"Source": str(self.eks), "Destination": "/opt/data/ops-read-eks", "RW": False}
+
+    def cred(self, mode=0o600):
+        for n in ("credentials.json", "cluster.json", "ca.crt"):
+            (self.eks / n).write_text("{}")
+            (self.eks / n).chmod(mode)
+
+    def bad(self, *extra):
+        ins = {"Mounts": self.mounts + list(extra), "HostConfig": {}, "Config": {"Env": []}}
+        return [m for ok, m in cb.judge_container(ins, self.data, None, None, None, self.eks, self.irm) if not ok]
+
+    def test_mount(self):
+        self.assertEqual(self.bad(), [], "AWS가 꺼져 있고 옛 컨테이너면 요구하지 않는다")
+        self.assertEqual(self.bad(self.eks_mount), [])
+        self.cred()
+        self.assertTrue(any("EKS 읽기 자격" in m and "연결 안 됨" in m for m in self.bad()))
+        self.assertEqual(self.bad(self.eks_mount), [])
+        self.assertTrue(self.bad(dict(self.eks_mount, RW=True)))
+        self.assertTrue(self.bad(dict(self.eks_mount, Source="/elsewhere")))
+        self.assertTrue(self.bad(self.eks_mount, {"Source": "/a/aws", "Destination": "/opt/aws", "RW": False}))
+
+    def test_irm_mount(self):
+        m = {"Source": str(self.irm), "Destination": "/opt/oncall/irm-eks-alertmanager.url", "RW": False}
+        self.irm.write_text("u")
+        self.assertTrue(any("IRM" in x for x in self.bad()))
+        self.assertEqual(self.bad(m), [])
+        self.assertTrue(self.bad(dict(m, RW=True)))
+
+    def test_account_list_mount(self):
+        f = self.base / "hermes-account-ids"
+        f.write_text("1234" + "56789012\n")
+        m = {"Source": str(f), "Destination": "/opt/ops-account-ids", "RW": False}
+
+        def bad(*extra):
+            ins = {"Mounts": self.mounts + list(extra), "HostConfig": {}, "Config": {"Env": []}}
+            return [x for ok, x in cb.judge_container(ins, self.data, None, None, None, None, None, f) if not ok]
+        self.assertEqual(bad(m), [])
+        self.assertTrue(bad())
+        self.assertTrue(bad(dict(m, RW=True)))
+
+    def checks(self, answer="no", env=("OPS_PROD_CHANNEL_ID=C0PROD0001",)):
+        self.calls = []
+        ids = self.base / "ids"
+        ids.write_text(self.ids)
+        with mock.patch.object(cb, "EKS_DIR", self.eks), mock.patch.object(cb, "ACCOUNTS_FILE", ids), \
+                mock.patch.object(cb, "sh", lambda c, *a, **k: (self.calls.append(c), (1, answer + "\n"))[1]):
+            return [m for ok, m in cb.eks_read_checks({"Config": {"Env": list(env)}}) if not ok]
+
+    def test_off_means_skip_without_calls(self):
+        self.assertEqual(self.checks(), [])
+        self.assertEqual(self.calls, [])
+
+    def test_denials_modes_and_channel(self):
+        self.cred()
+        self.assertEqual(self.checks(), [])
+        self.assertEqual(len(self.calls), len(cb.READ_DENY))
+        for c in self.calls:
+            self.assertEqual(c[1:3], ["--kubeconfig", str(cb.EKS_KUBECONFIG)])
+            self.assertEqual(c[c.index("--as-group") + 1], "ops-agent-read")
+        self.assertEqual(len(self.checks("yes")), len(cb.READ_DENY))
+        self.assertEqual(len(self.checks("error: connection refused")), len(cb.READ_DENY), "조회 못 함 = 통과 아님")
+        self.assertEqual(len(self.checks(env=())), 1)
+        self.ids, keep = "\n", self.ids
+        self.assertEqual(len(self.checks()), 1, "가릴 계정 ID를 모르면 통과 아님")
+        self.ids = keep
+        self.cred(0o644)
+        self.assertEqual(len(self.checks()), 1)
+        self.cred()
+        self.eks.chmod(0o755)
+        self.assertEqual(len(self.checks()), 1)
+
+    def test_symlink_fails(self):
+        link = self.base / "link"
+        link.symlink_to(self.eks)
+        self.eks = link
+        self.assertEqual(len(self.checks()), 1)
+
+
+class CheckEnvTest(unittest.TestCase):
+    """bin/check-env.py: prod 채널은 선택이지만, 있으면 모양과 lab 채널과 다른지 본다(run-hermes.sh가 실패로 멈춤)."""
+
+    def run_with(self, *extra):
+        spec = importlib.util.spec_from_file_location("check_env_under_test", ROOT / "bin" / "check-env.py")
+        ce = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "path", list(sys.path)):
+            spec.loader.exec_module(ce)
+        f = Path(tempfile.mkdtemp()) / "env"
+        f.write_text("\n".join(("SLACK_BOT_TOKEN=xoxb-t", "OPS_LAB_CHANNEL_ID=C0LAB00001") + extra))
+        f.chmod(0o600)
+        out = io.StringIO()
+        with mock.patch.object(ce, "ENV", f), mock.patch.dict(ce.NEEDS, {"hermes": ["SLACK_BOT_TOKEN"]}), \
+                mock.patch.object(sys, "argv", ["x", "--need", "hermes"]), contextlib.redirect_stdout(out):
+            return ce.main(), out.getvalue()
+
+    def test_prod_channel(self):
+        self.assertEqual(self.run_with()[0], 0)
+        code, out = self.run_with("OPS_PROD_CHANNEL_ID=C0PROD0001")
+        self.assertEqual(code, 0)
+        self.assertNotIn("C0PROD0001", out, "값은 출력하지 않는다")
+        self.assertEqual(self.run_with("OPS_PROD_CHANNEL_ID=C0LAB00001")[0], 1)
+        self.assertEqual(self.run_with("OPS_PROD_CHANNEL_ID=#ops-prod")[0], 1)
 
 
 class VerifyAccountTest(unittest.TestCase):

@@ -28,6 +28,8 @@ Slack에서 운영 질문과 알람을 받아 **URL 단축 서비스**(EKS 운�
 | Grafana 키는 초안 폴더만 | 서비스 계정 Viewer + ops-draft 폴더 Edit. Grafana 자체 알람·외부 스냅숏·공개 대시보드·통계 전송 끔. 폴더 밖 쓰기·관리 기능 27종 거부 | `bin/check-grafana-key.py`(36항목), 경계 점검 |
 | 밖에서 코드 받지 않음 | Hermes가 시작 때 카탈로그 기본 플러그인·패키지를 내려받지 않게 `security.allow_lazy_installs: false`·`HERMES_DISABLE_LAZY_INSTALLS=1`. 켜진 비번들 플러그인은 `ops-fake` 하나 | 경계 점검(12-09 재부팅 뒤 자동 설치를 발견해 추가) |
 | 읽기 전용 계정 | Kubernetes RBAC로 get/list만. Secret·ConfigMap·쓰기·exec·port-forward 거부. 서비스 프록시는 지정한 4개만 | `kubectl auth can-i --as`로 거부 확인(경계 점검에 포함) |
+| 클러스터는 채널이 정함(6단계-3f) | prod 알람 채널(`OPS_PROD_CHANNEL_ID`)의 턴만 EKS를 읽고, 그 밖의 채널은 lab이다. 툴에 클러스터 인자가 없다. 채널과 알람의 `cluster_id`가 다르면 조치 0회로 비상 호출하고, prod 채널에서는 lab 실행을 거절한다. prod 조치는 자동 사슬의 api 재시작 하나뿐이고(6단계-3g) 사람 요청은 거절한다. 실행 쪽(ops-run)이 채널·알람 글·시작 알림의 클러스터를 다시 대조한다 | `tests/test_clusters.py`, 경계 점검(EKS 읽기 그룹 거부 목록) |
+| AWS 계정 ID 가림(6단계-3f) | 우리 계정 ID는 `run-hermes.sh`가 읽기 전용 파일로 넘겨, 채널과 상관없이 모든 툴 결과·들어오는 글·최종 답에서 정확히 가린다. 다른 계정은 ARN·ECR 같은 꼴로 가린다. prod 채널에서는 노드 이름 속 IP도 가리고 첨부 파일은 모델에 넘기지 않는다 | `tests/test_clusters.py` |
 | 감사 기록 분리 | 툴 호출의 의도·결과를 **별도 컨테이너(다른 uid, 읽기 전용 루트)** 의 기록기가 해시 사슬로 남긴다. Hermes는 "한 줄 추가"만 요청 가능. 기록기가 꺼지면 툴 실행이 막힌다 | `bin/verify-audit.py`(사슬·의도/결과 짝) |
 | IP·비밀값 가림 | 툴 인자에 IP·비밀값이 있으면 막고, 들어오는 글(입구)·툴 결과·최종 답·Hermes 자체 로그에서 가린다. IP가 필요한 툴은 Slack 원문을 직접 읽는다 | Slack 글·로그 3종·세션 DB IPv4 0건 |
 | 발신자 거르기 | 신원 대응표에 없는 Slack 발신자(봇·Webhook 포함)의 글은 모델에 닿기 전에 버린다 | 알람 형식 시험 C·D |
@@ -70,7 +72,7 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 | `target/` | minikube 운영 대상 값: kube-prometheus-stack·Loki·Alloy·Redis·앱·읽기 계정 RBAC |
 | `fake-report/post.py` | 가짜 ops-report(승인 카드·▶ 재개·결과물 1회·만료) |
 | `eval/rca/` | 원인 분석 평가의 기대 답 |
-| `runner/` | 실행 러너(3단계): 이미지(`Dockerfile`, 공식 러너 + Ansible·kubectl 고정)와 시작기(`launcher.py`, job 하나짜리 러너를 라벨마다 1개 유지). ops-lab 권한은 `target/ops-runner-rbac.yaml` |
+| `runner/` | 실행 러너(3단계): 이미지(`Dockerfile`, 공식 러너 + Ansible·kubectl 고정)와 시작기(`launcher.py`, job 하나짜리 러너를 라벨마다 1개 유지), job 시작 전 검사(`job-started.sh`, ops-exec main의 job만 받음). ops-lab 권한은 `target/ops-runner-rbac.yaml` |
 | `bin/` | 실행(`run-hermes.sh`·`run-sink.sh`·`target-up.sh`·`run-runners.sh`·`stop-runners.sh`), 점검(`check-boundary.py`·`check-target.py`·`check-apps.py`·`check-people.py`·`verify-audit.py`·`llm-spend.py`), 평가(`rca-eval.py`·`grade.py`), GitHub App 정의·생성 도우미(`github_apps.py`·`app-manifests.py`), 자동 병합 잠금 시험(`lock-attacks.py`, 2단계-6), 의도 리뷰(`intent-review.py`, D2) |
 | `alert-probe/`, `slack/` | 알람 멘션 형식 시험, Slack 앱 manifest 3개 |
 | `.claude/skills/fc-intent-review/` | 의도 리뷰 Claude Code 스킬(D2, 이 저장소에서 Claude Code를 열면 쓸 수 있음) |
@@ -87,6 +89,14 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 5. **GitHub App 4개**(2단계): `python3 bin/app-manifests.py serve`로 연 로컬 페이지에서 하나씩 만들고 설치한다. 키는 `github-apps/<역할>/key.pem`(0600)에 바로 저장되고, Hermes에는 hermes-pr·hermes-exec 키만 폴더 하나씩 읽기 전용으로 연결된다(2단계-5 결정). 점검: `python3 bin/check-apps.py`
 6. **다시 켜기**: Docker Desktop이나 Mac을 다시 켠 뒤에는 `bin/lab-up.sh` 하나로 minikube → Hermes·기록기 → 러너 시작기 → 점검 순서로 세운다(5단계-6). 컨테이너 자동 재시작 정책은 쓰지 않는다(minikube API 포트가 바뀌어 순서가 필요함)
 7. **시험**: `python3 -m unittest discover -s tests`, 원인 분석 평가 `python3 bin/rca-eval.py`, 지출 `python3 bin/llm-spend.py`
+
+### EKS 읽기(6단계-3f)
+
+- 자격: `bin/ops-power.sh up`·`renew`가 최대 4시간짜리 임시 자격을 `hermes-data/ops-read-eks/`에 쓴다. Hermes에는 이 폴더를 읽기 전용으로 덮어 연결하고, 플러그인이 15분짜리 접속 토큰을 메모리에서만 만든다(`ekstoken.py`).
+- 채널: 키 파일에 `OPS_PROD_CHANNEL_ID=<prod 알람 채널 ID>`를 넣고 `bin/stop-hermes.sh && bin/run-hermes.sh`. 없으면 모든 채널이 lab이다. lab 채널과 같으면 시작을 거부한다.
+- 비상 호출: `oncall/irm-eks-alertmanager.url`이 있으면 prod 채널의 호출이 그 통합으로 간다. 없거나 `https://` 주소가 아니면 lab 통합으로 부르고 결과에 적는다. 해소는 호출을 연 통합으로 보낸다.
+- AWS가 꺼져 있거나 자격이 만료되면 읽기 툴이 `cluster_unavailable`과 이유를 돌려준다. lab 값으로 대신하지 않는다.
+- 점검: `python3 bin/check-boundary.py`(자격이 있을 때만 EKS 항목을 본다).
 
 ### LLM 공급자 바꾸기(Claude ↔ GPT)
 

@@ -39,6 +39,25 @@ if docker network inspect "$LAB" >/dev/null 2>&1 && \
   cp "$HOME/.minikube/ca.crt" "$BASE/hermes-data/ops-read/ca.crt"
   K8S_API="https://$LAB:8443"
 fi
+# EKS 읽기(6단계-3f, 결정 ㉠): bin/ops-power.sh up·renew가 쓰는 임시 자격 폴더만 데이터 폴더 위에 읽기 전용으로 덮어 연결한다.
+# 컨테이너가 이 폴더를 고치거나 링크로 바꿀 수 없다. AWS가 꺼져 있으면 빈 폴더이고, 읽기 툴은 "EKS 연결 없음"을 돌려준다.
+# 폴더는 지우고 다시 만들지 않는다(연결이 옛 폴더를 가리키게 됨. down은 안의 파일만 지운다).
+EKS_DIR="$BASE/hermes-data/ops-read-eks"
+if [ -L "$EKS_DIR" ] || { [ -e "$EKS_DIR" ] && [ ! -d "$EKS_DIR" ]; }; then
+  echo "시작 거부: ops-read-eks가 심볼릭 링크이거나 폴더가 아닙니다. 확인하고 지운 뒤 다시 실행하세요." >&2
+  exit 1
+fi
+( umask 077; mkdir -p "$EKS_DIR" )
+chmod 700 "$EKS_DIR"
+# prod 알람 채널 ID(결정 ㉣): 이 채널의 글만 EKS로 읽는다. 없으면 모든 채널이 lab이다. 모양·lab과 다른지는 check-env.py가 위에서 봤다.
+PROD_CHANNEL="$(grep -E '^OPS_PROD_CHANNEL_ID=' "$BASE/.env" | tail -1 | cut -d= -f2- | tr -d '[:space:]' || true)"
+# 가릴 AWS 계정 ID(결정 12): 증거 반출과 같은 목록(aws/keep.json·aws/account-ids)을 파일 하나로 만들어 읽기 전용으로 준다.
+# 플러그인이 모델로 가는 글에서 이 값을 정확히 가린다. 값은 출력하지 않는다. 목록이 비면 꼴 규칙으로만 가린다.
+ACCOUNTS_F="$BASE/hermes-account-ids"
+( umask 077; python3 -B -c 'import importlib.util as u, pathlib, sys
+s = u.spec_from_file_location("ev", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+print("\n".join(m.known_accounts(pathlib.Path(sys.argv[2]))))' "$REPO/bin/ops-evidence.py" "$BASE" > "$ACCOUNTS_F.tmp"
+  mv "$ACCOUNTS_F.tmp" "$ACCOUNTS_F" )
 # Hermes에는 자기 키만 넘긴다(허용 목록). ops-report·alert-sender 토큰과 GitHub 키는 넘기지 않는다(2단계 1단계, 키 분리).
 # LLM 키는 고른 공급자(.env의 OPS_LLM) 것 하나만 넘긴다(bin/llm_profile.py).
 # 후속 작업(C1·C2, 6단계-1): DNS PR의 then을 받는다. 플랫폼 PR #124(요청서 검사 V6·followup.yml) 병합(12-17 21:10) 뒤 기본 켬. 끄려면 OPS_FOLLOWUP=off
@@ -65,6 +84,10 @@ fi
 # 비상 호출(5단계-2): IRM 통합 URL 파일 하나만 읽기 전용으로 넘긴다(같은 폴더의 Healthchecks API 키는 넘기지 않음)
 if [ -f "$BASE/oncall/irm-alertmanager.url" ]; then
   APP_ARGS+=(-v "$BASE/oncall/irm-alertmanager.url:/opt/oncall/irm-alertmanager.url:ro" -e OPS_ONCALL_DIR=/opt/oncall)
+fi
+# EKS용 IRM 통합(6단계-3f): prod 채널의 호출은 이 통합으로 간다. 파일이 없으면 툴이 lab 통합으로 부르고 그 사실을 적는다
+if [ -f "$BASE/oncall/irm-eks-alertmanager.url" ]; then
+  APP_ARGS+=(-v "$BASE/oncall/irm-eks-alertmanager.url:/opt/oncall/irm-eks-alertmanager.url:ro" -e OPS_ONCALL_DIR=/opt/oncall)
 fi
 if [ -f "$BASE/grafana-draft/token" ] && [ -n "$K8S_API" ]; then
   APP_ARGS+=(-v "$BASE/grafana-draft:/opt/grafana-draft:ro" -e OPS_GRAFANA_DIR=/opt/grafana-draft -e OPS_GRAFANA_URL="http://$LAB:30300")
@@ -124,6 +147,8 @@ docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   ${FAULT_ARGS[@]+"${FAULT_ARGS[@]}"} \
   -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" -e HERMES_DISABLE_LAZY_INSTALLS=1 \
   -v "$BASE/hermes-data:/opt/data" \
+  -v "$EKS_DIR:/opt/data/ops-read-eks:ro" -e OPS_PROD_CHANNEL_ID="$PROD_CHANNEL" \
+  -v "$ACCOUNTS_F:/opt/ops-account-ids:ro" -e OPS_ACCOUNT_IDS_FILE=/opt/ops-account-ids \
   -v "$PEOPLE_DIR:/opt/people:ro" -e OPS_PEOPLE_FILE=/opt/people/people.yaml \
   ${APP_ARGS[@]+"${APP_ARGS[@]}"} \
   --memory 3g --cpus 2 \
@@ -138,4 +163,4 @@ if [ -n "$K8S_API" ]; then
     docker network connect "$LAB" "$NAME"
   fi
 fi
-echo "실행: $NAME (로그: docker logs -f $NAME)${K8S_API:+ · 읽기 툴 대상 $K8S_API}"
+echo "실행: $NAME (로그: docker logs -f $NAME)${K8S_API:+ · 읽기 툴 대상 $K8S_API}${PROD_CHANNEL:+ · prod 알람 채널 연결됨}"

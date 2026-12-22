@@ -18,7 +18,7 @@ def register(ctx) -> None:
     for name, schema, handler, emoji in tools.TOOLS:
         ctx.register_tool(name=name, toolset="ops-fake", schema=schema, handler=handler,
                           description=schema["description"], emoji=emoji)
-    # 읽기 툴(설계 P1): minikube 운영 대상의 실제 상태를 읽기 전용 계정으로 읽는다
+    # 읽기 툴(설계 P1): 채널이 가리키는 클러스터(lab·EKS)의 실제 상태를 읽기 전용 계정으로 읽는다
     for name, schema, handler, emoji in readtools.TOOLS:
         ctx.register_tool(name=name, toolset="ops-read", schema=schema, handler=handler,
                           description=schema["description"], emoji=emoji)
@@ -45,6 +45,7 @@ def register(ctx) -> None:
     # 요청 상태 Issue로 장부 사본 보내기(2단계-5). hermes-exec 키가 연결돼 있을 때만 켜진다
     ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
     ctx.register_hook("post_tool_call", hooks.post_tool_call)
+    ctx.register_hook("transform_tool_result", hooks.transform_tool_result)
     ctx.register_hook("transform_llm_output", hooks.transform_llm_output)
     ctx.register_hook("pre_gateway_dispatch", hooks.pre_gateway_dispatch)
     # LLM 상한·장애 때 비상 호출(5단계-8, 결정 8): 알람 턴에서 모델을 못 쓰면 20분을 기다리지 않고 코드가 부른다

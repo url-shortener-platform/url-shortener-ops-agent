@@ -40,6 +40,7 @@ RUNS = ga.BASE / "runner" / "runs"
 TOKEN_TTL = "24h"
 RECYCLE_AFTER = 12 * 3600  # 대기 러너는 kube 토큰이 끝나기 전에 새로 바꾼다
 PREFIX = "ops-runner-"
+HOOK = "job-started.sh"  # main이 아닌 코드의 job을 시작 전에 멈춘다. 이미지를 다시 만들지 않게 러너 폴더에 함께 넣는다(없으면 job이 실패)
 
 
 def log(msg: str) -> None:
@@ -161,6 +162,7 @@ def docker_args(name: str, label: str, runner_id: int, run_dir: Path) -> List[st
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", "1g", "--pids-limit", "512",
         "-v", f"{run_dir}:/run/ops:ro", "-e", "KUBECONFIG=/run/ops/kubeconfig",
+        "-e", f"ACTIONS_RUNNER_HOOK_JOB_STARTED=/run/ops/{HOOK}",
         "--entrypoint", "/opt/ops-entry.sh", IMAGE,
     ]
 
@@ -194,6 +196,7 @@ def start(gh: GitHub, label: str, group_id: int) -> str:
     os.makedirs(run_dir, mode=0o700)
     try:
         # 러너 uid 1001이 읽을 수 있어야 한다. Docker Desktop 파일 공유는 Mac 사용자 권한으로 읽으므로 0600으로 충분하다.
+        write_private(run_dir / HOOK, (ROOT / "runner" / HOOK).read_text(encoding="utf-8"))
         write_private(run_dir / "kubeconfig", kubeconfig(label))
         runner_id, jit = gh.jit(name, label, group_id)
         write_private(run_dir / "jit", jit)

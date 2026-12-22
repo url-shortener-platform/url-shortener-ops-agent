@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import context, guard, people, readtools
+from . import clusters, context, guard, people, readtools
 
 FOLDER = "ops-draft"
 DATASOURCE = {"type": "prometheus", "uid": "prometheus"}
@@ -59,9 +59,9 @@ def _http_post(path: str, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
 
 def _check_promql(expr: str) -> Optional[str]:
     """문법 오류면 이유, 맞으면 None. 읽기 계정으로 지금 값을 한 번 묻는다."""
-    path = f"{readtools.PROM}/api/v1/query?" + urllib.parse.urlencode({"query": expr})
+    path = f"{clusters.LAB.prom}/api/v1/query?" + urllib.parse.urlencode({"query": expr})
     try:
-        data = readtools._get(path)
+        data = readtools._get(path)  # 초안 대시보드는 lab Grafana에만 만든다(채널과 상관없이 lab)
     except RuntimeError as e:  # Prometheus는 문법 오류를 400으로 돌려준다
         return f"Prometheus가 거부함({e})"
     if not isinstance(data, dict) or data.get("status") != "success":

@@ -5,7 +5,7 @@
    허용 목록과 정확히 같아야 한다(App 키 2, k8s 읽기 토큰, Grafana 초안 키, Slack 토큰 2, LLM 키 1). Docker 소켓·SA 토큰 폴더 없음.
 2. Hermes의 GitHub App 2개: 설치 권한과 저장소가 정의(bin/github_apps.py ROLES)와 같다.
 3. 러너: 2개 online, 라벨(ops-lab+dev-act/dev-wait), 기본 러너 그룹이 공개 저장소를 받지 않음.
-4. 카탈로그(ops-exec main)와 Hermes 실제 경로(exectools.PLAYBOOKS)가 같다: 이름·권한(auto_exec / 역할).
+4. 카탈로그(ops-exec main)와 Hermes 실제 경로(exectools.PLAYBOOKS)가 같다: 이름·권한(auto_exec / 역할)·실행할 수 있는 클러스터.
 5. ops-exec workflow가 모두 켜져 있다(남은 위험 ①: Actions 쓰기로 끌 수 있음 → 탐지).
 6. 실행 장부(Issue #50)의 run이 모두 남아 있다(남은 위험 ①: run 삭제 → 탐지).
 7. 정지 표시 OPS_EXEC_STOP이 있고 0 또는 1이다.
@@ -172,6 +172,9 @@ def judge_catalog(cat: Dict[str, Any], pbs: Dict[str, Any]) -> List[Tuple[bool, 
         want = ["auto_exec"] if auth.get("auto_exec") else sorted(auth.get("roles") or [])
         got = sorted(pbs[n]["roles"])
         rows.append((got == sorted(want), f"{n}: 권한 카탈로그 {want} = Hermes {got}"))
+        # 어긋나면 위험하다: Hermes만 prod를 알면 옛 ops-run이 클러스터 칸을 모르고 lab을 조치한다(6단계-3g)
+        where, here = (sorted(e.get("clusters") or ["ops-lab"]) for e in (on[n], pbs[n]))
+        rows.append((where == here, f"{n}: 클러스터 카탈로그 {where} = Hermes {here}"))
     return rows
 
 
@@ -288,11 +291,24 @@ def stage4_checks() -> List[Tuple[bool, str]]:
     return rows
 
 
+def judge_branches(branches: List[str], open_heads: List[str]) -> List[Tuple[bool, str]]:
+    """main 말고는 열린 PR의 브랜치만 남아야 한다. 옛 브랜치의 ops-run은 뒤에 더한 검사 없이 불릴 수 있다(6단계-3g)."""
+    old = sorted(set(branches) - {"main"} - set(open_heads))
+    more = " 등" if len(old) > 5 else ""
+    return [(bool(branches) and not old, f"ops-exec에 열린 PR 없는 옛 브랜치 {len(old)}개" + (f": {', '.join(old[:5])}{more} → 지우기" if old else ""))]
+
+
+def branch_checks() -> List[Tuple[bool, str]]:
+    names = [b["name"] for b in gh(f"repos/{EXEC}/branches?per_page=100") or []]
+    heads = [p["head"]["ref"] for p in gh(f"repos/{EXEC}/pulls?state=open&per_page=100") or []]
+    return judge_branches(names, heads)
+
+
 def main() -> int:
     rows: List[Tuple[bool, str]] = []
     for title, fn in [("자격증명", cred_checks), ("GitHub App", app_checks), ("러너", runner_checks),
                       ("카탈로그", catalog_checks), ("workflow", workflow_checks), ("실행 장부", ledger_checks),
-                      ("정지 표시", stop_checks), ("다시 실행·호출자 검사", guard_checks), ("4단계 관문", stage4_checks)]:
+                      ("정지 표시", stop_checks), ("다시 실행·호출자 검사", guard_checks), ("옛 브랜치", branch_checks), ("4단계 관문", stage4_checks)]:
         print(f"[{title}]", flush=True)
         part = fn()
         for good, text in part:
