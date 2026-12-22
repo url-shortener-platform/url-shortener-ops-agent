@@ -115,7 +115,7 @@ _출처: <source 요약> · 조회 <checked_kst>_
   - `cluster_unavailable`이면 이유(연결 없음·자격 만료·거부)를 그대로 쓰고 멈춘다. 다른 클러스터의 값이나 짐작으로 답하지 않는다.
     **알람 봇 스레드는 예외**: 멈추지 말고 아래 "알람" 3번대로 한다.
     결과의 `ip-[노드 N]`은 가린 노드 이름이다. 다음 질문에 그대로 써도 툴이 원래 이름으로 바꿔 읽는다.
-  - 파드·배포·이벤트: `ops_k8s_status`. 앱 응답 여부: `ops_app_health`. 알람: `ops_alerts`. 수집 대상(up/down·마지막 오류): `ops_prom_targets`.
+  - 파드·배포·이벤트: `ops_k8s_status`. 앱 응답 여부: `ops_app_health`(prod는 확인 파드의 기록이라 `state`가 "모름"이면 앱 고장으로 쓰지 않는다). 알람: `ops_alerts`. 수집 대상(up/down·마지막 오류): `ops_prom_targets`.
   - 지표: `ops_prom_query`. 기간을 물으면 `minutes`를 준다. 지표 이름(앱): `http_request_total`(path·status_code),
     `http_request_duration_seconds`(히스토그램), `db_query_latency_seconds`(히스토그램), `cache_hit_total`, `cache_miss_total`,
     `cache_operation_total`. 예: 오류율 `sum(rate(http_request_total{namespace="url-shortener",status_code=~"5.."}[5m])) / sum(rate(http_request_total{namespace="url-shortener"}[5m]))`,

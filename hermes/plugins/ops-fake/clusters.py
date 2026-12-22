@@ -31,7 +31,8 @@ class Cluster:
     namespaces: Tuple[str, ...]
     irm_file: str                # $OPS_ONCALL_DIR 안 IRM 통합 URL 파일
     strict: bool
-    app: str = _proxy("url-shortener", "url-shortener-svc:80")
+    app: str = ""                # 앱에 직접 묻는 길. 비면 probe를 읽는다
+    probe: str = ""              # 클러스터 안 확인 파드의 이름표 조건(PromQL)
 
 
 LAB = Cluster(id="ops-lab", title="minikube ops-lab(dev)", auth="sa",
@@ -39,13 +40,15 @@ LAB = Cluster(id="ops-lab", title="minikube ops-lab(dev)", auth="sa",
               am=_proxy("monitoring", "kps-kube-prometheus-stack-alertmanager:9093"),
               loki=_proxy("monitoring", "loki:3100"),
               namespaces=("url-shortener", "monitoring", "kube-system", "ops-agent"),
-              irm_file="irm-alertmanager.url", strict=False)
+              irm_file="irm-alertmanager.url", strict=False, app=_proxy("url-shortener", "url-shortener-svc:80"))
 EKS = Cluster(id="urlshortener", title="EKS urlshortener(prod)", auth="eks",
               prom=_proxy("monitoring", "kube-prometheus-stack-prometheus:9090"),
               am=_proxy("monitoring", "kube-prometheus-stack-alertmanager:9093"),
               loki=_proxy("monitoring", "loki-gateway:80"),
               namespaces=("url-shortener", "monitoring", "kube-system"),
-              irm_file="irm-eks-alertmanager.url", strict=True)
+              irm_file="irm-eks-alertmanager.url", strict=True,
+              # 앱 NetworkPolicy가 API 서버를 거친 요청을 막는다. 플랫폼 cluster-addons/ops-probe가 4초마다 부른 결과를 읽는다
+              probe='job="ops-probe",namespace="monitoring"')
 ALL = {c.id: c for c in (LAB, EKS)}
 
 

@@ -176,6 +176,51 @@ class ReadClusterTest(ProdBase):
         self.assertTrue(self.lab and not self.eks, "그 밖의 채널은 lab만 읽는다")
         self.assertEqual(self.run_tool("ops_k8s_status", kind="pods")["cluster"], "ops-lab")
 
+    def probe(self, total, good, codes=(200, 200), slow=0.03):
+        """Prometheus가 확인 파드 지표를 이렇게 돌려줄 때 ops_app_health의 결과."""
+        def reply(path):
+            q = dict(urllib.parse.parse_qsl(path.partition("?")[2]))["query"]
+            self.asked.append(q)
+            vals = {"count_over": total, "sum_over": good, "probe_http": codes, "max_over": (slow,)}
+            got = next(v for k, v in vals.items() if k in q)
+            got = got if isinstance(got, tuple) else () if got is None else (got,)
+            return 200, json.dumps({"status": "success", "data": {"resultType": "vector", "result": [
+                {"metric": {}, "value": [1, str(v)]} for v in got]}}).encode()
+        self.asked = []
+        self.rt.set_fetch(reply, "urlshortener")
+        return self.run_tool("ops_app_health")
+
+    def test_prod_app_health_reads_probe_not_app(self):
+        r = self.probe(60, 60)
+        self.assertEqual((r["ok"], r["state"], r["ok_count"], r["total"], r["last_status_codes"], r["slowest_seconds"]),
+                         (True, "응답함", 60, 60, [200], 0.03))
+        self.assertNotIn("note", r)
+        self.assertEqual((len(self.asked), [q for q in self.asked if 'job="ops-probe",namespace="monitoring"' not in q]), (4, []))
+        self.assertTrue(all("[2m]" in q for q in self.asked if "over_time" in q))
+        r = self.probe(60, 41, (200, 503))
+        self.assertEqual((r["state"], r["last_status_codes"]), ("일부 실패", [200, 503]))
+        self.assertIn("ops_k8s_status", r["note"])
+        self.assertEqual(self.probe(60, 0, (0, 0))["state"], "모두 실패")
+
+    def test_prod_without_probe_record_is_unknown_not_down(self):
+        for total in (None, 0):
+            r = self.probe(total, None, ())
+            self.assertEqual((r["ok"], r["state"]), (True, "모름"))
+            self.assertIn("앱 고장이라는 뜻이 아니다", r["note"])
+            self.assertEqual(len(self.asked), 1)
+        self.reply = (200, {"status": "error", "error": "x"})
+        self.rt.set_fetch(lambda p: (self.reply[0], json.dumps(self.reply[1]).encode()), "urlshortener")
+        self.assertFalse(self.run_tool("ops_app_health")["ok"])
+        self.reply = (401, {})
+        self.assertEqual(self.run_tool("ops_app_health")["error"], "cluster_unavailable")
+
+    def test_lab_app_health_still_asks_the_app(self):
+        self.chat = base.CHAN
+        r = self.run_tool("ops_app_health")
+        self.assertEqual(set(r["checks"]), {"/healthz", "/readyz"})
+        self.assertEqual([p.split("/proxy")[1] for p in self.lab], ["/healthz", "/readyz"])
+        self.assertTrue(all("url-shortener-svc:80" in p for p in self.lab))
+
     def test_unknown_channel_is_refused_not_guessed(self):
         for self.chat in ("", None):
             for r in self.every_tool():
@@ -626,7 +671,8 @@ class PlatformTest(ProdBase):
         block = re.findall(r"resources: \[services/proxy\]\n\s+resourceNames:((?:\n\s+- .*)+|\s*\[.*\])", f.read_text())
         want = set(re.findall(r'"([a-z-]+:\d+)"', "".join(block)))
         c = self.m["clusters"].EKS
-        self.assertEqual({p.split("/services/")[1].split("/")[0] for p in (c.prom, c.am, c.loki, c.app)}, want)
+        self.assertEqual({p.split("/services/")[1].split("/")[0] for p in (c.prom, c.am, c.loki)}, want)
+        self.assertEqual(c.app, "", "prod 앱에는 직접 묻지 않는다")
 
     def test_only_memory_restart_reaches_prod(self):
         prod = lambda d: {k for k, v in d.items() if "urlshortener" in v.get("clusters", ())}  # noqa: E731

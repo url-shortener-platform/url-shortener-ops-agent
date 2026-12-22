@@ -364,9 +364,37 @@ def prom_targets(args: Dict[str, Any], **_kw: Any) -> str:
     return _run(go)
 
 
+PROBE_MIN = 2  # 확인 파드의 최근 몇 분을 보나
+
+
+def _probe_health(cl: clusters.Cluster) -> str:
+    """앱에 직접 못 묻는 클러스터: 확인 파드가 GET /items를 부른 최근 결과. 기록이 없으면 "실패"가 아니라 "모름"이다."""
+    def ask(promql: str) -> List[Any]:
+        data = _get(f"{cl.prom}/api/v1/query?" + urllib.parse.urlencode({"query": promql}), cluster=cl)
+        if data.get("status") != "success":
+            raise RuntimeError(data.get("error", "Prometheus 오류"))
+        return [_num(r["value"][1]) for r in data["data"]["result"]]
+    window = f"{{{cl.probe}}}[{PROBE_MIN}m]"
+    total = int((ask(f"sum(count_over_time(probe_success{window}))") or [0])[0])
+    source = f"Prometheus probe_success(클러스터 안 확인 파드의 GET /items, 최근 {PROBE_MIN}분)"
+    if not total:
+        return _ok(source, cl, state="모름", total=0,
+                   note="확인 기록이 없다. 앱 고장이라는 뜻이 아니다. 확인 파드(monitoring의 ops-probe)나 수집을 보고, 앱은 ops_k8s_status와 요청 지표로 확인한다")
+    good = min(total, int((ask(f"sum(sum_over_time(probe_success{window}))") or [0])[0]))
+    out: Dict[str, Any] = {"state": "응답함" if good == total else "일부 실패" if good else "모두 실패", "ok_count": good, "total": total,
+                           "last_status_codes": sorted({int(v) for v in ask(f"probe_http_status_code{{{cl.probe}}}")}),
+                           "slowest_seconds": max(ask(f"max(max_over_time(probe_duration_seconds{window}))"), default=None)}
+    if good < total:
+        out["note"] = ("상태 코드 0은 연결 실패나 2초 초과다. 확인 파드의 네트워크 문제일 수도 있으니 앱 고장으로 적기 전에 "
+                       "ops_k8s_status(파드 준비)와 요청 지표(5xx)로 확인한다")
+    return _ok(source, cl, **out)
+
+
 def app_health(args: Dict[str, Any], **_kw: Any) -> str:
     def go():
         cl, out = clusters.current(), {}
+        if cl.probe:
+            return _probe_health(cl)
         for p in ("/healthz", "/readyz"):
             try:
                 out[p] = _get(cl.app + p, cluster=cl)
@@ -410,5 +438,5 @@ TOOLS = [
         "수집 실패 알람(OpsTargetDown)의 원인(사라짐·멈춤)을 볼 때 쓴다. job으로 좁힐 수 있다(예: dev-bastion). 주소는 가린다.",
         {"job": {"type": "string"}}), prom_targets, "🎯"),
     ("ops_app_health", _schema(
-        "ops_app_health", "URL 단축 앱의 /healthz·/readyz만 확인한다.", {}), app_health, "🩺"),
+        "ops_app_health", "URL 단축 앱이 응답하는지 확인한다. lab은 /healthz·/readyz를 직접 묻고, prod는 확인 파드의 최근 2분 결과(state)를 읽는다.", {}), app_health, "🩺"),
 ]
