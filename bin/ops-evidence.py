@@ -34,7 +34,7 @@ BASE = Path(os.environ.get("OPS_AGENT_HOME") or Path.home() / ".local/share/ops-
 SERVICES = {   # monitoring 이름공간의 서비스:포트(EKS Argo 앱 이름 kube-prometheus-stack 기준, 세션 0에서 확인)
     "prometheus": "kube-prometheus-stack-prometheus:9090",
     "alertmanager": "kube-prometheus-stack-alertmanager:9093",
-    "loki": "loki:3100",
+    "loki": "loki-gateway:80",       # EKS 노드 SG가 API 서버 프록시에 연 것은 gateway(8080)뿐이다. loki:3100은 막힌다
 }
 APP_NS = "url-shortener"
 LOKI_LIMIT = 5000

@@ -716,6 +716,13 @@ class InstallTest(unittest.TestCase):
         self.assertIn("연결과 자격만", self.out[-1])
 
 
+class SharedNamesTest(unittest.TestCase):
+    def test_evidence_uses_the_same_services(self):
+        """설치 점검이 읽은 서비스와 끌 때 증거를 빼는 서비스가 같아야 한다(다르면 끄는 날 로그가 빠진다)."""
+        ev = load("ops_evidence_inst", "ops-evidence.py")
+        self.assertEqual(ev.SERVICES, {"prometheus": oi.PROM, "alertmanager": oi.AM, "loki": oi.LOKI})
+
+
 class SourceTest(unittest.TestCase):
     """저장소 전체가 main 그대로인지(git_source). ops-apply의 검사 뒤에 폴더 전체를 본다."""
 
