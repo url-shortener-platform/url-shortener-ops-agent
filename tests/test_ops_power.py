@@ -37,6 +37,8 @@ def obj(ns, name, **extra):
     return d
 
 
+K8S = op.guard.K8S_PROFILE      # 클러스터 작업 신원
+
 class World:
     """가짜 AWS·클러스터. 지우면 바로 사라지고, stuck에 넣은 종류는 영영 남는다."""
 
@@ -67,6 +69,7 @@ class World:
         self.status = "ACTIVE"
         self.assume = "ok"             # ok / chain(4시간 거절) / denied
         self.durations = []
+        self.who = {"p": f"arn:aws:iam::{ACC}:root", K8S: f"arn:aws:iam::{ACC}:user/ops"}    # 프로필 → 신원(실제처럼 둘로 나뉨)
         self.alive = {4242}            # 살아 있는 caffeinate PID
         self.unreachable_first = 0     # 처음 몇 번 kubectl이 닿지 않는지(접근 항목 반영 지연)
         self.log = []
@@ -75,6 +78,11 @@ class World:
         self.log.append(list(cmd))
         if cmd[0] == "aws":
             a = cmd[cmd.index("json") + 1:]
+            if a[:2] == ["sts", "get-caller-identity"]:
+                arn = self.who.get(cmd[2])
+                return (0, json.dumps({"Arn": arn}), "") if arn else (255, "", "Your session has expired")
+            if a[:2] == ["sts", "assume-role"] and self.who.get(cmd[2], ":root").endswith(":root"):
+                return 254, "", "An error occurred (AccessDenied): Roles may not be assumed by root accounts."
             if a[:2] == ["eks", "describe-cluster"]:
                 if self.cluster != "exists":
                     return 254, "", "An error (ResourceNotFoundException)"
@@ -126,6 +134,9 @@ class World:
 
     def kube(self, a):
         if a == ["get", "namespaces", "-o", "name"]:
+            prof = json.loads(op.KUBECONFIG.read_text())["users"][0]["user"]["exec"]["args"][1]
+            if self.who.get(prof, ":root").endswith(":root"):
+                return 1, "", "error: You must be logged in to the server (Unauthorized)"
             if self.unreachable_first > 0:
                 self.unreachable_first -= 1
                 return 1, "", f"error: You must be logged in to the server (Unauthorized) arn:aws:iam::{ACC}:user/me"
@@ -222,7 +233,7 @@ class OpsPowerTest(unittest.TestCase):
         op.SESSION.write_text(json.dumps({"started": (NOW - dt.timedelta(hours=3, minutes=10)).isoformat()}))
         self.tf = Path(_TMP.name) / "tf"
         (self.tf / ".terraform").mkdir(parents=True, exist_ok=True)
-        (self.tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "urlshortener/practice/terraform.tfstate"}}}))
+        (self.tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "urlshortener/practice/terraform.tfstate", "allowed_account_ids": [ACC]}}}))
         drop = [k for k in os.environ if k.startswith("TF_CLI_ARGS")] + ["TF_DATA_DIR", "TF_WORKSPACE", "OPS_EKS_CLUSTER",
                                                                           op.ROLE_ARN_ENV, "TF_VAR_aws_region",
                                                                           "TF_CLI_CONFIG_FILE", "TERRAFORM_CONFIG"]
@@ -439,6 +450,16 @@ class OpsPowerTest(unittest.TestCase):
         self.assertFalse(self.destroyed())
         self.assertTrue(any("다른 클러스터" in o for o in self.out))
 
+    def test_root_cluster_login_stops_down_before_delete_but_skip_k8s_passes(self):
+        self.w.who[K8S] = f"arn:aws:iam::{ACC}:root"
+        self.assertEqual(self.down(), 1)
+        self.assertFalse(any(c[0] == "kubectl" or c[-1] == "destroy" for c in self.w.log))
+        self.assertEqual(self.prompts, [])
+        self.assertTrue(any("--skip-k8s" in o for o in self.out), self.out)
+        self.w.log, self.w.lbs, self.w.clbs, self.w.ec2, self.w.vols = [], [], [], [], []
+        self.assertEqual(self.down("--skip-k8s"), 0, self.out)
+        self.assertFalse(any(K8S in c for c in self.w.log))
+
     def test_wrong_confirmation_changes_nothing(self):
         self.answer = "yes"
         self.assertEqual(self.down(), 1)
@@ -626,7 +647,7 @@ class OpsPowerUpTest(unittest.TestCase):
                         out=self.out.append, spawn=spawn)
 
     def cmd(self, name, account=ACC):
-        return op.main([name, "--profile", "p"], power=self.power(), who=lambda _: account)
+        return op.main([name] + ([] if name == "renew" else ["--profile", "p"]), power=self.power(), who=lambda _: account)
 
     def secret_free(self):
         text = "\n".join(self.out)
@@ -684,7 +705,7 @@ class OpsPowerUpTest(unittest.TestCase):
         self.assertEqual(kc["current-context"], "ops-prod")
         self.assertEqual([c["name"] for c in kc["contexts"]], ["ops-prod"])
         args = kc["users"][0]["user"]["exec"]["args"]
-        self.assertEqual(args[:2], ["--profile", "p"])
+        self.assertEqual(args[:2], ["--profile", K8S])                           # root("p")가 아니다
         self.assertIn("get-token", args)
         self.assertNotIn("--role-arn", args)                                     # 운영자 자격이지 Hermes 역할이 아니다
         for c in self.w.log:
@@ -721,7 +742,7 @@ class OpsPowerUpTest(unittest.TestCase):
                 os.environ[op.ROLE_ARN_ENV] = env_val
             self.assertEqual(self.cmd("up"), code, name)
             os.environ.pop(op.ROLE_ARN_ENV, None)
-            self.assertFalse(any(c[0] == "aws" for c in self.w.log), name)
+            self.assertEqual([c[8] for c in self.w.log], ["get-caller-identity"], name)      # 신원 확인(읽기)뿐
             self.assertEqual(self.spawned, [], name)
             text = "\n".join(self.out)
             self.assertNotIn(ACC, text, name)
@@ -807,7 +828,7 @@ class OpsPowerUpTest(unittest.TestCase):
         before = {f: (op.EKS_READ_DIR / f).read_text() for f in ("cluster.json", "ca.crt")}
         self.w.log, self.out, self.spawned = [], [], []
         self.assertEqual(self.cmd("renew"), 0, self.out)
-        self.assertEqual([c[7:9] for c in self.w.log], [["sts", "assume-role"]])
+        self.assertEqual([(c[2], c[8]) for c in self.w.log], [(K8S, "get-caller-identity"), (K8S, "assume-role")])   # root는 안 씀
         self.assertEqual(self.spawned, [])
         self.assertEqual({f: (op.EKS_READ_DIR / f).read_text() for f in before}, before)
         self.secret_free()
@@ -830,8 +851,47 @@ class OpsPowerUpTest(unittest.TestCase):
     def test_renew_wrong_account_runs_nothing(self):
         self.assertEqual(self.cmd("up"), 0, self.out)
         self.w.log = []
-        self.assertEqual(self.cmd("renew", account=OTHER), 1)
-        self.assertEqual(self.w.log, [])
+        self.w.who[K8S] = f"arn:aws:iam::{OTHER}:user/ops"
+        self.assertEqual(self.cmd("renew"), 1)
+        self.assertFalse(any("assume-role" in c for c in self.w.log))
+        self.assertNotIn(OTHER, "\n".join(self.out))
+
+    # ── 신원 둘(6단계-3h) ───────────────────────────────────
+    def test_root_only_for_infra_and_user_only_for_cluster(self):
+        self.assertEqual(self.cmd("up"), 0, self.out)
+        used = {(c[2], c[8]) for c in self.w.log if c[0] == "aws"}
+        self.assertEqual({u for u in used if u[0] == K8S}, {(K8S, "get-caller-identity"), (K8S, "assume-role")})
+        self.assertIn(("p", "describe-cluster"), used)
+        self.assertNotIn(("p", "assume-role"), used)
+
+    def test_root_or_expired_cluster_login_stops_before_any_change(self):
+        for arn, code, word in ((f"arn:aws:iam::{ACC}:root", 1, "root다"), (None, 3, f"aws login --profile {K8S}"),
+                                (f"arn:aws:iam::{OTHER}:user/ops", 1, "다른 계정")):
+            self.w.who[K8S], self.w.log, self.out = arn, [], []
+            self.assertEqual(self.cmd("up"), code, self.out)
+            self.assertTrue(any(word in o for o in self.out), self.out)
+            self.assertEqual([c[8] for c in self.w.log], ["get-caller-identity"])
+            self.assertEqual(self.spawned, [])
+            self.assertFalse(op.SESSION.exists() or op.KUBECONFIG.exists())
+            self.secret_free()
+
+    def test_renew_does_not_need_root_login(self):
+        self.assertEqual(self.cmd("up"), 0, self.out)
+        self.w.who["p"] = None
+        self.assertEqual(self.cmd("renew"), 0, self.out)
+
+    def test_k8s_profile_option(self):
+        self.w.who["other"] = f"arn:aws:iam::{ACC}:user/ops"
+        self.w.who[K8S] = None
+        p = self.power()
+        self.assertEqual(op.main(["up", "--profile", "p", "--k8s-profile", "other"], power=p, who=lambda _: ACC), 0, self.out)
+        self.assertEqual(json.loads(op.KUBECONFIG.read_text())["users"][0]["user"]["exec"]["args"][:2], ["--profile", "other"])
+
+    def test_expired_infra_login_hint_names_the_login_profile(self):
+        p = self.power()
+        self.assertEqual(op.main(["up", "--profile", "urlshortener-terraform"], power=p, who=lambda _: None), 3)
+        self.assertTrue(any("aws login --profile urlshortener-new" in o for o in self.out), self.out)
+        self.assertFalse(any("aws login --profile urlshortener-terraform" in o for o in self.out), self.out)
 
     def test_status_shows_credential_expiry_without_values(self):
         self.assertEqual(self.cmd("up"), 0, self.out)
@@ -906,7 +966,8 @@ if name == "aws":
     if "--query" in a and "Account" in a:
         print(os.environ["FAKE_ACC"]); sys.exit(0)
     if "get-caller-identity" in a:
-        print(json.dumps({"Account": os.environ["FAKE_ACC"]})); sys.exit(0)
+        who = "user/ops" if "urlshortener-operator" in a else "root"
+        print(json.dumps({"Account": os.environ["FAKE_ACC"], "Arn": "arn:aws:iam::" + os.environ["FAKE_ACC"] + ":" + who})); sys.exit(0)
     if "describe-cluster" in a and os.environ.get("FAKE_CLUSTER"):
         pem = base64.b64encode(b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n").decode()
         print(json.dumps({"cluster": {"status": "ACTIVE", "endpoint": "https://X.gr7.ap-northeast-2.eks.amazonaws.com",
@@ -943,9 +1004,9 @@ class OpsPowerPathTest(unittest.TestCase):
             (agent / "aws/keep.json").write_text(json.dumps({"account": ACC, "keep": {}}))
             tf = d / "tf"
             (tf / ".terraform").mkdir(parents=True)
-            (tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "x/practice/s"}}}))
+            (tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "x/practice/s", "allowed_account_ids": [ACC]}}}))
             env = {k: v for k, v in os.environ.items() if k not in op.guard.ENV_KEYS and not k.startswith("TF_")
-                   and k not in ("OPS_AGENT_HOME", "OPS_AWS_KEEP", "OPS_EKS_CLUSTER", "OPS_AWS_REGION", "TERRAFORM_CONFIG")}
+                   and k not in ("OPS_K8S_PROFILE", "OPS_AGENT_HOME", "OPS_AWS_KEEP", "OPS_EKS_CLUSTER", "OPS_AWS_REGION", "TERRAFORM_CONFIG")}
             env.update(PATH=f"{fb}:{env['PATH']}", HOME=str(home), AWS_PROFILE="p", TF_VAR_environment="practice",
                        FAKE_LOG=str(d / "log"), FAKE_ACC=ACC, OPS_AWS_READ_PROFILE="r")
             r = subprocess.run([str(ROOT / "bin/ops-power.sh"), "down", "--tfdir", str(tf)], capture_output=True, text=True,
@@ -975,7 +1036,7 @@ class OpsPowerPathTest(unittest.TestCase):
             (agent / "aws/keep.json").write_text(json.dumps({"account": ACC, "keep": {}}))
             (agent / "aws/hermes-eks-role.arn").write_text(ROLE)
             env = {k: v for k, v in os.environ.items() if k not in op.guard.ENV_KEYS and not k.startswith("TF_")
-                   and k not in ("OPS_AGENT_HOME", "OPS_AWS_KEEP", "OPS_EKS_CLUSTER", "OPS_AWS_REGION", op.ROLE_ARN_ENV,
+                   and k not in ("OPS_K8S_PROFILE", "OPS_AGENT_HOME", "OPS_AWS_KEEP", "OPS_EKS_CLUSTER", "OPS_AWS_REGION", op.ROLE_ARN_ENV,
                                  "TERRAFORM_CONFIG")}
             env.update(PATH=f"{fb}:{env['PATH']}", HOME=str(home), AWS_PROFILE="p", FAKE_LOG=str(d / "log"), FAKE_ACC=ACC,
                        FAKE_CLUSTER="1", FAKE_SECRET=SECRET)

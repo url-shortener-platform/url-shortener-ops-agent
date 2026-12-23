@@ -92,10 +92,12 @@ Slack #ops-agent-lab ── Hermes 게이트웨이(Mac Docker, 플러그인 ops-
 
 ### AWS 세션 켜기·끄기(6단계-3h)
 
+- 신원 둘: 인프라(terraform·DNS·ECR)는 root 로그인, 클러스터(kubectl·Hermes 자격)는 IAM 사용자 `urlshortener-operator`. AWS가 root의 AssumeRole을 막고 root는 EKS 접근 항목에 없기 때문이다. 터미널에서는 `export AWS_PROFILE=urlshortener-terraform`(`urlshortener-new` 로그인의 임시 자격을 받는 프로필)만 두고, 클러스터 신원은 `ops-power.sh`가 알아서 쓴다(바꾸려면 `--k8s-profile` 또는 `OPS_K8S_PROFILE`).
+- 켜기 전 확인: `aws login --profile urlshortener-new`와 `aws login --profile urlshortener-operator` 뒤 `python3 bin/aws-guard.py tf <플랫폼 main 폴더>/terraform`, `python3 bin/aws-guard.py cluster <같은 폴더>`. 뒤의 것은 terraform 입력의 클러스터 관리자가 지금 로그인한 사용자와 같은지도 본다. `ops-apply.sh`도 만들기 전에 같은 확인을 한다.
 - 켜기: `bin/ops-apply.sh`로 클러스터를 만든 뒤 `bin/ops-power.sh up --tfdir <플랫폼 main 폴더>/terraform`. 연결, Hermes 자격, 앱·관측 설치 21단계(`bin/ops-install.py`), 점검까지 한다. 멈추면 이유를 고치고 같은 명령을 다시 돌린다. `--tfdir`이 없으면 연결과 자격만 한다.
 - 설치 전에 원본이 GitHub main 그대로인지, 비밀값 파일·채널·URL이 맞는지 모두 본다. 하나라도 어긋나면 클러스터를 바꾸지 않는다.
 - 비밀값 파일: `.env`(prod 채널 ID, 봇 토큰), `oncall/irm-eks-alertmanager.url`, `oncall/hc-eks-watchdog.url`, `~/.local/share/url-shortener-install/credentials/`(DB·Redis·Grafana·Slack Webhook). 모두 권한 600.
-- 끄기: `bin/ops-power.sh down --tfdir <같은 폴더>`.
+- 끄기: `bin/ops-power.sh down --tfdir <같은 폴더>`. 마지막 잔존 점검은 읽기 신원을 쓰므로 `aws login --profile urlshortener-readonly`도 되어 있어야 한다.
 
 ### EKS 읽기(6단계-3f)
 

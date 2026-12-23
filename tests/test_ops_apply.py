@@ -32,6 +32,9 @@ NOW = dt.datetime(2026, 12, 20, 6, 0, tzinfo=dt.timezone.utc)
 PRACTICE = {"TF_VAR_environment": "practice"}
 
 
+ADMIN = f'expected_account_id = "{ACC}"\neks_admin_principal_arn = "arn:aws:iam::{ACC}:user/ops"\n'      # 클러스터 신원과 같은 관리자
+
+
 class Repo:
     """가짜 git·gh·terraform. 기본은 '병합된 PR의 main SHA, 깨끗한 작업 트리, 변경 있는 plan'."""
 
@@ -114,9 +117,9 @@ class OpsApplyTest(unittest.TestCase):
         self.tf = self.top / "terraform"
         (self.tf / ".terraform").mkdir(parents=True, exist_ok=True)
         (self.tf / ".terraform/terraform.tfstate").write_text(
-            json.dumps({"backend": {"config": {"key": "urlshortener/practice/terraform.tfstate"}}}))
+            json.dumps({"backend": {"config": {"key": "urlshortener/practice/terraform.tfstate", "allowed_account_ids": [ACC]}}}))
         (self.tf / ".terraform/environment").unlink(missing_ok=True)
-        (self.tf / "terraform.tfvars").unlink(missing_ok=True)
+        (self.tf / "terraform.tfvars").write_text(ADMIN)
         drop = [k for k in os.environ if k.startswith("TF_CLI_ARGS")] + ["TF_DATA_DIR", "TF_WORKSPACE", "TF_CLI_CONFIG_FILE",
                                                                           "TERRAFORM_CONFIG"]
         self.env = {k: os.environ.get(k) for k in ("AWS_PROFILE", "TF_VAR_environment", *oa.guard.ENV_KEYS, *drop)}
@@ -124,6 +127,7 @@ class OpsApplyTest(unittest.TestCase):
         for k in (*oa.guard.ENV_KEYS, *drop):
             os.environ.pop(k, None)
         self.r, self.out, self.answer, self.prompts, self.spawned = Repo(self.top), [], "yes", [], []
+        self.arns = {oa.guard.K8S_PROFILE: f"arn:aws:iam::{ACC}:user/ops", "p": f"arn:aws:iam::{ACC}:root"}
 
     def tearDown(self):
         for k, v in self.env.items():
@@ -135,7 +139,7 @@ class OpsApplyTest(unittest.TestCase):
             return 6161
         a = oa.Applier("p", run=self.r, out=self.out.append, now=lambda: NOW, spawn=spawn,
                        ask=ask or (lambda q: (self.prompts.append(q), self.answer)[1]))
-        return oa.main(["--tfdir", str(self.tf), "--profile", "p", *extra], applier=a, who=lambda _: account)
+        return oa.main(["--tfdir", str(self.tf), "--profile", "p", *extra], applier=a, who=lambda _: account, arn=lambda p: self.arns.get(p))
 
     def idx(self, pred):
         for i, c in enumerate(self.r.log):
@@ -166,6 +170,15 @@ class OpsApplyTest(unittest.TestCase):
         self.assertEqual(self.apply(account=OTHER), 1)
         self.assertEqual(self.r.log, [])
         self.assertEqual(self.spawned, [])
+
+    def test_cluster_identity_is_checked_before_any_cost(self):
+        """만든 뒤에야 kubectl이 거부되는 일을 막는다: root·만료·다른 관리자면 git·terraform 명령 0."""
+        k = oa.guard.K8S_PROFILE
+        for arn, code in ((f"arn:aws:iam::{ACC}:root", 1), (None, 3), (f"arn:aws:iam::{ACC}:user/someone", 1)):
+            self.arns[k], self.r, self.out = arn, Repo(self.top), []
+            self.assertEqual(self.apply(), code, arn)
+            self.assertEqual((self.r.log, self.spawned, self.prompts), ([], [], []))
+            self.assertNotIn(ACC, "\n".join(self.out))
 
     def test_not_practice_backend_runs_nothing(self):
         (self.tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "urlshortener/terraform.tfstate"}}}))
@@ -290,8 +303,9 @@ class OpsApplyTest(unittest.TestCase):
         other = self.top / "terraform-dns"
         (other / ".terraform").mkdir(parents=True, exist_ok=True)
         (other / ".terraform/terraform.tfstate").write_text((self.tf / ".terraform/terraform.tfstate").read_text())
+        (other / "terraform.tfvars").write_text(ADMIN)
         a = oa.Applier("p", run=self.r, out=self.out.append, now=lambda: NOW, spawn=lambda c: 1, ask=lambda q: "yes")
-        self.assertEqual(oa.main(["--tfdir", str(other), "--profile", "p"], applier=a, who=lambda _: ACC), 3)
+        self.assertEqual(oa.main(["--tfdir", str(other), "--profile", "p"], applier=a, who=lambda _: ACC, arn=lambda p: self.arns.get(p)), 3)
         self.assert_nothing_changed()
         for url in ("https://github.com/url-shortener-platform/other-repo.git",
                     "https://gitlab.com/url-shortener-platform/url-shortener-eks-platform.git",
@@ -387,7 +401,7 @@ class OpsApplyTest(unittest.TestCase):
         self.assertEqual(len(self.posted()), 1)
 
     def test_tfvars_note(self):
-        (self.tf / "terraform.tfvars").write_text('project_name = "x"\n')
+        (self.tf / "terraform.tfvars").write_text(ADMIN + 'project_name = "x"\n')
         self.assertEqual(self.apply(), 0, self.out)
         self.assertTrue(any("terraform.tfvars" in o and "git 밖" in o for o in self.out))
 
@@ -520,7 +534,7 @@ class OpsApplyTest(unittest.TestCase):
         old = sys.stdin
         sys.stdin = io.StringIO("yes\n")
         try:
-            code = oa.main(["--tfdir", str(self.tf), "--profile", "p"], applier=a, who=lambda _: ACC)
+            code = oa.main(["--tfdir", str(self.tf), "--profile", "p"], applier=a, who=lambda _: ACC, arn=lambda p: self.arns.get(p))
         finally:
             sys.stdin = old
         self.assertEqual(code, 1)
@@ -535,7 +549,7 @@ name = os.path.basename(sys.argv[0])
 open(os.environ["FAKE_LOG"], "a").write(name + " " + " ".join(a) + "\n")
 sha = os.environ["FAKE_SHA"]
 if name == "aws":
-    print(os.environ["FAKE_ACC"]); sys.exit(0)
+    print("arn:aws:iam::" + os.environ["FAKE_ACC"] + ":user/ops" if "Arn" in a else os.environ["FAKE_ACC"]); sys.exit(0)
 if name == "caffeinate":
     sys.exit(0)
 if name == "gh":
@@ -579,9 +593,10 @@ class OpsApplyPathTest(unittest.TestCase):
         top = d / "url-shortener-eks-platform"
         self.tf = top / "terraform"
         (self.tf / ".terraform").mkdir(parents=True)
-        (self.tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "x/practice/s"}}}))
+        (self.tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "x/practice/s", "allowed_account_ids": [ACC]}}}))
         (self.tf / "main.tf").write_text("# core\n")
-        (top / ".gitignore").write_text(".terraform/\n")
+        (top / ".gitignore").write_text(".terraform/\nterraform.tfvars\n")
+        (self.tf / "terraform.tfvars").write_text(ADMIN)
         git = ["git", "-C", str(top), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
         genv = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         for args in (["init", "-q"], ["checkout", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "c"],

@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """AWS 세션 켜기·끄기(6단계-3, 결정 1·2·10). 사용자 터미널에서만 돌린다. down·status는 6-3b, up·renew는 6-3c.
 
-  bin/ops-power.sh up --tfdir <플랫폼 main 폴더>/terraform [--profile P]   # 클러스터는 bin/ops-apply.sh로 먼저 만든다
-  bin/ops-power.sh up [--profile P]          # 설치 없이 연결과 Hermes 자격만(1~7)
-  bin/ops-power.sh renew [--profile P]       # Hermes EKS 읽기 자격만 다시 받는다
-  bin/ops-power.sh down --tfdir <플랫폼 terraform 폴더> [--profile P] [--skip-evidence] [--skip-k8s] [--force-destroy]
+  bin/ops-power.sh up --tfdir <플랫폼 main 폴더>/terraform [--profile P] [--k8s-profile K]   # 클러스터는 bin/ops-apply.sh로 먼저 만든다
+  bin/ops-power.sh up [--profile P] [--k8s-profile K]   # 설치 없이 연결과 Hermes 자격만(1~7)
+  bin/ops-power.sh renew [--k8s-profile K]   # Hermes EKS 읽기 자격만 다시 받는다
+  bin/ops-power.sh down --tfdir <플랫폼 terraform 폴더> [--profile P] [--k8s-profile K] [--skip-evidence] [--skip-k8s] [--force-destroy]
   bin/ops-power.sh status [--profile P]
+
+신원 둘(6단계-3h): --profile은 AWS 자원(terraform·클러스터 조회·DNS·ECR·로드밸런서), --k8s-profile(기본 urlshortener-operator)은
+  kubectl 토큰과 Hermes 역할 AssumeRole에만 쓴다. AWS는 root의 AssumeRole을 막고 root는 EKS 접근 항목에 없다.
 
 up 순서(결정 ㉠·㉤):
   1 가드: 로그인한 계정이 남겨 둘 것 목록의 계정인지(bin/aws-guard.py account). 아니면 명령 0.
+    이어서 클러스터 신원이 실습 계정의 IAM 사용자·역할인지(root 불가), --tfdir이면 terraform 입력의 관리자와 같은지(aws-guard.py cluster).
   2 Hermes 읽기 역할 ARN: 환경 OPS_HERMES_EKS_ROLE_ARN 또는 파일 aws/hermes-eks-role.arn. 둘이 다르거나, 꼴이
     arn:aws:iam::<계정>:role/ops-hermes-eks-read가 아니거나, 계정이 실습 계정과 다르면 명령 0(ARN 값은 출력하지 않는다).
   3 클러스터가 ACTIVE이고 endpoint 리전·CA가 맞는지. 없으면 멈춘다(ops-apply.sh 먼저).
   4 잠자기 막기(caffeinate -ims, PID는 aws/caffeinate.pid). 이미 살아 있으면 그대로 쓴다.
   5 세션 시작 시각(aws/session.json). 켜진 세션이 있으면 그 시각을 그대로 둔다(3:00 경고·3:30 철거 기준).
-  6 별도 kubeconfig(aws/kubeconfig, context ops-prod, 사용자 프로필의 aws eks get-token). 기본 context는 바꾸지 않는다.
+  6 별도 kubeconfig(aws/kubeconfig, context ops-prod, 클러스터 신원의 aws eks get-token). 기본 context는 바꾸지 않는다.
     클러스터 ARN(계정 ID)을 넣지 않도록 update-kubeconfig 대신 직접 쓴다. 접근 항목 반영을 2분까지 기다린다.
   7 권한 0개 역할 ops-hermes-eks-read를 4시간 AssumeRole. 4시간이 거절되면(역할 연쇄 1시간 상한) 1시간으로 받고 renew를 안내한다.
     hermes-data/ops-read-eks/(폴더 700, 컨테이너에는 :ro)에 파일 600으로 원자적으로 쓴다:
@@ -25,7 +29,7 @@ up 순서(결정 ㉠·㉤):
   클러스터 이름·리전과 역할 ARN을 그 폴더의 terraform output과 맞춰 본다(ARN 파일이 없으면 output 값으로 만든다).
   비밀값 파일·채널·IRM URL·설치 원본(GitHub main 그대로)은 4보다 먼저 모두 확인한다. 하나라도 어긋나면 클러스터 변경 0.
   8 설치 21단계(순서와 까닭은 ops-install.py). 멈추면 고친 뒤 같은 명령을 다시 돌린다. 세션 3시간이 지나면 새 단계를 시작하지 않는다.
-renew: 가드 → 켜진 세션과 cluster.json이 있는지 → 같은 역할로 credentials.json만 다시 쓴다. 세션 경과는 status와 같은
+renew: 클러스터 신원 가드(root 로그인은 필요 없다) → 켜진 세션과 cluster.json이 있는지 → 같은 역할로 credentials.json만 다시 쓴다. 세션 경과는 status와 같은
   기준(3:00 철거 준비, 3:30 철거 시작 시각 지남)으로 보인다.
 up·renew가 남기는 파일과 출력에는 계정 ID를 넣지 않는다(오류 문장은 ops-evidence.Masker로 가린다).
 
@@ -35,6 +39,7 @@ down 순서(계획 검토: "끄기는 k8s LB·PVC·NodePool을 먼저 지운 뒤
     terraform 쪽도 provider allowed_account_ids로 다른 계정을 거부한다(플랫폼 providers.tf).
   2 대상: 클러스터 이름은 terraform output eks_cluster_name(없으면 OPS_EKS_CLUSTER·기본값), 리전은 endpoint와 대조.
   3 클러스터가 있으면(없으면 리전에 다른 클러스터도 없는지 본 뒤 건너뜀 = 다시 돌리기)
+    3-0 클러스터 신원 가드(up과 같음, 관리자 대조는 안 함). --skip-k8s면 보지 않는다
     3-1 지울 것을 보이고 클러스터 이름을 입력받는다(잘못 친 down이 바로 지우지 않게). 표준 입력이 터미널이어야 한다
     3-2 증거 반출(bin/ops-evidence.py). 필수 증거가 실패하면 멈춤(--skip-evidence로만 넘김)
     3-3 Argo 자동 복구 멈춤(application-controller 0개, 파드 0 대기): 지운 것을 Argo가 다시 만들지 않게
@@ -274,7 +279,8 @@ class Power:
     def __init__(self, profile: str, run: Runner = run_cmd, http: Http = http_json,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
                  now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc), out=print,
-                 ask: Callable[[str], str] = input, spawn: Spawn = spawn_detached):
+                 ask: Callable[[str], str] = input, spawn: Spawn = spawn_detached, k8s_profile: str = guard.K8S_PROFILE):
+        self.k8s_profile = k8s_profile          # kubectl 토큰·AssumeRole만. 나머지는 profile
         self.profile, self.run, self.http, self.sleep, self.clock, self.now, self.out = profile, run, http, sleep, clock, now, out
         self.ask, self.spawn = ask, spawn
         self.cluster = os.environ.get("OPS_EKS_CLUSTER") or CLUSTER
@@ -282,8 +288,22 @@ class Power:
         self.outs: Dict[str, Any] = {}          # terraform output -json(target이 채운다)
 
     # ── 명령 꼴 ────────────────────────────────────────────
-    def aws(self, *args: str) -> List[str]:
-        return ["aws", "--profile", self.profile, "--region", REGION, "--output", "json", *args]
+    def aws(self, *args: str, profile: str = "") -> List[str]:
+        return ["aws", "--profile", profile or self.profile, "--region", REGION, "--output", "json", *args]
+
+    def caller(self, profile: str) -> Optional[str]:
+        rc, so, _ = self.run(self.aws("sts", "get-caller-identity", profile=profile))
+        try:
+            return str(json.loads(so)["Arn"]) if rc == 0 else None
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def cluster_identity(self, tfdir: str = "", hint: str = "") -> None:
+        code, lines = guard.check_cluster(self.k8s_profile, tfdir, self.caller)
+        if code != 0:
+            raise Stop(code, "\n".join(lines) + hint)
+        for ln in lines:
+            self.out(ln)
 
     def k(self, *args: str) -> List[str]:
         return ["kubectl", "--kubeconfig", str(KUBECONFIG), "--context", CONTEXT, *args]
@@ -360,7 +380,7 @@ class Power:
             return "exists"
         if "ResourceNotFoundException" in se:
             return "absent"
-        raise Stop(3, f"막음: 클러스터 조회 실패({_last(se)}). aws login --profile {self.profile}")
+        raise Stop(3, f"막음: 클러스터 조회 실패({_last(se)}). {guard.login_hint(self.profile)}")
 
     def no_other_cluster(self) -> None:
         """'없음'이 이름·리전 착오 때문이 아닌지: 리전에 클러스터가 하나도 없어야 k8s 단계를 건너뛴다."""
@@ -387,14 +407,14 @@ class Power:
         return ep, ca, pem
 
     def write_kubeconfig(self) -> None:
-        """별도 kubeconfig(context ops-prod). 사용자 프로필의 eks get-token으로 붙는다. 클러스터 ARN은 넣지 않는다."""
+        """별도 kubeconfig(context ops-prod). 클러스터 신원의 eks get-token으로 붙는다. 클러스터 ARN은 넣지 않는다."""
         ep, ca, _ = self.endpoint_ca()
         doc = {"apiVersion": "v1", "kind": "Config", "preferences": {}, "current-context": CONTEXT,
                "clusters": [{"name": CONTEXT, "cluster": {"server": ep, "certificate-authority-data": ca}}],
                "contexts": [{"name": CONTEXT, "context": {"cluster": CONTEXT, "user": CONTEXT}}],
                "users": [{"name": CONTEXT, "user": {"exec": {
                    "apiVersion": "client.authentication.k8s.io/v1beta1", "command": "aws", "interactiveMode": "Never",
-                   "args": ["--profile", self.profile, "--region", REGION, "eks", "get-token",
+                   "args": ["--profile", self.k8s_profile, "--region", REGION, "eks", "get-token",
                             "--cluster-name", self.cluster, "--output", "json"]}}}]}
         write_private(KUBECONFIG, json.dumps(doc, indent=1))
 
@@ -674,7 +694,7 @@ class Power:
         name = f"ops-hermes-{self.now():%Y%m%dT%H%M%SZ}"
         for sec in (CRED_SECONDS, CHAIN_SECONDS):
             rc, so, se = self.run(self.aws("sts", "assume-role", "--role-arn", arn, "--role-session-name", name,
-                                           "--duration-seconds", str(sec)))
+                                           "--duration-seconds", str(sec), profile=self.k8s_profile))
             if rc == 0 or sec == CHAIN_SECONDS or "DurationSeconds" not in se:
                 break
             self.out("알림: 4시간 자격이 거절됐다(역할 연쇄 1시간 상한 또는 역할 최대 세션). 1시간으로 받는다")
@@ -716,6 +736,7 @@ class Power:
             return code
         warn = []
         try:
+            self.cluster_identity(tfdir)
             inst, tf_arn = None, ""
             if tfdir:
                 self.target(tfdir)
@@ -737,7 +758,7 @@ class Power:
             if w:
                 warn.append(w)
             self.start_session()
-            self.connect(REACH_WAIT, f"{REACH_WAIT // 60}분 기다렸다. 운영자 접근 항목·aws login을 확인하고 다시 up")
+            self.connect(REACH_WAIT, f"{REACH_WAIT // 60}분 기다렸다. 운영자 접근 항목을 확인하거나 {guard.login_hint(self.k8s_profile)} 뒤 다시 up")
             self.out(f"통과: kubeconfig {KUBECONFIG.name}(context {CONTEXT}), kubectl 연결")
             self.write_cluster_files()
             self.issue(arn)
@@ -758,12 +779,12 @@ class Power:
         self.out(("판정: 켜기 끝" if tfdir else "판정: 켜기 끝, 연결과 자격만(설치는 --tfdir)") + (f"(경고 {len(warn)})" if warn else ""))
         return 0
 
-    def renew(self, who=None) -> int:
-        code, lines = guard.check_account(self.profile, **({"who": who} if who else {}))
-        for ln in lines:
-            self.out(ln)
-        if code != 0:
-            return code
+    def renew(self) -> int:
+        try:
+            self.cluster_identity()
+        except Stop as s:
+            self.out(str(s))
+            return s.code
         if not self.active_start():
             self.out("막음: 켜진 세션이 없다(bin/ops-power.sh up 먼저)")
             return 1
@@ -805,6 +826,7 @@ class Power:
             elif skip_k8s:
                 self.out("건너뜀: --skip-k8s(LB·PVC·NodePool을 지우지 않음)")
             else:
+                self.cluster_identity(hint="\n로그인할 수 없으면 마지막 수단으로 --skip-k8s(LB·EBS가 남아 destroy가 막힐 수 있음)")
                 self.connect()
                 self.confirm()
                 if skip_evidence:
@@ -889,26 +911,29 @@ def main(argv=None, power: Optional[Power] = None, who=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("up", "renew"):
         u = sub.add_parser(name)
-        u.add_argument("--profile", default=os.environ.get("AWS_PROFILE") or guard.DEFAULT_PROFILE)
+        u.add_argument("--k8s-profile", default=guard.K8S_PROFILE)
         if name == "up":
+            u.add_argument("--profile", default=os.environ.get("AWS_PROFILE") or guard.DEFAULT_PROFILE)
             u.add_argument("--tfdir", default="", help="플랫폼 main 폴더의 terraform/. 있으면 앱·관측까지 설치한다")
     d = sub.add_parser("down")
     d.add_argument("--tfdir", required=True)
     d.add_argument("--profile", default=os.environ.get("AWS_PROFILE") or guard.DEFAULT_PROFILE)
+    d.add_argument("--k8s-profile", default=guard.K8S_PROFILE)
     d.add_argument("--skip-evidence", action="store_true")
     d.add_argument("--skip-k8s", action="store_true")
     d.add_argument("--force-destroy", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--profile", default=os.environ.get("AWS_PROFILE") or guard.DEFAULT_PROFILE)
     a = ap.parse_args(argv)
-    p = power or Power(a.profile)
-    p.profile = a.profile
+    p = power or Power(guard.DEFAULT_PROFILE)
+    p.profile = getattr(a, "profile", p.profile)
+    p.k8s_profile = getattr(a, "k8s_profile", p.k8s_profile)
     if a.cmd == "down":
         return p.down(a.tfdir, a.skip_evidence, a.skip_k8s, a.force_destroy, who)
     if a.cmd == "up":
         return p.up(who, a.tfdir)
     if a.cmd == "renew":
-        return p.renew(who)
+        return p.renew()
     return p.status(who)
 
 

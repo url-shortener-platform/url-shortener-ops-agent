@@ -112,7 +112,12 @@ class World:
         if cmd[0] == "ps":
             return 1, "", ""
         if cmd[0] == "aws":
-            return self.aws(cmd[cmd.index("json") + 1:])
+            who = "user/ops" if cmd[2] == op.guard.K8S_PROFILE else "root"
+            a = cmd[cmd.index("json") + 1:]
+            if a[:2] == ["sts", "get-caller-identity"]:
+                return 0, json.dumps({"Arn": f"arn:aws:iam::{ACC}:{who}"}), ""
+            assert (a[:2] == ["sts", "assume-role"]) == (who != "root"), cmd      # 클러스터 신원은 AssumeRole에만, 나머지는 인프라 신원
+            return self.aws(a)
         assert cmd[:5] == ["kubectl", "--kubeconfig", str(op.KUBECONFIG), "--context", "ops-prod"], cmd
         return self.kube(cmd[5:])
 
@@ -258,7 +263,8 @@ class InstallTest(unittest.TestCase):
         oi.CREDS = CREDS
         self.tf = PLAT / "terraform"
         (self.tf / ".terraform").mkdir(parents=True)
-        (self.tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "urlshortener/practice/terraform.tfstate"}}}))
+        (self.tf / ".terraform/terraform.tfstate").write_text(json.dumps({"backend": {"config": {"key": "urlshortener/practice/terraform.tfstate", "allowed_account_ids": [ACC]}}}))
+        self.text(self.tf / "terraform.tfvars", f'expected_account_id = "{ACC}"\neks_admin_principal_arn = "arn:aws:iam::{ACC}:user/ops"\n')
         for d in FILES:
             self.text(PLAT / d / "application.yaml", "kind: Application\n")
         for f in ("argocd/application.yaml", "argocd/application-traefik-routing.yaml", "karpenter/ec2nodeclass.yaml", "karpenter/nodepool.yaml"):
@@ -708,6 +714,14 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.up(), 1)
         self.assertTrue(any("3시간" in o for o in self.out))
         self.assertEqual(self.writes(), [])
+
+    def test_other_cluster_admin_stops_before_any_change(self):
+        """terraform 입력의 관리자가 로그인한 사용자가 아니면 kubectl이 거부된다. 세션·설치 전에 멈춘다."""
+        self.text(self.tf / "terraform.tfvars", f'expected_account_id = "{ACC}"\neks_admin_principal_arn = "arn:aws:iam::{ACC}:user/someone"\n')
+        self.assertEqual(self.up(), 1)
+        self.assertTrue(any("eks_admin_principal_arn" in o for o in self.out), self.out)
+        self.assertEqual([c for c in self.w.log if c[0] != "aws" or "get-caller-identity" not in c], [])
+        self.assertFalse(op.SESSION.exists())
 
     def test_up_without_tfdir_installs_nothing(self):
         self.put(op.ROLE_ARN_FILE, role("ops-hermes-eks-read"))

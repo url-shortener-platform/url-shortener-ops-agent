@@ -9,7 +9,8 @@
     dev_overrides로 provider를 바꿈), git 저장소 위치·색인·설정을 바꾸는 GIT_DIR·GIT_WORK_TREE·GIT_INDEX_FILE·GIT_CONFIG* 등.
     그 밖의 TF_VAR_*는 이름만 알린다.
   1 가드(bin/aws-guard.py tf): 계정이 남겨 둘 것 목록의 계정인지, backend가 practice인지, TF_VAR_environment=practice인지,
-    AWS_PROFILE이 --profile과 같은지. 아니면 명령 0.
+    AWS_PROFILE이 --profile과 같은지. 이어서 클러스터 신원(aws-guard.py cluster): 로그인한 IAM 사용자가 terraform 입력의
+    클러스터 관리자와 같은지. 만든 뒤에 알면 up이 거부되는 동안 비용이 나간다. 아니면 명령 0.
   2 SHA: 다음이 모두 맞아야 한다. 하나라도 아니면 apply 0.
     - tfdir이 플랫폼 저장소의 terraform/ 폴더이고, origin이 GitHub url-shortener-platform/url-shortener-eks-platform(앞까지 고정)
     - main 브랜치이고, terraform/ 아래에 커밋 안 된 변경·새 파일이 없다
@@ -296,13 +297,18 @@ class Applier:
                           f"상태만 기록한다")
         self.out(f"통과: 커밋 상태 {STATUS_CONTEXT}=success → {sha[:12]}")
 
-    def apply(self, tfdir: str, new_state: bool = False, who=None) -> int:
+    def apply(self, tfdir: str, new_state: bool = False, who=None, arn=None) -> int:
         bad = sorted(set(power.tf_overrides(tfdir) + self.overrides()))     # 두 검사가 겹치는 이름은 한 번만
         if bad:
             self.out(f"막음: apply 대상·입력을 바꾸는 설정이 있다({', '.join(bad)}). 빼고 다시 돌린다"
                      f"(state·provider·저장소 판단이나 yes 확인이 바뀔 수 있음)")
             return 3
         code, lines = guard.check_tf(tfdir, self.profile, **({"who": who} if who else {}))
+        for ln in lines:
+            self.out(ln)
+        if code != 0:
+            return code
+        code, lines = guard.check_cluster(guard.K8S_PROFILE, tfdir, **({"who": arn} if arn else {}))
         for ln in lines:
             self.out(ln)
         if code != 0:
@@ -357,7 +363,7 @@ class Applier:
         return 0
 
 
-def main(argv=None, applier: Optional[Applier] = None, who=None) -> int:
+def main(argv=None, applier: Optional[Applier] = None, who=None, arn=None) -> int:
     ap = argparse.ArgumentParser(description="핵심 인프라 terraform apply(사용자 터미널 전용)")
     ap.add_argument("--tfdir", required=True)
     ap.add_argument("--profile", default=os.environ.get("AWS_PROFILE") or guard.DEFAULT_PROFILE)
@@ -365,7 +371,7 @@ def main(argv=None, applier: Optional[Applier] = None, who=None) -> int:
     a = ap.parse_args(argv)
     p = applier or Applier(a.profile)
     p.profile = a.profile
-    return p.apply(a.tfdir, a.new_state, who)
+    return p.apply(a.tfdir, a.new_state, who, arn)
 
 
 def _terminate(signum, _frame):
