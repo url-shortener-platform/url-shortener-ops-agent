@@ -59,6 +59,7 @@ class World:
         self.argo_scaled = False
         self.ns_delete_err = ""        # 이름공간 delete가 rc 1로 낼 stderr
         self.missing = set()           # CRD·종류가 없는 것
+        self.state_list = (0, "module.vpc.aws_vpc.this[0]\nmodule.eks.aws_eks_cluster.this[0]\n")
         self.tf_outputs = {"eks_cluster_name": {"value": "urlshortener"},
                            "eks_cluster_endpoint": {"value": "https://ABC.gr7.ap-northeast-2.eks.amazonaws.com"}}
         self.stuck = set()
@@ -122,6 +123,8 @@ class World:
         if cmd[0] == "terraform":
             if cmd[2:] == ["output", "-json"]:
                 return 0, json.dumps(self.tf_outputs), ""
+            if cmd[2:] == ["state", "list"]:
+                return (*self.state_list, "")
             assert cmd[2:] == ["destroy"] and interactive and env == {"TF_VAR_environment": "practice"}
             return self.tf_rc, "", ""
         if cmd[0] == sys.executable and cmd[2].endswith("aws-residue.py"):
@@ -546,6 +549,30 @@ class OpsPowerTest(unittest.TestCase):
         self.assertFalse(any(c[0] == "aws" for c in self.w.log))
         self.w.log, self.w.tf_outputs["eks_cluster_endpoint"] = [], {"value": "https://abc.example.com"}
         self.assertEqual(self.down(), 3)
+
+    def test_interrupted_apply_without_cluster_can_be_destroyed(self):
+        """apply가 EKS 전에 끊긴 state(이름 출력만 있음, 12-23 실측): 클러스터가 정말 없을 때만 지운다."""
+        def broken():
+            self.w, self.out = World(), []
+            del self.w.tf_outputs["eks_cluster_endpoint"]
+            self.w.state_list, self.w.cluster = (0, "module.vpc.aws_vpc.this[0]\n"), "absent"
+        broken()
+        self.assertEqual(self.down(), 0, self.out)
+        self.assertTrue(self.destroyed())
+        self.assertFalse(any(c[0] == "kubectl" for c in self.w.log))
+        broken()
+        self.w.cluster = "exists"                                             # AWS에는 있는데 state에 없음
+        self.assertEqual(self.down(), 1)
+        self.assertFalse(self.destroyed())
+        broken()
+        self.w.clusters = ["other"]
+        self.assertEqual(self.down(), 1)
+        self.assertFalse(self.destroyed())
+        for state in ((1, ""), (0, ""), (0, "module.eks.aws_eks_cluster.this[0]\n")):
+            broken()
+            self.w.state_list = state
+            self.assertEqual(self.down(), 3, state)
+            self.assertFalse(self.destroyed(), state)
 
     def test_provider_region_override_refused(self):
         (self.tf / "variables.tf").write_text('variable "aws_region" {\n  type = string\n  default = "ap-northeast-2"\n}\n')

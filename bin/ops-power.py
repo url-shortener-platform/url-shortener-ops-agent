@@ -359,6 +359,12 @@ class Power:
         if name and env_name and name != env_name:
             raise Stop(3, f"막음: terraform state의 클러스터({name})와 OPS_EKS_CLUSTER({env_name})가 다르다")
         self.bound = bool(name)          # state에 이름이 없으면 '없음' 경로만 허용(down이 확인)
+        if name and "eks_cluster_endpoint" not in self.outs and self.no_cluster_in_state(tfdir):
+            # apply가 EKS를 만들기 전에 끊기면 이름(입력값)만 출력에 남는다(12-23 실측). 이때도 '없음' 경로만 허용한다.
+            self.bound = False
+            self.cluster = name
+            self.out(f"대상: 클러스터 {name}(state에 클러스터 자원 없음, 중간에 끊긴 apply) · 리전 {REGION}")
+            return
         if name:
             m = ENDPOINT_REGION.search(str((outs.get("eks_cluster_endpoint") or {}).get("value") or ""))
             if not m:
@@ -369,6 +375,11 @@ class Power:
         self.cluster = name or env_name or CLUSTER
         how = "terraform output" if name else ("state에 출력 없음, OPS_EKS_CLUSTER" if env_name else "state에 출력 없음, 기본값")
         self.out(f"대상: 클러스터 {self.cluster}({how}) · 리전 {REGION}")
+
+    def no_cluster_in_state(self, tfdir: str) -> bool:
+        """state를 읽었고 자원이 있으며 그 안에 aws_eks_cluster가 하나도 없을 때만 True. 못 읽으면 False(막는 쪽)."""
+        rc, so, _ = self.run(["terraform", f"-chdir={tfdir}", "state", "list"])
+        return rc == 0 and bool(so.strip()) and "aws_eks_cluster." not in so
 
     def cluster_state(self) -> str:
         rc, so, se = self.run(self.aws("eks", "describe-cluster", "--name", self.cluster))

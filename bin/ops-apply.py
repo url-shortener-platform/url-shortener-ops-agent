@@ -182,7 +182,9 @@ class Applier:
 
     # ── 3 스냅샷 ───────────────────────────────────────────
     def pull(self, tfdir: str) -> Tuple[str, Tuple[int, str], int]:
-        """(state 본문, (serial, lineage), 자원 수). 빈 state는 ('', (0, ''), 0)."""
+        """(state 본문, (serial, lineage), 자원 수). 빈 state는 ('', (0, ''), 0).
+        state 객체가 아직 없을 때 Terraform 1.14.7은 빈 출력이 아니라 serial 0·lineage ""·자원 0·출력값 0인 틀을 낸다
+        (12-23 S3 backend 실측). 이 틀과 똑같을 때만 빈 state로 보고, lineage만 빈 다른 꼴은 막는다."""
         rc, so, se = self.run(self.tf(tfdir, "state", "pull"))
         if rc != 0:
             raise Stop(1, f"막음: state pull 실패({power._last(se)}). apply하지 않았다")
@@ -193,6 +195,8 @@ class Applier:
             meta, n = (int(st["serial"]), str(st["lineage"])), len(st.get("resources") or [])
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Stop(1, "막음: state pull 결과가 terraform state가 아니다. apply하지 않았다")
+        if meta == (0, "") and st.get("resources") == [] and st.get("outputs") == {}:
+            return "", meta, 0
         if not meta[1]:
             raise Stop(1, "막음: state에 lineage가 없다. apply하지 않았다")
         return so, meta, n

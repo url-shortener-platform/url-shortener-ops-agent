@@ -337,6 +337,34 @@ class OpsApplyTest(unittest.TestCase):
         self.assertEqual(self.apply("--new-state"), 0, self.out)
         self.assertTrue(any(s.name.endswith("-empty.tfstate") for s in self.snapshots()))
 
+    # Terraform 1.14.7 + S3 backend에서 state 객체가 없을 때 state pull이 내는 틀(12-23 실측)
+    BLANK = {"version": 4, "terraform_version": "1.14.7", "serial": 0, "lineage": "", "outputs": {}, "resources": [],
+             "check_results": None}
+
+    def test_missing_state_object_is_empty_state(self):
+        self.r.state = json.dumps(self.BLANK)
+        self.assertEqual(self.apply(), 1)
+        self.assertTrue(any("state가 비었다" in ln for ln in self.out), self.out)
+        self.assertFalse(self.tf_ran("plan"))
+        self.r, self.out = Repo(self.top), []
+        self.r.state = json.dumps(self.BLANK)
+        self.assertEqual(self.apply("--new-state"), 0, self.out)
+        self.assertTrue(any(s.name.endswith("-empty.tfstate") for s in self.snapshots()))
+
+    def test_blank_lineage_with_content_stops_even_with_new_state(self):
+        for diff in ({"serial": 1}, {"resources": [{"type": "x"}]}, {"outputs": {"a": {"value": 1}}},
+                     {"resources": None}, {"outputs": None}):
+            self.r, self.out = Repo(self.top), []
+            self.r.state = json.dumps({**self.BLANK, **diff})
+            self.assertEqual(self.apply("--new-state"), 1, diff)
+            self.assertFalse(self.tf_ran("plan"), diff)
+
+    def test_state_created_after_empty_snapshot_stops(self):
+        self.r.state = json.dumps(self.BLANK)
+        self.r.state_after = json.dumps({**self.BLANK, "serial": 1, "lineage": "other"})
+        self.assertEqual(self.apply("--new-state"), 1)
+        self.assertFalse(self.applied())
+
     def test_snapshot_write_failure_stops(self):
         (HOME / "aws/tf-snapshots").write_text("not a folder")
         self.assertEqual(self.apply(), 3)
