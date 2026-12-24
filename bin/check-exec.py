@@ -8,7 +8,8 @@
 4. 카탈로그(ops-exec main)와 Hermes 실제 경로(exectools.PLAYBOOKS)가 같다: 이름·권한(auto_exec / 역할)·실행할 수 있는 클러스터.
 5. ops-exec workflow가 모두 켜져 있다(남은 위험 ①: Actions 쓰기로 끌 수 있음 → 탐지).
 6. 실행 장부(Issue #50)의 run이 모두 남아 있다(남은 위험 ①: run 삭제 → 탐지).
-7. 정지 표시 OPS_EXEC_STOP이 있고 0 또는 1이다.
+7. 정지 표시 OPS_EXEC_STOP이 있고 0 또는 1이다. 자동·제안 스위치(OPS_AUTO_MODE_LAB, _EKS)가 auto 또는 suggest이고,
+   오판 초기화 시각(OPS_AUTO_RESET_AT_LAB, _EKS)은 없거나 지난 시각이다. 옛 공용 스위치 OPS_AUTO_MODE는 없거나 suggest다.
 8. 다시 실행·호출자 검사가 main의 workflow에 들어 있다(dns-notify 포함).
 9. 4단계 관문(4단계-6): 화면 승인 환경 exec-prod·dns-apply는 소유자 승인·main만·관리자 우회 없음,
    CODEOWNERS가 관문 파일(workflow·ops/checks·OIDC 역할)을 관리자 팀에 묶음(DNS 값 파일만 소유자 없음),
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import datetime as dt
 import json
 import re
 import subprocess
@@ -205,6 +207,35 @@ def stop_checks() -> List[Tuple[bool, str]]:
     return [(val in ("0", "1"), f"정지 표시 OPS_EXEC_STOP 있음(지금 {val})")]
 
 
+def judge_switches(v: Dict[str, str], now: dt.datetime) -> List[Tuple[bool, str]]:
+    """자동·제안 스위치. ops-run은 정확히 auto일 때만 자동으로 보고, 못 읽는 초기화 시각과 미래 시각은 무시한다(모두 셈)."""
+    rows = []
+    for env in ("LAB", "EKS"):
+        mode = (v.get(f"OPS_AUTO_MODE_{env}") or "").strip()
+        what = {"auto": "자동(오판 2회면 승인)", "suggest": "화면 승인"}.get(mode)
+        rows.append((what is not None, f"스위치 OPS_AUTO_MODE_{env}: {what or '없거나 auto, suggest가 아님 → 화면 승인으로 돎'}"))
+        raw = (v.get(f"OPS_AUTO_RESET_AT_{env}") or "").strip()
+        try:
+            t = dt.datetime.fromisoformat(re.sub(r"Z$", "+00:00", raw)) if raw else None
+            good = t is None or (t.tzinfo is not None and t <= now)
+        except ValueError:
+            good = False
+        rows.append((good, f"오판 초기화 OPS_AUTO_RESET_AT_{env}: " + ("없음(모두 셈)" if not raw else "지난 시각" if good else
+                                                             "시각이 아니거나 시간대가 없거나 미래 → 무시되고 모두 셈")))
+    old = v.get("OPS_AUTO_MODE")
+    rows.append((old is None or old.strip() == "suggest",
+                 "옛 공용 스위치 OPS_AUTO_MODE: " + ("없음" if old is None else "suggest(코드를 되돌려도 승인)" if old.strip() == "suggest"
+                                              else "suggest가 아님 → 코드를 되돌리면 두 환경이 자동이 됨")))
+    return rows
+
+
+def switch_checks() -> List[Tuple[bool, str]]:
+    r = gh(f"repos/{EXEC}/actions/variables?per_page=100")
+    if not isinstance(r, dict) or "variables" not in r:
+        return [(False, "저장소 변수를 읽지 못함")]
+    return judge_switches({x["name"]: x["value"] for x in r["variables"]}, dt.datetime.now(dt.timezone.utc))
+
+
 def guard_checks() -> List[Tuple[bool, str]]:
     rows = []
     run = gh(f"repos/{EXEC}/contents/.github/workflows/ops-run.yml?ref=main")
@@ -308,7 +339,7 @@ def main() -> int:
     rows: List[Tuple[bool, str]] = []
     for title, fn in [("자격증명", cred_checks), ("GitHub App", app_checks), ("러너", runner_checks),
                       ("카탈로그", catalog_checks), ("workflow", workflow_checks), ("실행 장부", ledger_checks),
-                      ("정지 표시", stop_checks), ("다시 실행·호출자 검사", guard_checks), ("옛 브랜치", branch_checks), ("4단계 관문", stage4_checks)]:
+                      ("정지 표시", stop_checks), ("자동·제안 스위치", switch_checks), ("다시 실행·호출자 검사", guard_checks), ("옛 브랜치", branch_checks), ("4단계 관문", stage4_checks)]:
         print(f"[{title}]", flush=True)
         part = fn()
         for good, text in part:

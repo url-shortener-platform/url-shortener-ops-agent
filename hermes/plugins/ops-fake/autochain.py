@@ -144,7 +144,7 @@ def notice_text(rid: str, name: str, row: Dict[str, Any], fp: str, cl: clusters.
             f"*조치:* `{row['playbook']}` {row['args'].get('target', '')} — 정해진 대응표로 고름(AI 판단 아님)\n"
             f"*원상 복구:* {row['revert']}\n"
             f"*검증:* 조치 뒤 합성 요청·최근 2분 알람 조건·오류 로그. 실패하면 바로 비상 호출\n"
-            f"*실행:* 보통은 바로 실행. 제안 모드(스위치·오판 2회)면 🔐 승인 카드에서 승인한 뒤에만 실행\n"
+            f"*실행:* 이 환경의 스위치가 자동이면 바로 실행. 제안 모드(스위치·오판 2회)면 🔐 승인 카드에서 승인한 뒤에만 실행\n"
             f"*요청:* {rid}")
 
 

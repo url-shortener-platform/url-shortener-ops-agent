@@ -1,6 +1,7 @@
 """bin/check-exec.py 판정 함수 시험(3단계-7)."""
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import sys
 import unittest
@@ -79,6 +80,33 @@ class Branches(unittest.TestCase):
         self.assertFalse(ok(["main", "stage5-6-cards"], ["claude/x"]))
         self.assertFalse(ok([]), "못 읽으면 통과가 아니다")
         self.assertIn("6개: b0, b1, b2, b3, b4 등", CE.judge_branches(["main"] + [f"b{i}" for i in range(6)], [])[0][1])
+
+
+class Switches(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 24, 9, 0, tzinfo=dt.timezone.utc)
+    GOOD = {"OPS_AUTO_MODE_LAB": "auto", "OPS_AUTO_MODE_EKS": "suggest", "OPS_AUTO_RESET_AT_LAB": "2026-12-15T13:57:57Z", "OPS_AUTO_MODE": "suggest"}
+
+    def bad(self, **kw):
+        v = {k: x for k, x in dict(self.GOOD, **kw).items() if x is not None}
+        return [t for g, t in CE.judge_switches(v, self.NOW) if not g]
+
+    def test_good_values(self):
+        self.assertEqual(self.bad(), [])
+        self.assertEqual(self.bad(OPS_AUTO_MODE=None, OPS_AUTO_RESET_AT_LAB=None), [])
+
+    def test_missing_or_wrong_mode(self):
+        for name in ("OPS_AUTO_MODE_LAB", "OPS_AUTO_MODE_EKS"):
+            for v in (None, "", "Auto", "sugest"):
+                self.assertEqual(len(self.bad(**{name: v})), 1, (name, v))
+                self.assertIn(name, self.bad(**{name: v})[0])
+
+    def test_reset_must_be_a_past_time_with_zone(self):
+        for v in ("2027-12-15T13:57:57Z", "2026-12-15T13:57:57", "2026-12-15 오타"):
+            self.assertEqual(len(self.bad(OPS_AUTO_RESET_AT_EKS=v)), 1, v)
+
+    def test_old_switch_must_stay_safe_for_revert(self):
+        self.assertEqual(len(self.bad(OPS_AUTO_MODE="auto")), 1)
+        self.assertEqual(len(self.bad(OPS_AUTO_MODE="")), 1)
 
 
 if __name__ == "__main__":
