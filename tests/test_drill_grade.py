@@ -90,6 +90,13 @@ AFTER_2057 = """*:grey_question: 원인 불명: API 메모리 90% 초과, 60분 
 *배제*
 • DB 지연 → 알람 발생 시간대 데이터 없음"""
 
+# 12-24 형식: 확인한 사실과 모르는 것을 나눠 쓴 글
+SPLIT_1224 = """*:grey_question: api 파드 1개의 메모리가 한도의 90.73% — 원인 불명: 메모리가 늘어난 이유를 모름*
+*확인한 사실:\u200b* api 파드 1개 메모리 한도의 90.73% (14:42:43 KST)
+*원인:\u200b* 확정하지 못함 — 메모리가 늘어난 이유. 남은 후보: 요청 증가
+*근거*
+• 메모리 한도 대비 사용량 → 90.72~90.73% (14:39:13~14:42:43 KST)"""
+
 
 class MemRegression(unittest.TestCase):
     """5-7 회귀 S4: 수정 전(minikube container="" 모름) 글은 실패, 수정 뒤 글은 통과."""
@@ -100,6 +107,10 @@ class MemRegression(unittest.TestCase):
     def test_after_fix_passes(self):
         # DB 줄의 "데이터 없음"은 메모리 줄이 아니라 상관없다
         self.assertEqual(g.mem_regression(AFTER_2057), (True, ""))
+
+    def test_split_format_passes(self):
+        self.assertEqual(g.mem_regression(SPLIT_1224), (True, ""))
+        self.assertRegex(SPLIT_1224, r"원인 (확정|불명|추정)")   # collect가 원인 분석 글을 찾는 낱말
 
     def test_alarm_summary_alone_is_not_evidence(self):
         ok, why = g.mem_regression("*근거*\n• 알람 요약 → API 메모리 사용률 93.02%")
