@@ -13,7 +13,11 @@ RDS 최종 스냅샷처럼 terraform state 밖에서 생기는 것까지 잡기 
 - 공인 IP 값은 출력하지 않는다(EIP는 할당 ID만).
 - 종료 코드: 0 잔존 없음, 1 잔존 있음, 2 조회 못 한 종류 있음(잔존 판단 불완전), 3 계정 불일치·설정 오류·예상 못 한 오류.
 - 계정 ID(12자리)는 이름·오류 어디에 있든 <account-id>로 가려 출력한다. Route 53 존 이름은 끝에 점이 붙는다(bidservice.store.).
-- KMS 고객 관리 키·Secrets Manager는 읽기 정책(ViewOnlyAccess)에 목록 권한이 없어 보지 않는다(비용 내역으로 따로 본다).
+- SSM은 이름만 본다(describe-parameters). 값은 부르지 않는다: /ops/access/ip/*에는 요청자 IP가 들어 있다.
+- ViewOnlyAccess만으로는 SSM·예약·알람을 볼 수 없다(12-24 확인). 읽기 신원에 목록 권한 4개를 더해야 한다:
+  ssm:DescribeParameters, scheduler:ListSchedules, scheduler:ListScheduleGroups, cloudwatch:DescribeAlarms.
+  없으면 "조회 못 함"과 종료 코드 2로 끝난다(없는 것처럼 넘어가지 않는다).
+- KMS 고객 관리 키·Secrets Manager도 목록 권한이 없어 보지 않는다(비용 내역으로 따로 본다). EventBridge 규칙도 보지 않는다.
 """
 import argparse
 import fnmatch
@@ -26,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 DEFAULT_KEEP = Path.home() / ".local/share/ops-agent/aws/keep.json"
+WORKERS = 12          # 동시에 띄우는 aws CLI 수(리전 17개 × 종류 25개)
 
 
 def run_aws(profile, region, args):
@@ -38,11 +43,11 @@ def run_aws(profile, region, args):
     except OSError as e:          # aws CLI 없음
         return None, type(e).__name__
     if r.returncode != 0:
-        err = (r.stderr.strip().splitlines() or ["?"])[-1]
+        lines = r.stderr.strip().splitlines() or ["?"]
         for code in ("AccessDenied", "UnauthorizedOperation", "ExpiredToken", "expired", "OptInRequired"):
-            if code in err:
+            if code in r.stderr:      # 마지막 줄만 보면 안 된다: 알람 조회는 이유 뒤에 "Type: Sender"가 붙는다
                 return None, code
-        return None, mask(err[:120])
+        return None, mask(next((x for x in lines if "error occurred" in x), lines[-1])[:120])
     try:
         return json.loads(r.stdout or "{}"), None
     except ValueError:
@@ -50,6 +55,7 @@ def run_aws(profile, region, args):
 
 
 ACCOUNT_RX = re.compile(r"(?<!\d)\d{12}(?!\d)")
+RATE_RX = re.compile(r"\(429\)|Rate exceeded|Throttl|TooManyRequests")
 
 
 def mask(text):
@@ -87,6 +93,17 @@ REGIONAL = {
     "ecr": (["ecr", "describe-repositories"], lambda d: [r["repositoryName"] for r in d.get("repositories", [])]),
     "logs": (["logs", "describe-log-groups"], lambda d: [g["logGroupName"] for g in d.get("logGroups", [])]),
     "elasticache": (["elasticache", "describe-cache-clusters"], lambda d: [c["CacheClusterId"] for c in d.get("CacheClusters", [])]),
+    # 접근 부여(6단계-2)가 쓰는 종류. 요청 때 생기는 SSM 값(/ops/access/ip·used·key)은 terraform state 밖이라 destroy 뒤에도 남는다.
+    "ssm": (["ssm", "describe-parameters"], lambda d: [p["Name"] for p in d.get("Parameters", [])]),
+    "lambda": (["lambda", "list-functions"], lambda d: [f["FunctionName"] for f in d.get("Functions", [])]),
+    "sqs": (["sqs", "list-queues"], lambda d: [u.rsplit("/", 1)[-1] for u in d.get("QueueUrls", [])]),   # URL에는 계정 ID가 있다
+    "schedule": (["scheduler", "list-schedules"], lambda d: [f"{s['GroupName']}/{s['Name']}" for s in d.get("Schedules", [])]),
+    # 이름 default 그룹은 리전마다 늘 있고 지울 수 없다.
+    "schedule_group": (["scheduler", "list-schedule-groups"], lambda d: [g["Name"] for g in d.get("ScheduleGroups", [])
+                                                                        if g["Name"] != "default"]),
+    # 종류를 적지 않으면 복합 알람이 빠진다.
+    "alarm": (["cloudwatch", "describe-alarms", "--alarm-types", "MetricAlarm", "CompositeAlarm"],
+              lambda d: [a["AlarmName"] for a in d.get("MetricAlarms", []) + d.get("CompositeAlarms", [])]),
 }
 GLOBAL = {
     "oidc": (["iam", "list-open-id-connect-providers"],
@@ -117,28 +134,23 @@ def _pick(pick, d):
 def scan(profile, regions, runner=run_aws):
     """{(범위, 종류): 이름 목록 또는 None}, {(범위, 종류): 오류}. 범위는 리전 이름 또는 'global'."""
     found, errors = {}, {}
+    jobs = [(r, r, kind, spec) for r in regions for kind, spec in REGIONAL.items()]
+    jobs += [("global", "us-east-1", kind, spec) for kind, spec in GLOBAL.items()]
 
-    def one(region):
-        out = {}
-        for kind, (args, pick) in REGIONAL.items():
-            d, err = runner(profile, region, args)
-            out[kind] = (None, err) if err is not None else _pick(pick, d)
-        return region, out
+    def one(job):
+        scope, region, kind, (args, pick) = job
+        d, err = runner(profile, region, args)
+        return (scope, kind), ((None, err) if err is not None else _pick(pick, d))
 
-    with ThreadPoolExecutor(8) as ex:
-        for region, out in ex.map(one, regions):
-            for kind, (names, err) in out.items():
-                if err is None:
-                    found[(region, kind)] = names
-                else:
-                    errors[(region, kind)] = err
-    for kind, (args, pick) in GLOBAL.items():
-        d, err = runner(profile, "us-east-1", args)
-        names, err = (None, err) if err is not None else _pick(pick, d)
+    with ThreadPoolExecutor(WORKERS) as ex:
+        results = list(ex.map(one, jobs))
+    # 로그인 토큰이 끝날 때쯤이면 여러 조회가 한꺼번에 새로 받다가 429로 막힌다(12-24 실측). 그런 것만 하나씩 다시 조회한다.
+    results = [one(job) if RATE_RX.search(res[1] or "") else (key, res) for job, (key, res) in zip(jobs, results)]
+    for key, (names, err) in results:
         if err is None:
-            found[("global", kind)] = names
+            found[key] = names
         else:
-            errors[("global", kind)] = err
+            errors[key] = err
     return found, errors
 
 

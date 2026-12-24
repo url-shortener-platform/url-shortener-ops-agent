@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("aws_residue", ROOT / "bin" / "aws-residue.py")
@@ -125,6 +127,71 @@ class AwsResidueTest(unittest.TestCase):
         code, out = self.run_main(r)
         self.assertIn("sg-k8s", out)
         self.assertNotIn("sg-def", out)
+
+    def test_access_leftovers_reported_by_name_only(self):
+        # 접근 부여가 terraform 밖에 남기는 것. SSM 값(요청자 IP)과 큐 URL의 계정 ID는 나오지 않는다.
+        r = fake({(None, "ssm describe-parameters"): {"Parameters": [{"Name": "/ops/access/ip/a", "Description": "203.0.113.9"}]},
+                  (None, "lambda list-functions"): {"Functions": [{"FunctionName": "urlshortener-access-grant"}]},
+                  (None, "sqs list-queues"): {"QueueUrls": [
+                      f"https://sqs.ap-northeast-2.amazonaws.com/{ACCOUNT}/urlshortener-access-revoke-dlq"]},
+                  (None, "scheduler list-schedules"): {"Schedules": [{"Name": "ops-access-op-1a2b3c4d", "GroupName": "ops-access"}]},
+                  (None, "scheduler list-schedule-groups"): {"ScheduleGroups": [{"Name": "default"}, {"Name": "ops-access"}]},
+                  (None, "cloudwatch describe-alarms"): {
+                      "MetricAlarms": [{"AlarmName": "urlshortener-access-revoke-failed"}],
+                      "CompositeAlarms": [{"AlarmName": "composite-1"}]}})
+        code, out = self.run_main(r)
+        self.assertEqual(code, 1, out)
+        for kind, name in (("ssm", "/ops/access/ip/a"), ("lambda", "urlshortener-access-grant"),
+                           ("sqs", "urlshortener-access-revoke-dlq"), ("schedule", "ops-access/ops-access-op-1a2b3c4d"),
+                           ("schedule_group", "ops-access"), ("alarm", "urlshortener-access-revoke-failed, composite-1")):
+            self.assertRegex(out, rf"(?m)^잔존  ap-northeast-2 +{kind} +{name}$")
+        self.assertIn("잔존 있음 7개", out)
+        self.assertNotIn("203.0.113.9", out)
+        self.assertNotIn("sqs.ap-northeast-2", out)
+        self.assertNotIn(ACCOUNT, out)
+
+    def test_ssm_values_never_requested(self):
+        for args, _ in list(ar.REGIONAL.values()) + list(ar.GLOBAL.values()):
+            self.assertFalse(args[1].startswith("get-parameter"), args)
+
+    def test_default_schedule_group_is_not_residue(self):
+        code, out = self.run_main(fake({(None, "scheduler list-schedule-groups"): {"ScheduleGroups": [{"Name": "default"}]}}))
+        self.assertEqual(code, 0, out)
+
+    def test_missing_list_permissions_make_result_incomplete(self):
+        # ViewOnlyAccess만 있는 읽기 신원: 없는 것처럼 통과하지 않는다.
+        code, out = self.run_main(fake({}, deny=("ssm describe-parameters", "scheduler list-schedules",
+                                                 "scheduler list-schedule-groups", "cloudwatch describe-alarms")))
+        self.assertEqual(code, 2, out)
+        for kind in ("ssm", "schedule", "schedule_group", "alarm"):
+            self.assertRegex(out, rf"(?m)^조회 못 함  {kind} +AccessDenied")
+
+    def test_error_reason_found_in_multiline_stderr(self):
+        def run(stderr):
+            with mock.patch.object(ar.subprocess, "run", return_value=SimpleNamespace(returncode=254, stdout="", stderr=stderr)):
+                return ar.run_aws("p", "ap-northeast-2", ["cloudwatch", "describe-alarms"])
+
+        head = "\naws: [ERROR]: An error occurred ({}) when calling the DescribeAlarms operation: 이유\n\nAdditional error details:\nType: Sender\n"
+        self.assertEqual(run(head.format("AccessDenied")), (None, "AccessDenied"))
+        self.assertIn("(Throttling)", run(head.format("Throttling"))[1])
+
+    def test_rate_limited_query_is_retried_once(self):
+        base = fake({(None, "ec2 describe-volumes"): {"Volumes": [{"VolumeId": "vol-1"}]}}, deny=("ssm describe-parameters",))
+        limit = "aws: [ERROR]: An error occurred (429) when calling the CreateOAuth2Token operation: Rate exceeded."
+        seen = {}
+
+        def runner(profile, region, args):
+            key = " ".join(args[:2])
+            seen[key] = seen.get(key, 0) + 1
+            if (key == "ec2 describe-volumes" and seen[key] == 1) or key == "ec2 describe-vpcs":
+                return None, limit
+            return base(profile, region, args)
+
+        code, out = self.run_main(runner)
+        self.assertEqual(code, 1, out)
+        self.assertIn("vol-1", out)                                   # 다시 조회해서 찾았다
+        self.assertRegex(out, r"(?m)^조회 못 함  vpc .*Rate exceeded")   # 또 막히면 그대로 알린다
+        self.assertEqual((seen["ec2 describe-volumes"], seen["ec2 describe-vpcs"], seen["ssm describe-parameters"]), (2, 2, 1))
 
     def test_missing_keep_file(self):
         code, out = self.run_main(fake({}), "--keep", str(Path(self.tmp.name) / "none.json"))
