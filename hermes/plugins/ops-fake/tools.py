@@ -471,7 +471,7 @@ def _dispatched_err(data: Dict[str, Any]) -> Optional[str]:
         run = (data.get("exec") or {}).get("run")
         return _err("exec_dispatched",
                     f"정해진 실행이 이미 접수됨{f'(run {run})' if run else ''}. 에이전트는 실행을 멈출 수 없고, 이 요청을 취소로 닫지 않는다. "
-                    "멈추려면 관리자가 ops-exec 정지 표시(OPS_EXEC_STOP)를 켜야 한다(조치 직전 검사에서 멈춤). "
+                    "멈추려면 관리자가 ops-exec Actions 화면에서 아직 기다리는 그 run을 취소해야 한다(정지 표시 OPS_EXEC_STOP은 이미 기다리는 run에는 닿지 않는다). "
                     "결과는 끝나면 이 스레드에 올라온다", run=run)
     if data.get("access_request"):  # 접근 요청을 ops-exec에 보냈다(6단계-2c-3). 승인 대기 run은 에이전트가 멈출 수 없다
         run = (data.get("access") or {}).get("run")

@@ -62,11 +62,11 @@ inact = 0
 for l in open("/sys/fs/cgroup/memory.stat"):
     if l.startswith("inactive_file "):
         inact = int(l.split()[1])
-need = int(lim * 0.92) - (cur - inact)   # 인터프리터 몫(약 10MiB)을 더하면 한도의 약 94퍼센트
+need = int(lim * 0.95) - (cur - inact)   # 실제로는 이보다 1~3퍼센트 낮게 찬다(12-24: 0.92, 8MiB 단위로 89.3퍼센트에 그침)
 blocks = []
 if need > 0:
-    for _ in range(need // (8 << 20)):
-        blocks.append(bytearray(b"\x01") * (8 << 20))
+    for _ in range(need >> 20):
+        blocks.append(bytearray(b"\x01") * (1 << 20))
 print("filled_mib", sum(len(b) for b in blocks) >> 20, flush=True)
 time.sleep(%(seconds)d)
 """
