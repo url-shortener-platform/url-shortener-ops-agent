@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import re
@@ -124,7 +125,46 @@ class DrillToolTest(unittest.TestCase):
     def test_mem_script_formats(self):
         script = self.dr.MEM_SCRIPT % {"tag": self.dr.MEM_TAG, "seconds": 60}
         compile(script, "mem", "exec")
-        self.assertIn("time.sleep(60)", script)
+        self.assertIn("time.time() + 60", script)
+
+    def run_fill(self, app, inactive, growth=0):
+        """가짜 cgroup에서 채우기를 돌린다. 채운 만큼 inactive_file이 working set으로 옮겨 가고(12-25 실측 모양), 앱은 매초 growth MiB씩 는다."""
+        lim, st = 512, {"n": 0, "t": 0.0, "app": app, "peak": 0.0, "low": 9.0, "ready": False}
+
+        class Block:
+            def __init__(self, *_, **__): st["n"] += 1
+            def write(self, _): pass
+            def close(self): st["n"] -= 1
+
+        def reads(path):
+            left = max(0, inactive - st["n"] // 4)
+            used = st["app"] + (inactive - left) + st["n"]
+            st["peak"] = max(st["peak"], used / lim)
+            if st["ready"]:
+                st["low"] = min(st["low"], used / lim)
+            mib = 1 << 20
+            return io.StringIO({"memory.max": f"{lim * mib}\n", "memory.current": f"{(used + left) * mib}\n",
+                                "memory.stat": f"anon 1\ninactive_file {left * mib}\n"}[path.rsplit("/", 1)[1]])
+
+        def sleep(s):
+            st["t"] += s
+            st["app"] += growth
+            st["ready"] = True
+
+        script = self.dr.MEM_SCRIPT % {"tag": self.dr.MEM_TAG, "seconds": 60}
+        with mock.patch("mmap.mmap", Block), mock.patch("time.time", lambda: st["t"]), mock.patch("time.sleep", sleep), \
+                mock.patch("sys.argv", ["x"]), mock.patch("builtins.print"):
+            exec(compile(script, "mem", "exec"), {"open": reads})
+        self.assertGreaterEqual(st["t"], 60)   # 정해진 시간 뒤 스스로 끝난다
+        return st
+
+    def test_mem_fill_stays_between_alert_and_limit(self):
+        for app, inactive, growth in ((90, 15, 0), (90, 120, 0), (60, 200, 0), (90, 40, 2)):
+            with self.subTest(app=app, inactive=inactive, growth=growth):
+                st = self.run_fill(app, inactive, growth)
+                self.assertLess(st["low"], 1)          # 채운 뒤에도 다시 쟀다(재지 않으면 9)
+                self.assertGreater(st["low"], 0.92)    # 알람 기준 90%보다 위
+                self.assertLess(st["peak"], 0.96)      # 한도에 닿지 않는다
 
     def test_one_drill_at_a_time(self):
         self.dr.DRILL.mkdir(parents=True)

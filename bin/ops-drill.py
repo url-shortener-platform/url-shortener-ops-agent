@@ -51,24 +51,39 @@ SCENARIOS: Dict[str, Dict[str, Any]] = {
 }
 MAX_MINUTES = 30
 
-# api 컨테이너 안에서 도는 메모리 채우기. cgroup v2 한도·사용량(working set = current - inactive_file)을 읽어 94%까지 채우고,
+# api 컨테이너 안에서 도는 메모리 채우기. cgroup v2 사용량(working set = current - inactive_file)을 한도의 94%에 맞추고,
 # 정해진 시간 뒤 스스로 끝난다(kubectl exec가 끊겨도 남지 않게). 프로세스 이름표로 stop이 찾는다.
+# 양을 미리 한 번만 정하면 채우는 동안 캐시가 working set으로 옮겨 가 넘친다(12-25: 목표 95퍼센트가 99.45퍼센트).
+# 그래서 1MiB마다 다시 재고, 채운 뒤에도 1초마다 재서 92.5~95퍼센트를 벗어나면 덜거나 더한다.
 MEM_SCRIPT = r"""
-import sys, time
+import mmap, sys, time
 sys.argv[0] = "%(tag)s"
-lim = int(open("/sys/fs/cgroup/memory.max").read().strip())
-cur = int(open("/sys/fs/cgroup/memory.current").read())
-inact = 0
-for l in open("/sys/fs/cgroup/memory.stat"):
-    if l.startswith("inactive_file "):
-        inact = int(l.split()[1])
-need = int(lim * 0.95) - (cur - inact)   # 실제로는 이보다 1~3퍼센트 낮게 찬다(12-24: 0.92, 8MiB 단위로 89.3퍼센트에 그침)
+CG = "/sys/fs/cgroup/"
+MIB = 1 << 20
+lim = int(open(CG + "memory.max").read())
+def used():
+    cur = int(open(CG + "memory.current").read())
+    for l in open(CG + "memory.stat"):
+        if l.startswith("inactive_file "):
+            return (cur - int(l.split()[1])) / lim
+    return cur / lim
 blocks = []
-if need > 0:
-    for _ in range(need >> 20):
-        blocks.append(bytearray(b"\x01") * (1 << 20))
-print("filled_mib", sum(len(b) for b in blocks) >> 20, flush=True)
-time.sleep(%(seconds)d)
+def add():
+    m = mmap.mmap(-1, MIB, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    m.write(b"\x01" * MIB)
+    blocks.append(m)
+def settle(low):
+    while used() > 0.95 and blocks:
+        blocks.pop().close()
+    if used() < low:
+        while used() < 0.94 and len(blocks) * MIB < lim:
+            add()
+end = time.time() + %(seconds)d
+settle(0.94)
+print("filled_mib", len(blocks), "used", round(used(), 4), flush=True)
+while time.time() < end:
+    time.sleep(1)
+    settle(0.925)
 """
 
 MEM_KILL = r"""
