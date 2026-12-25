@@ -801,6 +801,8 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     elif view["overall"] == "passed":
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
+        if ch.get("promote"):
+            out.update(merge_how=PROMOTE_MERGE_HOW, note=out["note"] + ". 병합 방법은 merge_how를 고치지 말고 그대로 옮긴다")
     elif view["overall"] == "failed" and (ch.get("promote") or ch.get("sync")):
         out.update(note="승격·맞추기 PR 검사 거절. findings를 [거절] 서식으로 전한다. 이 PR은 고쳐 다시 내지 않는다(사람 판단)")
     elif view["overall"] == "failed":
@@ -995,6 +997,12 @@ def _plain(text: str) -> str:
     return (text or "").splitlines()[0][:100].replace("@", "＠").replace("|", "¦").replace("`", "'") if text else ""
 
 
+# 승격 PR 병합 방법(PR 본문·Slack 공용). main 병합은 직접 push 차단(ops-lock, 우회는 PR에서만)에 늘 걸려 승인·검사가 끝나도 막혀 보인다.
+# 12-25 PR 148: 이것을 몰라 사용자가 ops-main(승인·검사, 우회 없음)을 껐다.
+PROMOTE_MERGE_HOW = ("소유자 승인 → `ops-approval`까지 필수 검사가 모두 초록인지 확인(승인 뒤 1분쯤) → 규칙 우회를 골라 Create a merge commit으로 병합. "
+                     "직접 push 차단(`ops-lock`) 때문에 늘 막혀 보이는 것이 정상이다. `ops-main` 룰셋은 끄지 않는다(승인·검사는 우회되지 않음)")
+
+
 def promote_body(rid: str, sha: str, argo: Dict[str, Any], commits: List[Dict[str, Any]], files: List[Dict[str, Any]]) -> str:
     lines = [f"## 승격 요청 `{rid}`", "",
              "요청 번호는 Slack 채널·스레드로 계산한 값이다. 요청 원문은 PR에 넣지 않는다.", "",
@@ -1006,6 +1014,7 @@ def promote_body(rid: str, sha: str, argo: Dict[str, Any], commits: List[Dict[st
     lines += [f"- `{c['sha'][:7]}` {_plain((c.get('commit') or {}).get('message', ''))}" for c in commits[:30]]
     lines += ["", f"바뀐 파일 {len(files)}개. 경로는 ops-scope S6(dev·main 허용 경로, 금지 경로 제외)로 다시 검사한다.", "",
               "- 승인: 소유자 승인 필요(CODEOWNERS). 자동 병합 대상 아님",
+              f"- 병합 방법: {PROMOTE_MERGE_HOW}",
               "- 적용: main 병합까지. EKS 반영은 6단계(ECR 이미지) 경로", "",
               "🤖 ops-agent(hermes-pr App)가 열었다. 병합은 사람이 한다."]
     return "\n".join(lines) + "\n"

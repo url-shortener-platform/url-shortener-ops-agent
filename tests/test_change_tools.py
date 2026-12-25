@@ -637,6 +637,35 @@ class PromotionTest(GhBase):
         d = self.ledger.load(rid)
         self.assertEqual((d["kind"], d["change"]["promote"], d["change"]["sha"]), ("promote-pr", True, self.SHA))
 
+    def assert_merge_guide(self, text):
+        """main 병합은 승인·검사가 끝나도 직접 push 차단(ops-lock)에 걸려 막혀 보인다(12-25 PR 148: 사용자가 ops-main을 끔)."""
+        for word in ("소유자 승인", "필수 검사", "`ops-lock`", "우회", "Create a merge commit", "`ops-main` 룰셋은 끄지 않는다"):
+            self.assertIn(word, text)
+        self.assertLess(text.index("소유자 승인"), text.index("우회"))        # 승인·검사가 먼저, 우회는 그다음
+
+    def test_pr_body_says_how_to_merge(self):
+        r = self.promote()
+        lines = [x for x in self.gh.pulls[r["pr"]]["body"].splitlines() if x.startswith("- 병합 방법: ")]
+        self.assertEqual(len(lines), 1)
+        self.assert_merge_guide(lines[0])
+
+    def test_passed_checks_tell_owner_how_to_merge(self):
+        r = self.promote()
+        self.assertNotIn("merge_how", r)                                    # 검사 전에는 병합하라고 하지 않는다
+        self.gh.set_checks(self.SHA, {"ops-scope": "success", "ops-check": "failure", "C03 Main PR Gate": "success"})
+        self.assertNotIn("merge_how", self.call(self.ct.pr_status, pr=r["pr"]))
+        self.gh.set_checks(self.SHA, {"ops-scope": "success", "ops-check": "success", "C03 Main PR Gate": "success"})
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(st["checks"], "passed", st)
+        self.assert_merge_guide(st["merge_how"])
+        self.assertIn("merge_how", st["note"])
+        self.assertTrue(st["deadline_kst"])
+
+    def test_soul_uses_merge_how_from_tool(self):
+        soul = (Path(__file__).resolve().parent.parent / "hermes/SOUL.md").read_text(encoding="utf-8")
+        part = soul.split("## 승격 요청", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`merge_how`", part)
+
     def test_rejects_unverified_or_other_commit(self):
         cases = [({"health": {"status": "Degraded"}}, {}, "G2"),
                  ({"sync": {"status": "OutOfSync", "revision": self.SHA}}, {}, "G2"),
