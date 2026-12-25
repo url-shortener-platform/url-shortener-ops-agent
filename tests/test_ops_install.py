@@ -532,6 +532,33 @@ class InstallTest(unittest.TestCase):
                     self.assertTrue(any(f"Argo 앱 {name}이" in o for o in self.out), self.out)
         self.assertEqual(len(order), 11)
 
+    def waiter(self):
+        p = op.Power("p", run=self.w, http=lambda m, u, k: (200, {}), sleep=self.clock.sleep, clock=self.clock,
+                     now=lambda: self.now, out=self.out.append, spawn=lambda c: 1)
+        return oi.Installer(op, p, str(self.tf))
+
+    def test_until_tells_when_lookups_keep_failing(self):
+        """12-24 밤: 로그인이 끊긴 것을 '준비 안 됨'으로만 보고 최대 15분 말없이 기다렸다."""
+        def stopped():
+            raise op.Stop(1, "막음: kubectl get nodes 실패(Unauthorized)")
+
+        def odd():
+            raise KeyError("items")
+        for name, probe, word in (("멈춤", stopped, "Unauthorized"), ("앱 조회", lambda: "조회 실패: Unauthorized", "Unauthorized"), ("응답 꼴", odd, "KeyError")):
+            with self.subTest(name):
+                self.clock, self.out = Clock(), []
+                with self.assertRaises(op.Stop):
+                    self.waiter().until("노드", probe, 600)
+                told = [o for o in self.out if "노드 조회가" in o]
+                self.assertTrue(told and word in told[0] and "로그인" in told[0], self.out)
+                self.assertIn("60초째", told[0])                       # 막 만든 것은 잠깐 없으므로 첫 1분은 조용히
+                self.assertTrue(8 <= len(told) <= 10, len(told))       # 1분에 한 번
+
+    def test_until_is_quiet_for_short_failures_and_normal_waits(self):
+        seq = ["조회 실패: x"] * 5 + ["sync OutOfSync"] + ["조회 실패: x"] * 5 + ["health Progressing"] * 20 + [""]
+        self.waiter().until("앱", lambda: seq.pop(0), 600)
+        self.assertEqual((seq, self.out), ([], []))
+
     def test_stale_revision_waits(self):
         for name, kind in APPS.items():
             if not kind:

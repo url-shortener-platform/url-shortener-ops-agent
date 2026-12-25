@@ -109,37 +109,8 @@ if docker inspect "$NAME" >/dev/null 2>&1; then
   exit 1
 fi
 guard_shared_data
-# 남은 control socket 정리(12-19 발견): Docker Desktop 연결 폴더에 남은 gateway.sock 항목은 호스트에서 지워도
-# 컨테이너 안에서 bind가 EADDRINUSE로 실패해 게이트웨이가 약 20초마다 재시작을 되풀이했다(12-19 12:59~23:40 KST).
-# 별도 컨테이너에서 같은 이름으로 bind했다 지우면 항목이 비워진다(그날 이 방법으로 복구). 게이트웨이와 같은 uid·네트워크 없이 돈다.
-# 소켓에 접속되면(살아 있는 리스너) 손대지 않고 멈추고, 정리 뒤에도 항목이 보이면 멈춘다(Hermes는 남의 uid 소켓이면 시작을 거부).
-# 옛 fallback 포인터(gateway.sock.path)도 지운다: 지금 게이트웨이가 없으므로 가리킬 리스너가 없다.
-docker run --rm --user "$(id -u):$(id -g)" --network none -v "$BASE/hermes-data:/opt/data" \
-  --entrypoint /opt/hermes/.venv/bin/python "$IMG" -c '
-import os, socket, sys
-p = "/opt/data/gateway.sock"
-probe = socket.socket(socket.AF_UNIX)
-probe.settimeout(2)
-try:
-    probe.connect(p)
-    sys.exit("control socket에 살아 있는 리스너가 있음: 다른 Hermes가 돌고 있다. 시작하지 않음")
-except OSError:
-    pass
-for q in (p, "/opt/data/gateway.sock.path"):
-    try:
-        os.unlink(q)
-    except OSError:
-        pass
-s = socket.socket(socket.AF_UNIX)
-try:
-    s.bind(p)
-    s.close()
-    os.unlink(p)
-except OSError as e:
-    sys.exit("control socket 정리 실패(errno %s): 게이트웨이가 시작하지 못하므로 멈춤" % e.errno)
-if os.path.lexists(p):
-    sys.exit("control socket 항목이 남음: 게이트웨이가 시작하지 못하므로 멈춤")
-'
+# 남은 control socket 정리(유령 항목·재시동 뒤 남은 소켓). 살아 있는 리스너가 있거나 정리하지 못하면 여기서 멈춘다.
+"$REPO/bin/clean-gateway-socket.sh" "$BASE/hermes-data" "$IMG"
 docker run -d --name "$NAME" --network "${OPS_AGENT_NET:-ops-agent-net}" \
   --env-file "$ENVF" -e OPS_AUDIT_SINK="$SINK:7070" -e OPS_K8S_API="$K8S_API" \
   -e OPS_LLM_CAP_USD="${OPS_LLM_CAP_USD:-10}" -e OPS_LLM_SINCE="${OPS_LLM_SINCE:-2026-12-17}" \

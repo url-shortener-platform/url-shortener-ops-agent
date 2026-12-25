@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -42,6 +44,73 @@ class Creds(unittest.TestCase):
         rows = CE.judge_creds(live(env=["OPENAI_API_KEY", "SLACK_APP_TOKEN", "SLACK_BOT_TOKEN", "GH_TOKEN"]), FRESH,
                               "OPENAI_API_KEY")
         self.assertFalse(rows[1][0])
+
+
+class EksCred(unittest.TestCase):
+    """AWS가 켜진 동안만 있는 EKS 읽기 임시 자격(ops-power up·renew). 12-25: 허용 목록이 몰라 켜진 내내 실패로 나왔다."""
+    NOW = dt.datetime(2026, 12, 25, 3, 42, tzinfo=dt.timezone.utc)
+    GOOD = {"AccessKeyId": "ASIA" + "A" * 16, "SecretAccessKey": "s" * 40, "SessionToken": "t" * 60, "Expiration": "2026-12-25T04:30:00+00:00"}
+
+    def put(self, doc, mode=0o600):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = Path(d.name) / "credentials.json"
+        p.write_text(doc if isinstance(doc, str) else json.dumps(doc))
+        p.chmod(mode)
+        return p
+
+    def rows(self, path, extra=None):
+        eks = CE.eks_cred(path, self.NOW)
+        files = {CE.EKS_CRED: ["aws-key"]} if extra is None else extra
+        return CE.judge_creds(live(files), FRESH, "OPENAI_API_KEY", eks)
+
+    def test_valid_temporary_credential_passes_while_aws_is_on(self):
+        rows = self.rows(self.put(self.GOOD))
+        self.assertTrue(all(g for g, _ in rows), rows)
+        text = " ".join(t for _, t in rows)
+        self.assertIn("13:30 KST", text)
+        for v in ("ASIA", "ssss", "tttt"):
+            self.assertNotIn(v, text)
+
+    def test_same_file_fails_when_aws_is_off(self):
+        self.assertIsNone(CE.eks_cred(Path("/nonexistent/credentials.json"), self.NOW))
+        rows = self.rows(Path("/nonexistent/credentials.json"))
+        self.assertFalse(rows[0][0])
+        self.assertFalse(rows[-1][0])
+
+    def test_bad_credential_file_fails(self):
+        for name, doc, mode in (("만료", dict(self.GOOD, Expiration="2026-12-25T03:41:59Z"), 0o600),
+                                ("4시간보다 김", dict(self.GOOD, Expiration="2026-12-25T08:00:00Z"), 0o600),
+                                ("시간대 없음", dict(self.GOOD, Expiration="2026-12-25T04:30:00"), 0o600),
+                                ("영구 키", dict(self.GOOD, AccessKeyId="AKIA" + "A" * 16), 0o600),
+                                ("세션 토큰 없음", dict(self.GOOD, SessionToken=""), 0o600),
+                                ("권한 644", self.GOOD, 0o644), ("JSON 아님", "{", 0o600), ("목록", "[]", 0o600)):
+            with self.subTest(name):
+                rows = self.rows(self.put(doc, mode))
+                self.assertFalse(all(g for g, _ in rows), rows)
+
+    def test_only_that_file_and_kind_is_allowed(self):
+        p = self.put(self.GOOD)
+        for extra in ({CE.EKS_CRED: ["aws-key", "github-token"]}, {CE.EKS_CRED: ["aws-key"], "/opt/data/x.json": ["aws-key"]},
+                      {CE.EKS_CRED: ["aws-key"], "/opt/data/ops-read-eks/credentials.json.bak": ["aws-key"]}):
+            with self.subTest(extra=extra):
+                rows = self.rows(p, extra)
+                self.assertFalse(rows[-1][0], "허용 목록과 따로, 종류로도 잡혀야 함")
+
+
+class PeopleCopy(unittest.TestCase):
+    """Hermes가 읽는 명단 사본(12-25: 12-04 것이라 공개키가 없어 접근 요청이 거절됨)."""
+
+    def test_copy_must_equal_original(self):
+        text = "people:\n  - key: a\n    slack: U0SECRET01\n"
+        self.assertTrue(all(g for g, _ in CE.judge_people(text, text)))
+        for name, copy, orig in (("다름", text, text + "    ssh_key: x\n"), ("사본 없음", None, text), ("원본 못 읽음", text, None),
+                                 ("둘 다 없음", None, None), ("빈 글", "", "")):
+            with self.subTest(name):
+                rows = CE.judge_people(copy, orig)
+                self.assertFalse(all(g for g, _ in rows))
+                self.assertNotIn("U0SECRET01", str(rows))
+        self.assertIn("sync-people.py", str(CE.judge_people(text, text + "x")))
 
 
 class Catalog(unittest.TestCase):

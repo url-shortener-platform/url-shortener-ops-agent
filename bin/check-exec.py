@@ -3,6 +3,7 @@
 
 1. 자격증명 목록: Hermes 컨테이너(root로 전체 검색) 안의 비밀 모양 파일·환경변수 중, 같은 이미지의 빈 컨테이너에는 없는 것이
    허용 목록과 정확히 같아야 한다(App 키 2, k8s 읽기 토큰, Grafana 초안 키, Slack 토큰 2, LLM 키 1). Docker 소켓·SA 토큰 폴더 없음.
+   AWS가 켜진 동안에는 EKS 읽기 임시 자격 파일 하나를 더 허용하고, 그 파일의 권한·만료·임시 자격인지를 본다.
 2. Hermes의 GitHub App 2개: 설치 권한과 저장소가 정의(bin/github_apps.py ROLES)와 같다.
 3. 러너: 2개 online, 라벨(ops-lab+dev-act/dev-wait), 기본 러너 그룹이 공개 저장소를 받지 않음.
 4. 카탈로그(ops-exec main)와 Hermes 실제 경로(exectools.PLAYBOOKS)가 같다: 이름·권한(auto_exec / 역할)·실행할 수 있는 클러스터.
@@ -16,6 +17,8 @@
    apply.yml에 다시 실행·정지·해시·verify 검사가 있고 queue를 쓰지 않음, OIDC 역할 신뢰 조건(main·workflow·환경)이 코드에 있음,
    플랫폼 룰셋 5개가 켜져 있고(관문 파일 반영 때 잠시 해제한 뒤 다시 켰는지) ops-main은 코드 소유자 승인·우회 없음, ops-lock 우회는 정해진 3개.
 
+10. Hermes가 읽는 사용자 명단 사본이 ops-exec main의 원본과 같다(다르면 새 공개키·역할을 모른 채 요청을 거절하거나 받는다).
+
   python3 bin/check-exec.py
 """
 from __future__ import annotations
@@ -23,6 +26,7 @@ from __future__ import annotations
 import ast
 import base64
 import datetime as dt
+import importlib.util
 import json
 import re
 import subprocess
@@ -94,16 +98,44 @@ def expected_creds(llm_key: str) -> Set[str]:
              "/opt/grafana-draft/token"} | {f"/run/s6/container_environment/{e}" for e in env})
 
 
-def judge_creds(live: Dict, fresh: Dict, llm_key: str) -> List[Tuple[bool, str]]:
+# AWS가 켜진 동안만 있는 자격(bin/ops-power.sh up·renew가 쓰고 down이 지운다, 6단계-3f)
+EKS_CRED = "/opt/data/ops-read-eks/credentials.json"
+EKS_CRED_MAX = dt.timedelta(hours=4, minutes=5)      # ops-power CRED_SECONDS(4시간) + 시계 차이
+
+
+def eks_cred(path: Path, now: dt.datetime) -> Tuple[bool, str] | None:
+    """EKS 읽기 임시 자격 파일 판정. 파일이 없으면(AWS 꺼짐) None. 값은 내지 않는다(만료 시각만)."""
+    if not path.exists():
+        return None
+    try:
+        mode = path.lstat().st_mode & 0o777
+        c = json.loads(path.read_text(encoding="utf-8"))
+        exp = dt.datetime.fromisoformat(str(c["Expiration"]).replace("Z", "+00:00"))
+        temporary = str(c["AccessKeyId"]).startswith("ASIA") and bool(c["SessionToken"])
+        left = exp - now
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, "EKS 읽기 임시 자격 파일의 모양이 틀림"
+    why = [w for w, bad in ((f"권한 {mode:o}", mode != 0o600), ("임시 자격이 아님", not temporary),
+                            ("만료됨. bin/ops-power.sh renew, AWS를 껐으면 down이 끝났는지 확인", left <= dt.timedelta(0)),
+                            ("4시간보다 긺", left > EKS_CRED_MAX)) if bad]
+    kst = exp.astimezone(dt.timezone(dt.timedelta(hours=9)))
+    return not why, f"EKS 읽기 임시 자격(AWS 켜짐): 권한 600·4시간 이내, {kst:%m-%d %H:%M} KST 만료" + (f" ({', '.join(why)})" if why else "")
+
+
+def judge_creds(live: Dict, fresh: Dict, llm_key: str, eks: Tuple[bool, str] | None = None) -> List[Tuple[bool, str]]:
     added = set(live["files"]) - set(fresh["files"])
-    want = expected_creds(llm_key)
+    want = expected_creds(llm_key) | ({EKS_CRED} if eks else set())
     rows = [(added == want, f"Hermes 컨테이너의 런타임 자격증명 {len(added)}개 = 허용 목록 {len(want)}개"
                             + ("" if added == want else f" (더 있음: {sorted(added - want)}, 없음: {sorted(want - added)})"))]
     env_ok = set(live["env"]) - set(fresh["env"]) == {"SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", llm_key}
     rows.append((env_ok, f"비밀 모양 환경변수 = Slack 2 + LLM 1({llm_key}) (지금 {sorted(live['env'])})"))
     rows.append((not live["docker_sock"], "Docker 소켓 없음"))
     rows.append((not live["sa_dir"], "k8s 서비스 계정 토큰 자동 탑재 없음"))
-    bad_kinds = {k for p in added for k in live["files"][p]} & {"github-token", "aws-key", "kubeconfig", "runner-cred"}
+    if eks:
+        rows.append(eks)
+    # EKS 임시 자격 파일은 AWS 키 한 종류만 넘긴다. 다른 파일의 AWS 키나 이 파일 속 다른 종류는 그대로 잡는다
+    bad_kinds = {k for p in added for k in live["files"][p] if not (eks and p == EKS_CRED and k == "aws-key")} \
+        & {"github-token", "aws-key", "kubeconfig", "runner-cred"}
     rows.append((not bad_kinds, f"GitHub 토큰·AWS 키·kubeconfig·러너 자격 0건{'' if not bad_kinds else f' (있음: {sorted(bad_kinds)})'}"))
     return rows
 
@@ -114,7 +146,33 @@ def cred_checks() -> List[Tuple[bool, str]]:
     c2, fresh = sh(["docker", "run", "--rm", "-i", "--network", "none", "--entrypoint", "python3", image, "-"], SCAN)
     if c1 or c2:
         return [(False, "자격증명 검색 실행 실패")]
-    return judge_creds(json.loads(live), json.loads(fresh), llm_profile.PROFILES[llm_profile.active()]["key"])
+    return judge_creds(json.loads(live), json.loads(fresh), llm_profile.PROFILES[llm_profile.active()]["key"],
+                       eks_cred(G.BASE / "hermes-data/ops-read-eks/credentials.json", dt.datetime.now(dt.timezone.utc)))
+
+
+def judge_people(copy: str | None, original: str | None) -> List[Tuple[bool, str]]:
+    """값(Slack ID·공개키)은 내지 않는다."""
+    if not original:
+        return [(False, "사용자 명단 원본(ops-exec main)을 읽지 못함")]
+    if not copy:
+        return [(False, "Hermes의 사용자 명단 사본이 없음 → python3 bin/sync-people.py")]
+    return [(copy == original, "Hermes의 사용자 명단 사본 = ops-exec main 원본"
+             + ("" if copy == original else " (다름 → python3 bin/sync-people.py)"))]
+
+
+def people_checks() -> List[Tuple[bool, str]]:
+    spec = importlib.util.spec_from_file_location("sync_people", ROOT / "bin/sync-people.py")
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    try:
+        original = sp.fetch()[0]
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError):
+        original = None
+    try:
+        copy = (sp.OUT / "people.yaml").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        copy = None
+    return judge_people(copy, original)
 
 
 def app_checks() -> List[Tuple[bool, str]]:
@@ -337,7 +395,7 @@ def branch_checks() -> List[Tuple[bool, str]]:
 
 def main() -> int:
     rows: List[Tuple[bool, str]] = []
-    for title, fn in [("자격증명", cred_checks), ("GitHub App", app_checks), ("러너", runner_checks),
+    for title, fn in [("자격증명", cred_checks), ("사용자 명단", people_checks), ("GitHub App", app_checks), ("러너", runner_checks),
                       ("카탈로그", catalog_checks), ("workflow", workflow_checks), ("실행 장부", ledger_checks),
                       ("정지 표시", stop_checks), ("자동·제안 스위치", switch_checks), ("다시 실행·호출자 검사", guard_checks), ("옛 브랜치", branch_checks), ("4단계 관문", stage4_checks)]:
         print(f"[{title}]", flush=True)

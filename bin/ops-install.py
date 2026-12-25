@@ -51,6 +51,7 @@ CHANNEL, USER, BOT = re.compile(r"[CG][A-Z0-9]{8,}"), re.compile(r"[UW][A-Z0-9]{
 TAG = re.compile(r"sha-[0-9a-f]{7}")
 REASON = re.compile(r"\((\w+)\)")
 POLL = 10
+LOOKUP_NOTE = 60                 # 초. 조회 실패가 이만큼 이어지면 화면에 알리고, 그 뒤로도 이 간격으로 알린다
 HELM_TIMEOUT = "240s"            # run_cmd 상한(300초)이 helm을 강제로 끊어 릴리스가 잠기지 않게
 RECEIVERS = ("ops-prod-alerts", "irm-oncall", "heartbeat-receiver")
 # 앱 파드 안에서 DB 역할과 Redis를 확인한다. 예외 문장에는 접속 주소(비밀번호)가 들어 있을 수 있어 종류만 낸다.
@@ -157,18 +158,31 @@ class Installer:
                             + shlex.join([*base, *fix, "-n", ns]))
 
     def until(self, what: str, probe: Callable[[], str], timeout: int) -> None:
-        """probe가 빈 문자열(준비됨)을 낼 때까지 기다린다. 기다리는 동안의 조회 실패는 준비 안 됨으로 본다(막 만든 것은 잠깐 없다)."""
+        """probe가 빈 문자열(준비됨)을 낼 때까지 기다린다. 기다리는 동안의 조회 실패는 준비 안 됨으로 본다(막 만든 것은 잠깐 없다).
+        다만 실패가 이어지면 로그인 만료일 수 있어 1분마다 화면에 알린다(12-24: 말없이 15분 기다림)."""
         end = self.p.clock() + timeout
+        since: Optional[float] = None                         # 조회 실패가 이어지기 시작한 시각
+        told = 0.0
         while True:
             try:
                 left = probe()
+                failed = left.startswith("조회 실패")          # app_left는 예외 대신 글로 돌려준다
             except self.power.Stop as s:
-                left = str(s)
+                left, failed = str(s), True
             except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
-                left = f"응답 꼴 {type(e).__name__}"
+                left, failed = f"응답 꼴 {type(e).__name__}", True
             if not left:
                 return
-            if self.p.clock() >= end:
+            now = self.p.clock()
+            if not failed:
+                since = None
+            elif since is None:
+                since = told = now
+            elif now - told >= LOOKUP_NOTE:
+                told = now
+                self.p.out(f"알림: {what} 조회가 {int(now - since)}초째 실패({left[:200]}). 계속 기다린다. "
+                           "로그인이 만료됐으면 다른 탭에서 다시 로그인한다")
+            if now >= end:
                 raise self.stop(f"{what}이(가) {timeout // 60}분 안에 준비되지 않음({left[:200]}). 고친 뒤 같은 명령을 다시 돌리면 이어서 한다")
             self.p.sleep(POLL)
 
