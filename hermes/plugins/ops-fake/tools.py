@@ -467,6 +467,10 @@ def cancel_request(args: Dict[str, Any], **_kw: Any) -> str:
 
 def _dispatched_err(data: Dict[str, Any]) -> Optional[str]:
     """ops-exec에 이미 보낸 요청이면 취소 거절 오류. 에이전트는 접수된 run을 멈출 수 없다."""
+    if data.get("volume") and not data.get("exec"):  # 증설 PR(6단계-3h): 아직 실행된 것이 없다. 멈추는 방법은 PR을 닫는 것이다
+        pr = (data.get("change") or {}).get("pr")
+        return _err("close_pr_instead", f"Loki 볼륨 증설은 PR #{pr}을 병합하지 않으면 일어나지 않는다. 멈추려면 사람이 GitHub에서 그 PR을 닫는다"
+                                        "(닫으면 이 요청도 닫힌다)", pr=pr)
     if data.get("exec_request"):  # 정해진 실행을 이미 보냈다(3단계-6 시험에서 발견: 취소로 닫았는데 run이 실행됨)
         run = (data.get("exec") or {}).get("run")
         return _err("exec_dispatched",

@@ -8,12 +8,14 @@ JWT는 bin/github_apps.py와 같이 openssl로 서명하고, 설치 토큰은 �
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import os
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -132,3 +134,22 @@ def put_file(path: str, branch: str, text: str, message: str, sha: Optional[str]
     if sha:
         body["sha"] = sha
     return api("PUT", f"/repos/{{repo}}/contents/{path}", body)
+
+
+def tip_before(branch: str, hours: float, base_sha: str, now: Optional[dt.datetime] = None) -> str:
+    """hours시간 전 branch의 끝 커밋. 플랫폼 ops/checks/gh.py tip_before와 같은 규칙이다: 커밋 날짜가 아니라 GitHub가 서버에서 적는
+    브랜치 활동 기록(push·병합 시각)으로 찾고, 확실하지 않으면 예외(부르는 쪽은 통과가 아니라 거절로 본다)."""
+    cut = (now or dt.datetime.now(dt.timezone.utc)) - dt.timedelta(hours=hours)
+    ref = urllib.parse.quote("refs/heads/" + branch, safe="")
+    st, acts = api("GET", f"/repos/{{repo}}/activity?ref={ref}&direction=desc&per_page=100")
+    if st != 200 or not isinstance(acts, list):
+        raise RuntimeError(f"브랜치 활동 기록을 읽지 못함(HTTP {st})")
+    if not any(a["after"] == base_sha for a in acts):  # 방금 병합한 것이 아직 기록에 없으면 "그동안 변화 없음"으로 잘못 읽는다
+        raise ValueError("활동 기록에 base 커밋이 없음")
+    recent = [a for a in acts if dt.datetime.fromisoformat(a["timestamp"].replace("Z", "+00:00")) >= cut]
+    if not recent:
+        return base_sha
+    sha = recent[-1]["before"]
+    if len(recent) == len(acts) or set(sha) == {"0"}:
+        raise ValueError(f"활동 기록이 {hours}시간 전까지 닿지 않음")
+    return sha

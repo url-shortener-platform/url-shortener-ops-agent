@@ -74,7 +74,7 @@ def _open_for_clarify() -> Optional[str]:
 def _clarify_started() -> None:
     """추가 질문을 띄우기 직전: 이제 버튼 답을 기다린다고 장부에 적는다(제한은 Hermes clarify_timeout)."""
     rid, limit = _open_request() or _open_for_clarify(), waits.clarify_limit_min()
-    if rid and limit > 0:
+    if rid and limit > 0 and not (ledger.load(rid) or {}).get("volume"):  # 증설 PR(6단계-3h)의 기다림은 병합·확인이다. 질문이 덮지 않는다
         ledger.update(rid, lambda d: waits.start(d, "clarify", limit) if d.get("state") != "settled" else None)
 
 
@@ -88,7 +88,7 @@ def _clarify_finished(result: Any) -> None:
         return
 
     def fn(d):
-        if d.get("state") == "settled":
+        if d.get("state") == "settled" or d.get("volume"):  # 증설 요청은 질문에 답이 없어도 닫지 않는다(PR이 열려 있거나 병합됐다)
             return
         if outcome == "timed_out":
             asking = d.get("asking") if (d.get("asking") or {}).get("what") == "clarify" else \

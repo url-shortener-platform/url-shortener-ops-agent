@@ -46,6 +46,9 @@ PLAYBOOKS: Dict[str, Dict[str, Any]] = {
     "monitoring-agents": {"roles": ["auto_exec"], "title": "모니터링 에이전트 재배포", "args": None},
     "security-patch": {"roles": ["approver", "admin"], "title": "dev-bastion 보안 패치", "args": None, "screen": True},
 }
+# 값 PR이 병합된 뒤 ops-exec만 부르는 읽기 확인(6단계-3h). Hermes가 실행을 요청할 수 없으므로 PLAYBOOKS에 넣지 않는다
+GROW = "disk-grow"
+FOLLOW_TITLES: Dict[str, str] = {"disk-grow": "Loki 볼륨 증설 확인"}
 AGENT_TARGETS = ("bastion", "alloy")
 PATCH_HOSTS = ("dev-bastion",)
 TTL_CHOICES = (10, 30, 60, 120, 240)
@@ -305,8 +308,14 @@ def verify_of(comments: List[Dict[str, Any]], run: str) -> Optional[Tuple[str, s
     return None
 
 
+def title_of(playbook: Optional[str]) -> str:
+    return FOLLOW_TITLES.get(str(playbook)) or PLAYBOOKS.get(str(playbook), {}).get("title", str(playbook))
+
+
 def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
-    title = PLAYBOOKS.get(playbook, {}).get("title", playbook)
+    title = title_of(playbook)
+    if playbook == GROW:
+        return f"✅ {title}: {res.get('size_gib', '?')}GiB로 커짐(PVC·PV·파일시스템) — run {run}"
     if playbook == "rds-temp-user" and res.get("account") and res.get("secret"):
         after = "삭제" if res.get("on_expire") == "drop" else "로그인 차단"
         return (f"✅ {title} 발급: `{res['account']}` — 만료 {res.get('valid_until_kst', '?')}(만료 뒤 세션 종료·{after}). "
@@ -346,7 +355,26 @@ def failed_summary(title: str, run: str, why: Optional[str]) -> str:
             f"③ 다시 하려면 새 메시지로 새 요청(같은 요청·Re-run은 실행하지 않음)")
 
 
-FOLLOW_RUN_RE = re.compile(r"ops-run-(?:accept|claim):(\d+)|정해진 실행 거절:[^\n]*?run (\d+)")
+GROW_HINT = {"argo-not-applied": "Argo CD가 PVC 크기를 바꾸지 못함. Loki 앱 동기화 상태를 볼 것",
+             "pvc-recreated": "PVC가 새로 만들어짐. 이전 로그가 사라졌을 수 있음"}
+
+
+def grow_failed_summary(run: str, why: Optional[str]) -> str:
+    """증설 확인의 실패(5-3의 "조치는 끝났지만"을 쓰지 않는다: 이 실행은 조치가 없고, 바꾸는 쪽은 Argo CD다)."""
+    title, v = title_of(GROW), VERIFY_RE.search(why or "")
+    got = v.group(2) if v else ""
+    hint = next((f" {text}." for key, text in GROW_HINT.items() if key in got), "")
+    if v and v.group(1) == "실패":
+        what = f"볼륨이 PR 값만큼 커지지 않음(`{got or '?'}`).{hint}"
+    elif v:
+        what = f"값을 읽지 못해 커졌는지 모름(`{got or '?'}`)."
+    else:
+        what = "확인이 끝나지 못해 커졌는지 모름."
+    return f"❌ {title} 실패 — {what} 증설 PR은 이미 병합돼 있음. PVC `storage-loki-0`을 사람이 확인해야 함 — run {run}"
+
+
+# "실행 전에 멈춤"은 접수 표시도 못 남긴 run일 수 있다(접수 검사를 끝내지 못함). 빼면 결과가 있는데도 마감까지 기다린다
+FOLLOW_RUN_RE = re.compile(r"ops-run-(?:accept|claim):(\d+)|(?:정해진 실행 거절:|실행 전에 멈춤\()[^\n]*?run (\d+)")
 FOLLOW_ZERO_RE = re.compile(r"^<!-- ops-follow:[0-9a-f]{40}:zero -->⛔ 후속 작업 0회: ([^\n]*)")
 FOLLOW_EXPIRED_RE = re.compile(r"^<!-- ops-follow-expired:[0-9a-f]{40} -->(⌛ 후속 작업 만료: [^\n]*)")
 
@@ -387,12 +415,21 @@ def status(rid: str, goal: str) -> str:
     if data and not data.get("exec") and (data.get("exec_request") or {}).get("origin") == "followup" \
             and data.get("state") != "settled":
         pr = (data.get("change") or {}).get("pr")
+        if data.get("volume"):  # 확인 결과가 "병합됨" 알림보다 먼저 왔을 수 있다: PR을 읽어 병합됐으면 이어서 결과까지 읽는다
+            from . import changetools
+            return changetools.pr_status({"pr": pr, "goal": goal})
         return _ok(request_id=rid, status="dns_pending", followup=True, pr=pr,
                    note=f"후속 작업은 DNS 결과 뒤에 시작한다. ops_github_pr_status(pr={pr})로 DNS 결과부터 확인한다")
+    if data and data.get("volume") and data.get("state") == "settled" and not data.get("exec"):
+        return _ok(request_id=rid, status=(data.get("settled") or {}).get("outcome"), run=None, final=True,
+                   note="이미 끝난 요청. 🏁 로그 끝 한 줄만 쓸 것")
     if not data or not data.get("exec"):
         return _err("no_exec", "이 스레드에는 정해진 실행 요청이 없음")
     ex = data["exec"]
     if data.get("state") == "settled":
+        late = _late_grow(rid, data, goal)
+        if late:
+            return late
         return _ok(request_id=rid, status=ex.get("result") or (data.get("settled") or {}).get("outcome"),
                    run=ex.get("run"), final=True, note="이미 끝난 요청. 🏁 로그 끝 한 줄만 쓸 것")
     if not ex.get("run") and ex.get("followup"):
@@ -402,17 +439,24 @@ def status(rid: str, goal: str) -> str:
         stopped = None if run else followup_stopped(comments)
         if stopped:   # ops-exec가 반영 확인에 실패해 후속 작업을 시작하지 않음(0회)
             outcome, why = stopped
-            summary = f"{ex.get('dns') or 'DNS 반영'} → 후속 작업 `{ex.get('playbook')}` 0회: {why}"
+            summary = f"{ex.get('lead') or ex.get('dns') or 'DNS 반영'} → 후속 작업 `{ex.get('playbook')}` 0회: {why}"
 
             def stop(d):
+                _grow_todo(d, "not_started", summary)
                 if d.get("state") == "settled":
                     return
                 d["exec"]["result"] = "not_started"
                 _step(d, "ops_exec_run_status", goal, f"후속 0회: {why[:40]}")
                 ledger.settle(d, outcome, summary)
             ledger.update(rid, stop)
-            return _ok(request_id=rid, status="not_started", reason=why, final=True,
-                       note="요청이 닫혔다. 결과물은 ops-report가 게시한다. 🏁 로그 끝 한 줄만 쓸 것")
+            paged = _page_if_auto(data, "not_started", why, summary)
+            return _ok(request_id=rid, status="not_started", reason=why, final=True, **paged,
+                       note="요청이 닫혔다. 결과물은 ops-report가 게시한다. " + ("비상 호출 결과를 한 줄 쓰고 " if paged else "")
+                            + "🏁 로그 끝 한 줄만 쓸 것")
+        if not run and data.get("volume"):
+            return _ok(request_id=rid, status="pending", run=None, followup=True, merged=True,
+                       note="증설 PR이 병합됐다. Argo CD가 볼륨을 늘리고 ops-exec가 정말 커졌는지 확인한다(최대 15분). 한 줄로 알리고 끝낸다. "
+                            "끝나면 ops-report가 다시 부른다")
         if not run:
             return _ok(request_id=rid, status="pending", run=None, followup=True,
                        note="DNS는 반영됐고 후속 작업은 ops-exec가 아직 시작하지 않았다(반영 확인·대기열). 한 줄로 알리고 끝낸다. "
@@ -429,17 +473,14 @@ def status(rid: str, goal: str) -> str:
     if state in ("pending", "queued", "running"):
         return _ok(request_id=rid, status=state, run=ex["run"],
                    note="아직 끝나지 않음. 한 줄로 알리고 끝낸다. 끝나면 ops-report가 다시 부른다")
-    pb = PLAYBOOKS.get(ex.get("playbook"), {}).get("title", ex.get("playbook"))
-    outcome, summary = {
-        "success": ("success", success_summary(ex.get("playbook"), ex["run"], result_of(comments, ex["run"]))
-                    + _verified(verify_of(comments, ex["run"]))),
-        "failed": ("failed", failed_summary(pb, ex["run"], why)),
-        "rejected": ("rejected", f"🚫 거절: {pb} — {why or '검사에서 멈춤'}"),
-    }[state]
+    outcome, summary = _final(ex, state, why, comments)
     if ex.get("followup") and ex.get("dns"):   # DNS 결과 뒤 후속 작업(C1·C2): 결과물 한 건에 둘 다
         summary = f"{ex['dns']} → 후속 작업: {summary}"
+    elif ex.get("lead"):
+        summary = f"{ex['lead']} → {summary}"
 
     def fin(d):
+        _grow_todo(d, state, summary)
         if d.get("state") == "settled":
             return
         d["exec"]["result"] = state
@@ -451,6 +492,54 @@ def status(rid: str, goal: str) -> str:
                note=("요청이 닫혔다. 장애 양식 결과물은 ops-run이 이미 이 스레드에 게시했다(5단계-5). "
                      if (data.get("exec_request") or {}).get("origin") == "auto-chain" else "요청이 닫혔다. 결과물은 ops-report가 게시한다. ")
                     + ("비상 호출 결과를 한 줄 쓰고 " if paged else "") + "🏁 로그 끝 한 줄만 쓸 것")
+
+
+def _final(ex: Dict[str, Any], state: str, why: Optional[str], comments: List[Dict[str, Any]]) -> Tuple[str, str]:
+    """끝난 실행의 (장부 결과, 결과물 첫 줄)."""
+    pb, grow = title_of(ex.get("playbook")), ex.get("playbook") == GROW
+    if state == "success":
+        return "success", (success_summary(ex.get("playbook"), ex["run"], result_of(comments, ex["run"]))
+                           + _verified(verify_of(comments, ex["run"])))
+    if state == "failed":
+        return "failed", grow_failed_summary(ex["run"], why) if grow else failed_summary(pb, ex["run"], why)
+    if grow:  # PR은 이미 병합됐다. "거절"로 닫으면 증설이 없었던 것으로 읽힌다
+        return "partial", f"⚠️ {pb} 0회: {why or '검사에서 멈춤'}. 커졌는지 모름, 사람이 PVC `storage-loki-0`을 확인해야 함 — run {ex['run']}"
+    return "rejected", f"🚫 거절: {pb} — {why or '검사에서 멈춤'}"
+
+
+def _grow_todo(d: Dict[str, Any], state: str, summary: str) -> None:
+    """증설 확인의 끝을 장부에 적는다(요청을 닫는 저장과 같은 저장에서). 통과가 아니면 호출할 일도 함께 적어, 호출이 실패하거나 그 사이
+    꺼져도 5분마다 다시 부른다. 이미 적은 결과는 다시 적지 않는다."""
+    if not d.get("volume") or (d.get("exec") or {}).get("result"):
+        return
+    from . import changetools
+    d["exec"]["result"] = state
+    if state != "success":  # 통과 말고는 모두 부른다: 볼륨이 차고 있는데 커졌는지 모르는 것이다
+        changetools.loki_todo(d, ("verify_failed", summary), close=False)
+
+
+def _late_grow(rid: str, data: Dict[str, Any], goal: str) -> Optional[str]:
+    """요청이 마감으로 닫힌 뒤 도착한 증설 확인의 나쁜 결과. ops-exec는 이때도 알린다: 결과물은 이미 냈으므로 호출만 한다(한 번)."""
+    ex = data.get("exec") or {}
+    if not data.get("volume") or ex.get("result") or (data.get("settled") or {}).get("outcome") == "success":
+        return None
+    issue = _find_issue(rid)
+    comments = _comments(issue["number"]) if issue else []
+    run = ex.get("run") or followup_run(comments)
+    state, why = judge(comments, run) if run else ("pending", None)
+    if state not in ("failed", "rejected"):
+        return None
+
+    summary = _final(dict(ex, run=run), state, why, comments)[1]
+
+    def fn(d):
+        d["exec"]["run"] = run
+        _grow_todo(d, state, summary)
+        _step(d, "ops_exec_run_status", goal, f"마감 뒤 결과 {state}")
+    ledger.update(rid, fn)
+    paged = _page_if_auto(data, state, why, summary)
+    return _ok(request_id=rid, status=state, run=run, reason=why, final=True, late=True, **paged,
+               note="요청은 마감으로 먼저 닫혔고 결과물도 나갔다. 비상 호출 결과를 한 줄 쓰고 🏁 로그 끝 한 줄만 쓸 것")
 
 
 def page_reason(state: str, why: Optional[str]) -> Optional[str]:
@@ -469,6 +558,9 @@ def page_reason(state: str, why: Optional[str]) -> Optional[str]:
 
 def _page_if_auto(data: Dict[str, Any], state: str, why: Optional[str], summary: str) -> Dict[str, Any]:
     req = data.get("exec_request") or {}
+    if data.get("volume"):  # 부를 일은 _grow_todo가 장부에 적었다(6단계-3h)
+        from . import changetools
+        return changetools.loki_cleanup(data["id"])
     reason = page_reason(state, why)
     if req.get("origin") != "auto-chain" or not reason:
         return {}

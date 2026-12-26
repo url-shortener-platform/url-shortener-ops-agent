@@ -137,8 +137,19 @@ class Catalog(unittest.TestCase):
         self.assertFalse(ok({}, {"clusters": both}))
         self.assertFalse(ok({"clusters": both}, {}))
 
+    def test_read_only_followup_is_checked_apart(self):
+        """값 PR 뒤 읽기 확인(6단계-3h)은 Hermes가 요청할 수 없다. 요청 목록과 섞이거나 한쪽에만 있으면 어긋남이다."""
+        cat = {"playbooks": {**self.CAT["playbooks"], "g": {"enabled": True, "read_only": True, "followup": ["loki-volume"]}}}
+        pbs = {"a": {"roles": ["auto_exec"]}, "b": {"roles": ["admin", "approver"]}}
+        ok = lambda c, p, f: all(g for g, _ in CE.judge_catalog(c, p, f))  # noqa: E731
+        self.assertTrue(ok(cat, pbs, {"g": "확인"}))
+        self.assertFalse(ok(cat, pbs, {}))
+        self.assertFalse(ok(self.CAT, pbs, {"g": "확인"}))
+        self.assertFalse(ok(cat, {**pbs, "g": {"roles": ["auto_exec"]}}, {"g": "확인"}))
+
     def test_real_hermes_playbooks_parse(self):
         self.assertIn("security-patch", CE.hermes_playbooks())
+        self.assertEqual(set(CE.hermes_playbooks("FOLLOW_TITLES")), {"disk-grow"})
 
 
 class Branches(unittest.TestCase):

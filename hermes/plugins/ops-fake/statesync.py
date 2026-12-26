@@ -281,12 +281,28 @@ def closed_remotely(d: Dict[str, Any]) -> bool:
     if not hit:
         return False
     outcome, summary = hit
+    from . import changetools  # 순환 import를 피한다
 
     def fn(x: Dict[str, Any]) -> None:
+        if x.get("state") == "settled":
+            return
+        asked = (x.get("asking") or {}).get("what")
         x["asking"] = None
         ledger.settle(x, outcome, summary)
+        if x.get("volume"):
+            changetools.loki_expired(x, outcome, asked)
     ledger.update(d["id"], fn)
+    _volume_cleanup(d["id"])
     return True
+
+
+def _volume_cleanup(rid: str) -> None:
+    """닫힌 Loki 증설 요청의 PR 닫기·호출(6단계-3h). 실패하면 장부에 표시가 남아 다음 깨우기에서 다시 한다."""
+    from . import changetools
+    try:
+        changetools.loki_cleanup(rid)
+    except Exception:
+        pass
 
 
 # ---------- 마감 처리 깨우기 ----------
@@ -301,6 +317,10 @@ def kick_sweep() -> str:
     마감으로 이미 닫힌 요청은 먼저 장부도 닫아(closed_remotely) 다시 부를 이유에서 뺀다."""
     if not enabled():
         return "idle"
+    from . import changetools
+    for d in ledger.all_requests():
+        if changetools.loki_left(d):
+            _volume_cleanup(d["id"])
     live = [d for d in open_synced() if not closed_remotely(d)]
     if not live:
         return "idle"

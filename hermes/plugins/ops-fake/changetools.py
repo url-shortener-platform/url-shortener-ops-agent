@@ -11,6 +11,8 @@
       브랜치로 만들어 main에 연다. 새 커밋을 만들지 않는다. 경로는 플랫폼 ops-scope S6와 같은 규칙으로 미리 본다.
       main은 최신 main을 포함한 PR만 병합하므로, 그 커밋에 main이 없으면 먼저 main 커밋 그대로 sync/<요청번호>-<sha7>
       브랜치를 만들어 dev로 맞추기 PR을 연다(S7). 승격 PR이 열린 뒤 main이 앞서 나가면(behind) 닫고 다시 요청하게 한다.
+  I7  EKS Loki 볼륨 증설 PR(6단계-3h)은 알람의 자동 사슬(autochain)만 연다. 늘릴 값은 코드가 정하고(지금 값 + 10GiB), 대화용 툴은
+      loki.json을 거절한다. 병합 뒤 크기를 바꾸는 것은 Argo CD, 정말 커졌는지 보는 것은 ops-exec disk-grow(읽기 전용)다.
 병합은 이 툴에 없다(App 권한에도 없음). base는 main이고 main은 소유자 승인(CODEOWNERS·보호 규칙) 뒤 사람이 병합한다.
 """
 from __future__ import annotations
@@ -51,13 +53,31 @@ FOLLOWUP_WAIT_MIN = 60       # DNS 반영 뒤 후속 실행 결과를 기다리�
 FOLLOWUP_SWITCH = "OPS_FOLLOWUP"   # "on"일 때만 then을 받는다. 플랫폼(요청서 검사 V6·followup.yml)이 반영되기 전에 켜면 PR이 거절된다
 
 
+# EKS Loki 볼륨 증설(I7·C3, 6단계-3h). 앞 작업 이름·인자·시간은 ops-exec FOLLOW_AFTER·followup_problem과 맞춘 계약이다.
+LOKI_FILE = "ops/surface/prod/owned/loki.json"
+LOKI_KEY = "loki_volume_gib"
+LOKI_STEP = 10               # 한 번에 늘리는 양(GiB). 카탈로그 max_step과 같다. 상한은 카탈로그 maximum을 읽는다
+LOKI_PLAYBOOK, LOKI_ARGS = "disk-grow", {"target": "loki"}
+LOKI_OPEN_S = 60 * 60        # 알람 글 뒤 이 시간 안에만 PR을 연다(ops-exec THREAD_FRESH_MIN). 늦게 열면 확인이 거절된다
+LOKI_OPEN_MARGIN_S = 60      # GitHub가 적는 PR 시각과의 차이
+# PR을 연 뒤 24시간이 지나 병합되면 볼륨은 커지는데 확인은 거절된다(ops-exec FOLLOW_MAX_HOURS). 마감 처리(5분마다)가 요청을 닫고
+# Hermes가 이어서 PR을 닫을 때까지 걸리는 시간을 20분 빼 둔다. 기준은 검사 통과가 아니라 PR을 연 때다
+LOKI_MERGE_MIN = 24 * 60 - 20
+FOLLOW_AFTER = {DNS_FILE: "dns-apply", LOKI_FILE: "loki-volume"}   # 값 파일 → 요청서의 앞 작업 이름
+
+
+def is_loki(d: Optional[Dict[str, Any]]) -> bool:
+    """Loki 볼륨 증설 요청의 장부인가."""
+    return bool((d or {}).get("volume"))
+
+
 def followup_enabled() -> bool:
     return os.environ.get(FOLLOWUP_SWITCH, "") == "on"
 
 
-def followup_spec_for(rid: str, fu: Dict[str, Any]) -> Dict[str, Any]:
+def followup_spec_for(rid: str, fu: Dict[str, Any], file: str = DNS_FILE) -> Dict[str, Any]:
     """장부의 change.followup으로 요청 파일 내용을 다시 만든다(브랜치 다시 만들기용)."""
-    return {"version": 1, "request_id": rid, "after": "dns-apply", "playbook": fu["playbook"], "args": fu["args"],
+    return {"version": 1, "request_id": rid, "after": FOLLOW_AFTER[file], "playbook": fu["playbook"], "args": fu["args"],
             "until_hours": fu["until_hours"]}
 MARK_DNS_RESULT = re.compile(r"<!-- dns-apply-result:(\d+):(applied_unverified|applied|rejected|expired|refused|failed|noop):([0-9a-f]{0,12}) -->")
 
@@ -85,8 +105,8 @@ def load_catalog() -> Dict[str, Any]:
     return cat
 
 
-def path_findings(cat: Dict[str, Any], file: str, dns: bool = False) -> List[Dict[str, Any]]:
-    """열기 전에 경로를 판정한다(ops-scope S3·S4와 같은 규칙, base main). dns=True는 DNS 툴·되돌리기에서만."""
+def path_findings(cat: Dict[str, Any], file: str, dns: bool = False, loki: bool = False) -> List[Dict[str, Any]]:
+    """열기 전에 경로를 판정한다(ops-scope S3·S4와 같은 규칙, base main). dns=True는 DNS 툴·되돌리기에서만, loki=True는 자동 사슬에서만."""
     scope = cat.get("scope") or {}
     if not isinstance(file, str) or not file or file.startswith("/") or ".." in file.split("/"):
         return [_f("P2", "file", "경로 형식이 아님", sorted(cat["surfaces"]))]
@@ -100,12 +120,31 @@ def path_findings(cat: Dict[str, Any], file: str, dns: bool = False) -> List[Dic
     if is_dns and not dns:
         # DNS 레코드 묶음은 apply 관문(apply.yml·dns-apply 화면 승인)과 이어진 DNS 툴로만 연다(4단계-4).
         return [_f("P2", file, "DNS 레코드는 ops_github_open_dns_pr로 바꾼다", None)]
+    if file == LOKI_FILE and not loki:
+        # 대화로 열면 확인 요청서가 없어, 병합된 뒤 정말 커졌는지 아무도 보지 않는다(6단계-3h)
+        return [_f("P2", file, "Loki 볼륨 증설 PR은 OpsVolumeUsageHigh 알람의 자동 사슬만 연다(사람 요청으로는 열지 않음)", None)]
     return []
 
 
+def _read_before(path: str, hours: int) -> Optional[str]:
+    """hours시간 전 main의 파일 내용. 그때 없었으면 None, 읽지 못하면 예외(못 읽은 것을 "없었음"으로 보지 않는다)."""
+    head = ghapp.branch_sha(BASE)
+    if not head:
+        raise RuntimeError("main을 읽지 못함")
+    tip = ghapp.tip_before(BASE, hours, head)
+    st, _ = ghapp.api("GET", f"/repos/{{repo}}/contents/{path}?ref={tip}")
+    if st == 404:
+        return None
+    text = ghapp.get_file(path, tip)[0] if st == 200 else None
+    if text is None:
+        raise RuntimeError(f"옛 값 파일을 읽지 못함(HTTP {st})")
+    return text
+
+
 def value_findings(cat: Dict[str, Any], file: str, current: Dict[str, Any], new: Dict[str, Any]) -> List[Dict[str, Any]]:
-    out = oc.validate(oc.schema_for(cat, file), new) + oc.grow_only(cat, file, current, new)
-    return out
+    """ops-check와 같은 값 규칙(V3·V4·V7). 한 번에 늘리는 양과 간격은 카탈로그에 그 칸이 있는 키만 본다."""
+    return (oc.validate(oc.schema_for(cat, file), new) + oc.grow_only(cat, file, current, new)
+            + oc.max_step(cat, file, current, new) + oc.interval(cat, file, current, new, _read_before))
 
 
 def _parse(cat: Dict[str, Any], file: str, text: str) -> Dict[str, Any]:
@@ -138,6 +177,7 @@ def summary_rows(cat: Dict[str, Any], file: str, before: Dict[str, Any], after: 
 
 APPLY_TEXT = {"terminal": "병합 뒤 사용자 터미널에서 terraform apply",
               # 알람 기준값(2단계-8-4 P4): 차트 파일이라 main 병합만으로는 dev 추적 minikube에 안 들어간다
+              "argocd": "병합하면 Argo CD가 PVC 요청 크기를 바꾼다(사람이 할 일 없음). 정말 커졌는지는 ops-exec disk-grow가 읽기만 해서 확인",
               "sync": "병합 뒤 에이전트가 main→dev 맞추기 PR을 연다 → 사람이 병합하면 minikube Argo CD가 반영(EKS는 6단계)"}
 
 
@@ -159,6 +199,7 @@ def pr_body(rid: str, file: str, rows: List[Dict[str, Any]], meta: Dict[str, str
                      f"{r['action']} | {'가능' if r['reversible'] else '불가(줄일 수 없음)'} |")
     lines += ["", f"- 승인: {meta['approval']}", f"- 적용: {meta['apply']}",
               "- 검사: ops-scope · ops-check(값·terraform plan·비용) · C03 — 이 PR의 Checks",
+              "- 거절되면 고쳐 다시 내지 않는다(늘릴 값은 코드가 정함). 에이전트가 PR을 닫고 사람을 부른다" if file == LOKI_FILE else
               f"- 거절되면 에이전트가 이유(annotation)를 읽고 {MAX_REVISIONS}회까지 고쳐 다시 낸다", "",
               "🤖 ops-agent(hermes-pr App)가 열었다. 병합은 사람이 한다."]
     return "\n".join(lines) + "\n"
@@ -256,15 +297,46 @@ def followup_body(spec: Dict[str, Any], dg: str) -> List[str]:
             f"요청 파일 `{FOLLOWUP_DIR}/{spec['request_id']}.json`. DNS 승인 카드의 후속 작업 확인 코드가 이 값과 같은지 보고 승인한다."]
 
 
+def loki_body(spec: Dict[str, Any], dg: str) -> List[str]:
+    return ["", "### ⚠️ 되돌릴 수 없음", "",
+            "커진 볼륨은 줄일 수 없다. 되돌리기 PR은 열지 않는다. 병합 커밋을 손으로 되돌리면 Argo CD가 줄이려다 실패하므로 값을 다시 올려야 한다.", "",
+            "### 병합", "",
+            f"- 병합 방법: {PROMOTE_MERGE_HOW}",
+            "- 기한: 연 뒤 24시간. 그 전에 병합되지 않으면 에이전트가 요청과 이 PR을 닫는다(늦게 병합하면 커졌는지 확인하지 못함)",
+            "- 병합하지 않으려면 이 PR을 닫는다", "",
+            "### 병합 뒤 확인", "",
+            "병합 push가 ops-exec를 부르고, 읽기 전용 실행이 최대 15분 동안 PVC·PV·파일시스템이 이 값만큼 커졌는지 본다. "
+            "커지지 않았거나 읽지 못하면 비상 호출한다.", "",
+            "| playbook | 인자 | 기한 | 확인 코드 |", "|---|---|---|---|",
+            f"| `{spec['playbook']}` | `{json.dumps(spec['args'], ensure_ascii=False)}` | 병합 뒤 {spec['until_hours']}시간 | `{dg}` |"]
+
+
 def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[str, Any], new: Dict[str, Any],
-             goal: str, revert_of: Optional[int] = None, followup: Optional[Dict[str, Any]] = None) -> str:
-    rows = summary_rows(cat, file, current, new)
-    meta = _surface_meta(cat, file)
+             goal: str, revert_of: Optional[int] = None, followup: Optional[Dict[str, Any]] = None,
+             open_before: Optional[float] = None) -> str:
+    """브랜치 → 값 파일(과 후속 요청서) → PR → 장부. 중간에 예외가 나면 브랜치를 지운다: 장부에 없는 PR이 열린 채 남지 않게
+    (응답만 잃고 PR은 열렸을 수 있는데, 브랜치를 지우면 GitHub가 그 PR을 닫는다). open_before가 지났으면 PR을 만들지 않는다."""
     main_sha = ghapp.branch_sha(BASE)
     branch = f"ops/{rid}-{int(time.time())}"
     st, _ = ghapp.api("POST", "/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": main_sha})
     if st != 201:
         return _err("github", f"브랜치를 만들지 못함(HTTP {st})")
+    try:
+        return _open_on_branch(rid, kind, cat, file, current, new, goal, branch, revert_of, followup, open_before)
+    except Exception:
+        try:
+            ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
+        except Exception:
+            pass  # 원래 오류를 알린다
+        raise
+
+
+def _open_on_branch(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[str, Any], new: Dict[str, Any],
+                    goal: str, branch: str, revert_of: Optional[int], followup: Optional[Dict[str, Any]],
+                    open_before: Optional[float]) -> str:
+    rows = summary_rows(cat, file, current, new)
+    meta = _surface_meta(cat, file)
+    loki = file == LOKI_FILE
     _, blob = ghapp.get_file(file, branch)
     st, _ = ghapp.put_file(file, branch, _render(cat, file, new), f"ops: {rid} {file} 값 변경", blob)
     if st not in (200, 201):
@@ -280,7 +352,10 @@ def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[
             ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
             return _err("github", f"후속 요청 파일을 쓰지 못함(HTTP {st})")
         body = body.rstrip("\n").rsplit("\n", 1)
-        body = body[0] + "\n" + "\n".join(followup_body(followup, dg)) + "\n\n" + body[1] + "\n"
+        body = body[0] + "\n" + "\n".join((loki_body if loki else followup_body)(followup, dg)) + "\n\n" + body[1] + "\n"
+    if open_before is not None and ledger.now().timestamp() > open_before:
+        ghapp.api("DELETE", f"/repos/{{repo}}/git/refs/heads/{branch}")
+        return _err("too_late", "PR을 열 수 있는 시간이 지남")
     st, pr = ghapp.api("POST", "/repos/{repo}/pulls", {"title": _title(rid, file, rows, revert_of), "head": branch, "base": BASE,
                                                         "body": body})
     if st != 201:
@@ -291,7 +366,7 @@ def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[
         d["kind"] = kind
         d["state"] = "running"
         d["change"] = {"pr": pr["number"], "url": pr["html_url"], "branch": branch, "file": file, "revisions": 0,
-                       "before": current, "after": new, "revert_of": revert_of, "opened_kst": ledger.kst(),
+                       "before": current, "after": new, "revert_of": revert_of, "opened_kst": ledger.kst(), "opened_at": ledger.iso(),
                        "apply": cat["surfaces"][file].get("apply"),
                        "auto_merge": cat["surfaces"][file].get("approval") != "owner"}
         if followup:
@@ -301,8 +376,10 @@ def _open_pr(rid: str, kind: str, cat: Dict[str, Any], file: str, current: Dict[
             # DNS 반영 기록을 다시 확인한다(Hermes가 직접 부르면 거절)
             d["exec_request"] = {"playbook": followup["playbook"], "args": followup["args"], "origin": "followup",
                                  "followup_digest": dg, "pr": pr["number"]}
+            if loki:  # prod 후속은 읽기 확인 하나뿐이다. ops-exec가 채널과 이 값을 대조한다(없으면 lab으로 보고 거절)
+                d["exec_request"]["cluster"] = clusters.EKS.id
         waits.start(d, "checks", CHECKS_WAIT_MIN)
-        tools._step(d, "ops_github_open_revert_pr" if revert_of else "ops_github_open_value_pr", goal, f"PR #{pr['number']} 열림")
+        tools._step(d, "ops_auto_chain" if loki else "ops_github_open_revert_pr" if revert_of else "ops_github_open_value_pr", goal, f"PR #{pr['number']} 열림")
     ledger.update(rid, fn)
     extra = {"followup": {"playbook": followup["playbook"], "digest": dg}} if followup else {}
     return _ok(request_id=rid, pr=pr["number"], url=pr["html_url"], status="checks_pending", summary=rows,
@@ -381,6 +458,218 @@ def open_value_pr(args: Dict[str, Any], **_kw: Any) -> str:
 def dns_names(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
     b, a = before.get(DNS_KEY) or {}, after.get(DNS_KEY) or {}
     return sorted(n for n in set(b) | set(a) if b.get(n) != a.get(n))
+
+
+# ---------- 1-3. Loki 볼륨 증설 PR (I7·C3, 6단계-3h). 툴이 아니다: autochain이 알람을 확인한 뒤에만 부른다 ----------
+def _loki_pr_open() -> Optional[int]:
+    """main으로 열린 PR 가운데 loki.json을 바꾸는 것의 번호(사람이 연 것도 센다). 다 읽지 못하면 예외.
+    포크에서 온 PR은 세지 않는다: 공개 저장소라 누구나 열 수 있어, 세면 남이 증설을 막고 그 PR의 승인을 권하게 된다."""
+    st, prs = ghapp.api("GET", f"/repos/{{repo}}/pulls?state=open&base={BASE}&per_page=100")
+    if st != 200 or not isinstance(prs, list) or len(prs) >= 100:
+        raise RuntimeError(f"열린 PR 목록을 다 읽지 못함(HTTP {st})")
+    for pr in prs:
+        head, base = ((pr.get(k) or {}).get("repo") or {} for k in ("head", "base"))
+        if not base.get("full_name") or head.get("full_name") != base["full_name"]:
+            continue
+        for page in range(1, 31):  # GitHub는 PR 파일을 3,000개까지 준다
+            st, files = ghapp.api("GET", f"/repos/{{repo}}/pulls/{pr['number']}/files?per_page=100&page={page}")
+            if st != 200 or not isinstance(files, list):
+                raise RuntimeError(f"PR #{pr['number']}의 파일을 읽지 못함(HTTP {st})")
+            if any(LOKI_FILE in (f.get("filename"), f.get("previous_filename")) for f in files):
+                return int(pr["number"])
+            if len(files) < 100:
+                break
+    return None
+
+
+def loki_plan() -> Dict[str, Any]:
+    """지금 증설 PR을 열어도 되나. {"stop": 이유, "why": 설명} 또는 {"stop": None, cat, current, new}.
+    stop: pr_open(이미 열림)·cap(상한)·recent(24시간 안에 이미 늘림)·failed(확인하지 못함). 모르는 것은 늘 failed다."""
+    try:
+        cat = load_catalog()
+        found = path_findings(cat, LOKI_FILE, loki=True)
+        if found:
+            return {"stop": "failed", "why": found[0]["reason"]}
+        other = _loki_pr_open()
+        if other:
+            return {"stop": "pr_open", "pr": other, "why": f"증설 PR #{other}이(가) 이미 열려 승인·병합을 기다림"}
+        text, _ = ghapp.get_file(LOKI_FILE, BASE)
+        current = _parse(cat, LOKI_FILE, text) if text is not None else None
+        now = current.get(LOKI_KEY) if isinstance(current, dict) else None
+        if not isinstance(now, int) or isinstance(now, bool):
+            return {"stop": "failed", "why": "main의 Loki 볼륨 값을 읽지 못함"}
+        new = dict(current, **{LOKI_KEY: now + LOKI_STEP})
+        cap = cat["surfaces"][LOKI_FILE]["keys"][LOKI_KEY]["maximum"]
+        if new[LOKI_KEY] > cap:
+            return {"stop": "cap", "why": f"Loki 볼륨이 {now}GiB라 {LOKI_STEP}GiB를 더하면 상한 {cap}GiB를 넘음"}
+        found = value_findings(cat, LOKI_FILE, current, new)
+        if any(f["rule"] == "V7" and f["allowed"] for f in found):  # allowed가 없는 V7은 "확인하지 못함"이다
+            return {"stop": "recent", "why": f"24시간 안에 이미 늘렸는데(지금 {now}GiB) 다시 참"}
+        if found:
+            return {"stop": "failed", "why": f"{found[0]['rule']} {found[0]['reason']}"[:160]}
+        return {"stop": None, "cat": cat, "current": current, "new": new}
+    except Exception as e:  # 메시지에 토큰은 없다
+        return {"stop": "failed", "why": f"GitHub를 읽지 못함({type(e).__name__}: {str(e)[:100]})"}
+
+
+def open_loki_pr(rid: str, ctx: Dict[str, str], volume: Dict[str, Any], goal: str, open_before: float) -> Dict[str, Any]:
+    """증설 PR을 연다. ctx의 actor는 알람 봇(스레드 첫 글의 작성자)이어야 한다: ops-exec가 Slack 첫 글과 다시 대조한다.
+    volume: 장부에 둘 알람 정보(alertname, index). 돌려주는 값: {"stop": 이유, "why"} 또는 {"stop": None, "result": 열린 PR}."""
+    with ledger._locked("loki-slot"):  # 알람 둘이 겹쳐 와도 PR은 하나
+        plan = loki_plan()
+        if plan["stop"]:
+            return plan
+        data, err = tools._open(rid, ctx, KIND_VALUE)
+        if err:
+            return {"stop": "failed", "why": str(json.loads(err).get("message"))}
+        if tools._closed(data) or data.get("requester") != ctx.get("actor") or (data.get("change") or {}).get("pr"):
+            return {"stop": "failed", "why": "이 스레드에 다른 요청이 이미 있음"}
+        ledger.update(rid, lambda d: d.__setitem__("volume", dict(volume)))
+        spec = {"version": 1, "request_id": rid, "after": FOLLOW_AFTER[LOKI_FILE], "playbook": LOKI_PLAYBOOK, "args": dict(LOKI_ARGS),
+                "until_hours": FOLLOWUP_HOURS}
+        try:
+            out = json.loads(_open_pr(rid, KIND_VALUE, plan["cat"], LOKI_FILE, plan["current"], plan["new"], goal,
+                                      followup=spec, open_before=open_before))
+        except Exception as e:
+            out = {"ok": False, "message": f"GitHub 작업 실패({type(e).__name__})"}
+        if out.get("ok"):
+            return {"stop": None, "result": out}
+        why = str(out.get("message"))
+
+        def fail(d):
+            tools._step(d, "ops_auto_chain", goal, "증설 PR을 열지 못함")
+            ledger.settle(d, "failed", f"❌ 실패: Loki 볼륨 증설 PR을 열지 못함 — {why}. 변경 0건")
+        ledger.update(rid, fail)
+        return {"stop": "failed", "why": why}
+
+
+def _loki_grown(ch: Dict[str, Any]) -> str:
+    return f"{(ch.get('before') or {}).get(LOKI_KEY)} → {(ch.get('after') or {}).get(LOKI_KEY)}GiB"
+
+
+def _loki_merged(rid: str, ch: Dict[str, Any], goal: str) -> str:
+    """증설 PR이 병합됐다. 확인 결과를 60분 기다린다고 적고, 이미 나온 결과가 있으면 바로 읽어 마감한다
+    ("병합됨"과 "실행 끝남" 이어보기는 어느 쪽이 먼저 올지 모른다)."""
+    from . import exectools  # 순환 import를 피한다
+
+    def fn(d):
+        if d.get("settled") and not d.get("exec") and not d["volume"].get("unchecked"):  # 끝난 요청의 PR을 다시 열어 병합함
+            d["volume"]["unchecked"] = True
+            loki_todo(d, _loki_unchecked(ch["pr"]), close=False)
+        if d.get("state") == "settled" or d.get("exec"):
+            return
+        d["change"]["last"] = {"overall": "passed", "kst": ledger.kst(), "merged": True}
+        d["exec"] = {"run": None, "playbook": LOKI_PLAYBOOK, "version": None, "requested_kst": ledger.kst(), "result": None,
+                     "followup": True, "lead": f"✅ Loki 볼륨 증설 PR #{ch['pr']} 병합({_loki_grown(ch)})"}
+        waits.start(d, "followup", FOLLOWUP_WAIT_MIN)
+        tools._step(d, "ops_github_pr_status", goal, f"PR #{ch['pr']} 병합, {LOKI_PLAYBOOK} 확인 대기")
+    ledger.update(rid, fn)
+    now = ledger.load(rid) or {}
+    done = loki_cleanup(rid) if now.get("settled") and not now.get("exec") else {}
+    if done:
+        return _ok(request_id=rid, status="unchecked", merged=True, final=True, **done,
+                   note="요청이 끝난 뒤 병합됐다. 볼륨은 커질 수 있지만 확인하지 않는다. 그 사실과 비상 호출 결과를 한 줄씩 쓰고 🏁 로그 끝")
+    return exectools.status(rid, goal)
+
+
+def loki_page(d: Dict[str, Any], reason: str, summary: str) -> Dict[str, Any]:
+    """증설 요청의 비상 호출(코드가 부름). 알람 이름·스레드·클러스터는 장부에서 읽는다. 이 스레드에서 먼저 나간 호출에 묻히지 않게 따로 묶는다."""
+    from . import oncalltools
+    try:
+        out = json.loads(oncalltools.send("trigger", (d.get("volume") or {}).get("alertname", ""), d.get("thread_ts", ""), reason,
+                                          re.sub(r"\s+", " ", summary)[:200], clusters.for_channel(d.get("chat_id"), clusters.EKS),
+                                          tag=f"loki-pr{(d.get('change') or {}).get('pr')}-{reason}"))
+    except Exception as e:
+        out = {"ok": False, "error": type(e).__name__}
+    return {"paged": bool(out.get("ok")), "page_reason": reason,
+            "page_note": "이미 호출함" if out.get("ok") and out.get("sent") is False else (out.get("message") or out.get("error") or "")}
+
+
+def loki_todo(d: Dict[str, Any], page: Optional[Tuple[str, str]], release: bool = False, close: bool = True) -> None:
+    """요청을 닫는 그 저장에서 남은 일(호출·PR 닫기)도 장부에 적는다. 따로 하면 그 사이 꺼졌을 때 아무도 부르지 않는다.
+    loki_cleanup이 하고, 끝날 때까지 5분마다 다시 한다(statesync.kick_sweep)."""
+    v = d["volume"]
+    old = v.get("cleanup") or {}
+    v.pop("done", None)
+    v["cleanup"] = {"page": list(page) if page else None, "release": bool(release or old.get("release")), "close": bool(close or old.get("close"))}
+
+
+def loki_left(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """닫힌 증설 요청에 남은 일. 아무것도 적지 않고 닫힌 요청(예상하지 못한 길)도 잡는다: PR이 열린 채 남으면 병합돼도 확인하지 않는다."""
+    v, ex = d.get("volume") or {}, d.get("exec") or {}
+    if not v or v.get("cleanup"):
+        return v.get("cleanup")
+    if not d.get("settled") or v.get("done") or ex.get("result") == "success" or not (d.get("change") or {}).get("pr"):
+        return None
+    return {"page": ["verify_failed" if ex else "action_failed", f"Loki 볼륨 증설 요청이 끝나지 못하고 닫힘: {d['settled'].get('summary')}"],
+            "release": True, "close": not ex}
+
+
+def loki_expired(d: Dict[str, Any], outcome: str, asked: Optional[str]) -> None:
+    """ops-exec가 이 요청을 닫았다(대부분 마감). 병합을 기다리다 끝났으면 호출하지 않는다: 알람이 풀리지 않은 채 20분이 지났을 때
+    Alertmanager가 이미 불렀다. PR이 병합돼 있으면 loki_cleanup이 이유를 바꿔 부른다."""
+    if outcome == "success":
+        d["volume"]["done"] = True
+    else:
+        loki_todo(d, None if asked == "merge" else ("action_failed", "Loki 볼륨 증설 요청이 끝나지 못하고 닫힘 — 볼륨은 그대로일 수 있음"), True)
+
+
+def _loki_unchecked(pr_no: int) -> Tuple[str, str]:
+    return "verify_failed", f"Loki 볼륨 증설 PR #{pr_no}은 병합됐는데 정말 커졌는지 확인한 결과가 없음"
+
+
+def _loki_close(pr_no: int) -> str:
+    """끝난 요청의 PR을 닫고, 다시 열어 병합하지 말라고 적는다. merged | closed(이미 닫혀 있음 포함) | ""(읽거나 닫지 못함)."""
+    try:
+        st, pr = ghapp.api("GET", f"/repos/{{repo}}/pulls/{pr_no}")
+        if st == 200 and pr.get("state") == "open":
+            st, pr = ghapp.api("PATCH", f"/repos/{{repo}}/pulls/{pr_no}", {"state": "closed"})
+        if st != 200:
+            return ""
+        if pr.get("merged"):
+            return "merged"
+        ghapp.api("POST", f"/repos/{{repo}}/issues/{pr_no}/comments", {"body": "이 PR의 요청은 끝났다. 다시 열어 병합하지 않는다: "
+                  "볼륨은 커지지만 정말 커졌는지 확인하지 않는다. 알람이 다시 오면 에이전트가 새 PR을 연다."})
+        return "closed"
+    except Exception:
+        return ""
+
+
+def loki_cleanup(rid: str) -> Dict[str, Any]:
+    """닫힌 증설 요청에 남은 일을 한다. 여러 번 불러도 된다. PR 닫기와 호출은 서로를 막지 않고, 못 한 것만 장부에 남긴다."""
+    d = ledger.load(rid) or {}
+    todo, pr_no = loki_left(d), (d.get("change") or {}).get("pr")
+    if not todo:
+        return {}
+    page, close, merged, out = todo.get("page"), bool(todo.get("close") and pr_no), False, {}
+    if close:
+        got = _loki_close(pr_no)
+        close, merged = not got, got == "merged"
+        if merged:
+            page = _loki_unchecked(pr_no)
+        if close:
+            out.update(cleanup="pending", cleanup_note=f"PR #{pr_no}을 아직 닫지 못함. 5분마다 다시 한다")
+    if page:
+        out.update(loki_page(d, *page))
+        page = None if out["paged"] else page
+    left = {"page": list(page) if page else None, "release": bool(todo.get("release")), "close": close}
+
+    def fn(x):
+        if loki_left(x) != todo:   # 그 사이 새로 적힌 일(예: 늦게 온 결과)을 지우지 않는다
+            return
+        v = x["volume"]
+        if merged:
+            v["unchecked"] = True
+        if page or close:
+            v["cleanup"] = left
+        else:
+            v.pop("cleanup", None)
+            v["done"] = True
+    ledger.update(rid, fn)
+    if todo.get("release") and not close and (d.get("volume") or {}).get("index"):  # 알람이 그대로면 다음 알람 글에서 새로 열 수 있게
+        from . import autochain
+        autochain._index_release(d["volume"]["index"], rid)
+    return out
 
 
 DNS_APPLY_WORKFLOW = "apply.yml"
@@ -613,7 +902,7 @@ def rebuild_branch(rid: str, ch: Dict[str, Any]) -> Dict[str, Any]:
     entries = [{"path": file, "mode": "100644", "type": "blob", "content": _render(cat, file, new)}]
     fu = ch.get("followup")
     if fu:   # 후속 요청 파일도 같은 내용으로 다시 넣는다(빠지면 ops-exec가 거절, 검토 2)
-        spec = followup_spec_for(rid, fu)
+        spec = followup_spec_for(rid, fu, file)
         if followup_digest(spec) != fu.get("digest"):
             return {"error": "장부의 후속 작업과 확인 코드가 맞지 않아 다시 만들지 않음(사람이 확인)"}
         entries.append({"path": fu["file"], "mode": "100644", "type": "blob",
@@ -646,6 +935,8 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
         st, pr = ghapp.api("GET", f"/repos/{{repo}}/pulls/{ch['pr']}")
         if st != 200:
             return _err("github", f"PR을 읽지 못함(HTTP {st})")
+        if is_loki(data) and pr.get("merged"):
+            return _loki_merged(rid, ch, args.get("goal", ""))
         view = checks_view(pr["head"]["sha"])
         conflict = pr.get("state") == "open" and pr.get("mergeable") is False and pr.get("mergeable_state") == "dirty"
         sync_ok = _contains(DEV, ch.get("sha", "")) if pr.get("merged") and ch.get("sync") else None
@@ -687,7 +978,9 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     if alert_sync and alert_sync.get("error"):
         ledger.update(rid, lambda d: tools._step(d, "ops_github_pr_status", args.get("goal", ""), "맞추기 PR을 열지 못함"))
         return _err("github", alert_sync["error"] + ". 값은 main에 있다. 잠시 뒤 상태를 다시 확인하거나 사람이 main→dev를 맞춘다")
-    if rb is not None:
+    # 증설 PR을 다시 만들지 못하면 이유가 무엇이든 아래에서 닫고 부른다(열어 두면 마감까지 아무도 모른다)
+    stuck = ((rb.get("findings") or [{}])[0].get("reason") or rb.get("error") or "이유 모름") if rb and is_loki(data) and not rb.get("rebuilt") else None
+    if rb is not None and not stuck:
         if rb.get("rebuilt"):
             def rebuilt(d):
                 c = d["change"]
@@ -703,7 +996,7 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                    findings=rb.get("findings") or [], error=rb.get("error"),
                    note="main과 충돌해 병합할 수 없다. 다시 만들지 못한 이유(findings·error)를 [거절] 서식으로 전하고 사람 판단을 기다린다")
     merged, closed = bool(pr.get("merged")), pr.get("state") == "closed"
-    left = MAX_REVISIONS - int(ch.get("revisions", 0))
+    left = 0 if is_loki(data) else MAX_REVISIONS - int(ch.get("revisions", 0))   # 증설 값은 코드가 정해 고쳐 다시 내지 않는다
     final = None
     follow = None
     if merged and ch.get("sync") and ch.get("alert"):
@@ -743,6 +1036,11 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
         final = ("success", f"✅ PR #{ch['pr']} 병합 — 값 변경이 main에 들어갔습니다. 적용: {_surface_apply_text(ch)}")
     elif closed and not merged:
         final = ("rejected", f"🚫 PR #{ch['pr']}이 병합되지 않고 닫혔습니다. 변경 0건")
+    elif stuck:
+        final = ("failed", f"❌ Loki 볼륨 증설 PR #{ch['pr']}이 main과 충돌했는데 다시 만들지 못함({stuck}) — 요청을 끝내고 PR도 닫습니다. 변경 0건")
+    elif view["overall"] == "failed" and is_loki(data):
+        why = "; ".join(f"{f.get('rule')} {f.get('reason')}" for f in view["findings"])[:200] or "이유 기록 없음"
+        final = ("failed", f"❌ Loki 볼륨 증설 PR #{ch['pr']} 검사 거절({why}) — 요청을 끝내고 PR도 닫습니다. 변경 0건")
     elif view["overall"] == "cancelled":
         final = ("failed", f"❌ PR #{ch['pr']} 검사 run이 취소되어 요청을 닫았습니다. 변경 0건")
     elif view["overall"] == "failed" and left <= 0:
@@ -758,6 +1056,8 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
             waits.clear(d)
             tools._step(d, "ops_github_pr_status", args.get("goal", ""), final[1][:60])
             ledger.settle(d, final[0], final[1])
+            if is_loki(d):  # 사람이 닫은 PR은 사람이 이미 결정한 것이라 부르지 않는다(다시 열어 병합하지 말라고만 적는다)
+                loki_todo(d, None if closed else ("action_failed", final[1]))
         elif follow:
             if not d.get("exec"):
                 fu = c["followup"]
@@ -770,7 +1070,7 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                 waits.start(d, "approval", DNS_APPLY_WAIT_MIN)
                 tools._step(d, "ops_github_pr_status", args.get("goal", ""), f"PR #{c['pr']} 병합, DNS apply 승인 대기")
         elif view["overall"] == "passed" and (d.get("asking") or {}).get("what") != "merge":
-            waits.start(d, "merge", MERGE_WAIT_MIN)
+            waits.start(d, "merge", _loki_merge_left(c) if is_loki(d) else MERGE_WAIT_MIN)
             tools._step(d, "ops_github_pr_status", args.get("goal", ""), "검사 통과, 병합 대기")
         elif view["overall"] == "failed" and (d.get("asking") or {}).get("what") != "revise":
             waits.start(d, "revise", CHECKS_WAIT_MIN)
@@ -783,7 +1083,13 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     out = dict(request_id=rid, pr=ch["pr"], url=ch.get("url"), checks=view["overall"], required=view["required"],
                findings=view["findings"], cost=view["cost"], merged=merged, closed=closed,
                revisions_used=int(ch.get("revisions", 0)), revisions_left=max(0, left))
-    if final:
+    if final and is_loki(data):
+        done = loki_cleanup(rid)
+        out.update(done, final=final[0], summary=final[1],
+                   note="요청이 닫혔다. 결과물은 ops-report가 같은 스레드에 낸다. "
+                        + ("cleanup_note를 한 줄 쓰고 " if done.get("cleanup") else "")
+                        + ("비상 호출 결과를 한 줄 쓰고 " if "paged" in done else "") + "🏁 로그 끝 한 줄만 쓸 것")
+    elif final:
         out.update(final=final[0], summary=final[1], note="요청이 닫혔다. 결과물은 ops-report가 같은 스레드에 낸다. 🏁 로그 끝 한 줄만 쓸 것(summary를 다시 쓰지 않음)")
     elif follow:
         out.update(status="followup_pending", dns=follow,
@@ -801,13 +1107,19 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     elif view["overall"] == "passed":
         out.update(note="검사 통과. 병합은 소유자가 한다. 기다리게 됐다고 알리고 끝낸다",
                    deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]))
-        if ch.get("promote"):
-            out.update(merge_how=PROMOTE_MERGE_HOW, note=out["note"] + ". 병합 방법은 merge_how를 고치지 말고 그대로 옮긴다")
+        if ch.get("promote") or is_loki(data):
+            out.update(merge_how=PROMOTE_MERGE_HOW + (". 커진 볼륨은 되돌릴 수 없다" if is_loki(data) else ""), note=out["note"] + ". 병합 방법은 merge_how를 고치지 말고 그대로 옮긴다")
     elif view["overall"] == "failed" and (ch.get("promote") or ch.get("sync")):
         out.update(note="승격·맞추기 PR 검사 거절. findings를 [거절] 서식으로 전한다. 이 PR은 고쳐 다시 내지 않는다(사람 판단)")
     elif view["overall"] == "failed":
         out.update(note=f"거절. findings를 요청자에게 알리고, 고칠 수 있으면 ops_github_revise_pr로 {max(0, left)}회까지 다시 낸다")
     return _ok(**out)
+
+
+def _loki_merge_left(ch: Dict[str, Any]) -> int:
+    """병합을 기다릴 수 있는 남은 시간(분). PR을 연 때부터 잰다."""
+    opened = ledger.parse(ch.get("opened_at")) or ledger.now()
+    return max(1, LOKI_MERGE_MIN - int((ledger.now() - opened).total_seconds() // 60))
 
 
 def _surface_apply_text(ch: Dict[str, Any]) -> str:
@@ -823,6 +1135,8 @@ def revise_pr(args: Dict[str, Any], **_kw: Any) -> str:
     if tools._closed(data):
         return _err("settled", "이미 끝난 요청")
     ch = data["change"]
+    if is_loki(data):
+        return _err("code_decides", "Loki 볼륨 증설 값은 코드가 정한다. 고쳐 다시 내지 않는다")
     if ch.get("promote") or ch.get("sync"):
         return _err("not_value_pr", "승격·맞추기 PR은 값을 고쳐 다시 내지 않는다. dev를 고친 뒤 새 요청으로 다시 승격")
     if int(ch.get("revisions", 0)) >= MAX_REVISIONS:
@@ -899,6 +1213,8 @@ def open_revert_pr(args: Dict[str, Any], **_kw: Any) -> str:
         # (followup.yml은 요청 파일이 바뀐 push에서만 돌므로 되돌리기 병합이 후속 작업을 다시 부르지 않는다)
         req = [n for n in names if re.fullmatch(r"ops/requests/op-[0-9a-f]{8}\.json", n)]
         values = [n for n in names if n not in req]
+        if LOKI_FILE in values:
+            return _revert_rejected(rid, [_f("R4", LOKI_KEY, "되돌릴 수 없는 값(볼륨은 줄일 수 없음). 되돌리기 대신 그대로 두거나 사람이 판단", None)], goal)
         if (len(values) != 1 or path_findings(cat, values[0], dns=True) or len(req) > 1
                 or (req and (values[0] != DNS_FILE
                              or not ((pr.get("head") or {}).get("ref") or "").startswith("ops/" + req[0][len("ops/requests/"):-len(".json")] + "-")))):
@@ -1129,6 +1445,9 @@ def open_promotion_pr(args: Dict[str, Any], **_kw: Any) -> str:
                              goal, tool)
         cat = load_catalog()
         found = promote_findings(cat, files)
+        if any(LOKI_FILE in (f.get("filename"), f.get("previous_filename")) for f in files):
+            # 승격에 실린 증설은 확인 요청서가 없어 정말 커졌는지 아무도 보지 않는다(6단계-3h)
+            found.append(_f("P2", LOKI_FILE, "Loki 볼륨 값은 승격으로 바꾸지 않는다. dev의 값을 main과 같게 되돌린 뒤 다시 승격", None))
         if found:
             return _promote_rejected(rid, found, goal)
         branch = f"promote/{rid}-{sha[:7]}"
@@ -1181,7 +1500,7 @@ TOOLS = [
     ("ops_github_open_value_pr", tools._schema(
         "ops_github_open_value_pr",
         "카탈로그(ops/catalog.yaml)에 있는 값 파일의 값을 바꾸는 PR을 플랫폼 main에 연다. 카탈로그 밖 경로·키·범위는 열기 전에 "
-        "거절하고 findings(rule·field·reason·allowed)를 돌려준다. 병합은 사람이 한다. 알람 값은 병합 뒤 pr_status가 dev 맞추기 PR을 연다.",
+        "거절하고 findings(rule·field·reason·allowed)를 돌려준다. 병합은 사람이 한다. EKS Loki 볼륨은 알람의 자동 사슬만 늘린다. 알람 값은 병합 뒤 pr_status가 dev 맞추기 PR을 연다.",
         {"file": {"type": "string", "description": "값 파일 경로. terraform/surface.auto.tfvars.json(RDS 인스턴스 종류·저장공간) 또는 "
                                                  "url-shortener/url-shortener-chart/ops-alerts.json(앱 알람 기준값·지속 시간, 병합 뒤 dev 맞추기 PR)"},
          "changes": _CHANGES},
