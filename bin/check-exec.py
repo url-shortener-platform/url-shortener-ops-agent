@@ -216,17 +216,21 @@ def runner_checks() -> List[Tuple[bool, str]]:
     return rows
 
 
-def hermes_playbooks() -> Dict[str, Any]:
+def hermes_playbooks(name: str = "PLAYBOOKS") -> Dict[str, Any]:
     tree = ast.parse((ROOT / "hermes/plugins/ops-fake/exectools.py").read_text(encoding="utf-8"))
     for node in tree.body:
-        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "PLAYBOOKS":
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == name:
             return ast.literal_eval(node.value)
-    raise SystemExit("exectools.PLAYBOOKS를 찾지 못함")
+    raise SystemExit(f"exectools.{name}를 찾지 못함")
 
 
-def judge_catalog(cat: Dict[str, Any], pbs: Dict[str, Any]) -> List[Tuple[bool, str]]:
-    on = {n: e for n, e in cat["playbooks"].items() if e.get("enabled")}
-    rows = [(set(on) == set(pbs), f"카탈로그 켜진 것 {sorted(on)} = Hermes 실제 경로 {sorted(pbs)}")]
+def judge_catalog(cat: Dict[str, Any], pbs: Dict[str, Any], follow: Any = ()) -> List[Tuple[bool, str]]:
+    """follow: 값 PR 병합 뒤 ops-exec만 부르는 읽기 확인(6단계-3h). Hermes가 요청할 수 있는 목록과 섞이면 안 된다."""
+    every = {n: e for n, e in cat["playbooks"].items() if e.get("enabled")}
+    reads = {n for n, e in every.items() if e.get("read_only")}
+    on = {n: e for n, e in every.items() if n not in reads}
+    rows = [(set(on) == set(pbs), f"카탈로그 켜진 것 {sorted(on)} = Hermes 실제 경로 {sorted(pbs)}"),
+            (reads == set(follow), f"후속 전용 읽기 확인 {sorted(reads)} = Hermes {sorted(follow)}")]
     for n in sorted(set(on) & set(pbs)):
         auth = on[n].get("auth") or {}
         want = ["auto_exec"] if auth.get("auto_exec") else sorted(auth.get("roles") or [])
@@ -242,7 +246,7 @@ def catalog_checks() -> List[Tuple[bool, str]]:
     f = gh(f"repos/{EXEC}/contents/playbooks/catalog.json?ref=main")
     if not f:
         return [(False, "카탈로그를 읽지 못함")]
-    return judge_catalog(json.loads(base64.b64decode(f["content"])), hermes_playbooks())
+    return judge_catalog(json.loads(base64.b64decode(f["content"])), hermes_playbooks(), hermes_playbooks("FOLLOW_TITLES"))
 
 
 def workflow_checks() -> List[Tuple[bool, str]]:

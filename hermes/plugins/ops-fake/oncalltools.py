@@ -126,19 +126,29 @@ def page_oncall(args: Dict[str, Any], **_kw: Any) -> str:
     return readtools._run(go)
 
 
-def send(action: str, alertname: str, thread: str, reason: str, summary: str, cluster: clusters.Cluster) -> str:
+def send(action: str, alertname: str, thread: str, reason: str, summary: str, cluster: clusters.Cluster, tag: str = "") -> str:
     """코드가 직접 부르는 비상 호출(5단계-4 자동 사슬: 시작 알림 실패, 조치·검증 실패, 상한 거절).
     모델 인자를 거치지 않으므로 권한 검사 대신 값 모양만 본다. 같은 스레드·알람이면 모델이 부른 것과 같은 IRM 그룹이다.
-    cluster는 부르는 쪽이 채널에서 정해 넘긴다(타이머처럼 턴 맥락이 없는 곳에서도 부르므로)."""
+    cluster는 부르는 쪽이 채널에서 정해 넘긴다(타이머처럼 턴 맥락이 없는 곳에서도 부르므로).
+    tag를 주면 IRM에서 따로 묶인다: 앞 호출과 다른 새 사실(예: 병합했는데 볼륨이 안 커짐)이 "이미 호출함"에 묻히지 않게(6단계-3h)."""
     def go() -> str:
         if action not in ("trigger", "resolve") or not ALERT_RE.match(alertname or "") or reason not in CODE_REASONS:
             raise ValueError("호출 값 모양이 다름")
-        return _send(action, alertname, thread, reason, guard.mask(str(summary or "").strip(), cluster.strict)[:200], cluster)
+        return _send(action, alertname, thread, reason, guard.mask(str(summary or "").strip(), cluster.strict)[:200], cluster, tag)
     return readtools._run(go)
 
 
-def _send(action: str, alertname: str, thread: str, reason: str, summary: str, cl: clusters.Cluster) -> str:
-    key = group_key(alertname, thread, cl.id)
+def _send(action: str, alertname: str, thread: str, reason: str, summary: str, cl: clusters.Cluster, tag: str = "") -> str:
+    main = group_key(alertname, thread, cl.id)
+    key = group_key(alertname, f"{thread}|{tag}", cl.id) if tag else main
+    if action == "resolve" and not tag:  # 따로 묶은 호출도 함께 닫는다(사람은 한 알람으로 안다)
+        more = [r["tag"] for r in _load().values() if r.get("of") == main and r.get("status") == "firing"]
+        for t in more:
+            out = _send(action, alertname, thread, reason, summary, cl, t)
+            if not json.loads(out).get("ok"):
+                return out
+        if more and not _load().get(main):
+            return readtools._ok("IRM(Grafana Cloud)", sent=True, action=action, group=main.split("/")[-1], cluster_id=cl.id)
     st = _load()
     rec = st.get(key) or {}
     now = time.time()
@@ -161,7 +171,7 @@ def _send(action: str, alertname: str, thread: str, reason: str, summary: str, c
     if code != 200:
         return readtools._err("unavailable", f"IRM HTTP {code} {text[:80]}")
     st[key] = {"status": status, "sent": now, "started": started, "alertname": alertname,
-               "summary": summary or rec.get("summary", ""), "irm": irm}
+               "summary": summary or rec.get("summary", ""), "irm": irm, **({"of": main, "tag": tag} if tag else {})}
     _save(st)
     return readtools._ok("IRM(Grafana Cloud)", sent=True, action=action, group=key.split("/")[-1], reason=reason,
                          cluster_id=cl.id, **({"note": via} if via else {}))

@@ -14,6 +14,8 @@
    알림이 실패하면 조치 0회로 멈추고 바로 비상 호출한다. ops-run check도 Slack에서 이 알림을 다시 확인한다.
 0. 클러스터는 채널이 정한다(clusters, 6단계-3f 결정 ㉣). 글의 위치 줄이나 알람의 cluster_id가 채널의 클러스터와 다르면 조치 0회로
    바로 비상 호출한다. 대응표 행의 clusters에 없는 클러스터의 알람은 조치하지 않는다(lab 조치가 prod 알람으로 돌지 않게).
+6. PR 표(PR_TABLE, 6단계-3h)의 알람은 실행 대신 값 PR을 연다: OpsVolumeUsageHigh → Loki 볼륨 증설 PR. 1·2·4·0번 문은 같고,
+   열린 증설 PR·24시간 안 증설·상한·알람 글 뒤 60분을 더 본다. 늘릴 값도 코드가 정한다. 병합은 소유자가 한다.
 조치 결과는 ops_exec_run_status가 읽는다. 실패·검증 실패·상한 거절이면 그 툴이 코드로 비상 호출한다.
 """
 from __future__ import annotations
@@ -43,6 +45,11 @@ TABLE: Dict[str, Dict[str, Any]] = {
 # 5단계에서는 코드 수정·IP 차단을 하지 않으므로 늘 사람에게. 준비된 api 파드 0(OpsApiDown)은 재시작으로 풀리지 않는 원인
 # (이미지·설정·DB·노드)이 많고 서비스가 이미 멈춘 상태라 20분 바닥 경로를 기다리지 않고 바로 부른다(6-3g 결정, 12-22).
 ALWAYS_PAGE: Dict[str, str] = {"HighErrorRate": "I9", "OpsApiDown": "api 전체 다운"}
+# 값 PR을 여는 알람. labels는 값 파일이 정하는 볼륨이다: 다른 PVC의 알람이면 이 PR로 풀리지 않는다.
+PR_TABLE: Dict[str, Dict[str, Any]] = {
+    "OpsVolumeUsageHigh": {"card": "I7", "title": "Loki 볼륨 증설 PR", "clusters": ("urlshortener",),
+                           "labels": {"namespace": "monitoring", "persistentvolumeclaim": "storage-loki-0"}},
+}
 LEDGER_TITLE = "[ops-run 실행 장부]"
 LEDGER_BOT = "github-actions[bot]"
 LEDGER_RE = re.compile(r"<!-- ops-run-ledger:(\{.*?\}) -->")
@@ -92,6 +99,21 @@ def _index_claim(key: str, rid: str, write: bool = True) -> Optional[str]:
             data[key] = rid
             path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             return None
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def _index_release(key: str, rid: str) -> None:
+    """색인을 지운다(rid가 가진 것만). 조치가 끝내 없었던 알람이 다시 오면 새로 해 볼 수 있게."""
+    d = ledger.home()
+    path = d / "autochain.json"
+    with open(d / "autochain.lock", "a+") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if data.get(key) == rid:
+                del data[key]
+                path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         finally:
             fcntl.flock(lk, fcntl.LOCK_UN)
 
@@ -188,12 +210,12 @@ def auto_chain(args: Dict[str, Any], **_kw: Any) -> str:
     loc = LOC_RE.search(text)
     if loc and loc.group(1) != cl.id:
         return _mismatch(rid, name, thread, cl, loc.group(1))
-    row = TABLE.get(name)
+    row = TABLE.get(name) or PR_TABLE.get(name)
     if not row and name in ALWAYS_PAGE:
         return _always_page(rid, name, text, thread, cl)
     if not row:
         return exectools._ok(request_id=rid, status="no_action", alertname=name,
-                             note="자동 조치 대응표 밖(I8·I10만). 원인 분석 규칙대로 한다(I9는 비상 호출)")
+                             note="자동 조치 대응표 밖(I7·I8·I10만). 원인 분석 규칙대로 한다(I9는 비상 호출)")
     if cl.id not in row["clusters"]:
         return exectools._ok(request_id=rid, status="no_action", alertname=name, card=row["card"], channel_cluster=cl.id,
                              note=f"{cl.title}에는 이 카드의 자동 조치 경로가 아직 없음. 조치 0회, 원인 분석만 한다"
@@ -215,6 +237,8 @@ def auto_chain(args: Dict[str, Any], **_kw: Any) -> str:
         return _mismatch(rid, name, thread, cl, seen or "이름표 없음")
     starts = str(hit[0].get("startsAt") or "")
     data = ledger.load(rid)
+    if name in PR_TABLE:
+        return _volume_pr(rid, name, row, fp, starts, hit[0].get("labels") or {}, data, dict(ctx, actor=author), cl, goal)
     if data and (data.get("exec") or data.get("exec_request")):
         ex = data.get("exec") or {}
         return exectools._ok(request_id=rid, status="already_requested", run=ex.get("run"),
@@ -252,6 +276,58 @@ def auto_chain(args: Dict[str, Any], **_kw: Any) -> str:
         out.update(alertname=name, notice_ts=ts,
                    note="시작 알림을 올리고 ops-run을 불렀다. 결과는 ops-report가 이 스레드로 이어보기를 보낸다")
     return json.dumps(out, ensure_ascii=False)
+
+
+def _volume_pr(rid: str, name: str, row: Dict[str, Any], fp: str, starts: str, labels: Dict[str, Any],
+               data: Optional[Dict[str, Any]], ctx: Dict[str, str], cl: clusters.Cluster, goal: str) -> str:
+    """볼륨 알람 → 증설 PR 하나(I7·C3). 문은 auto_chain이 이미 봤다. PR을 열지 못하면 조치 0회이고, 이유에 따라 코드로 호출한다."""
+    from . import changetools  # 순환 import를 피한다
+    if data and data.get("volume"):
+        pr = (data.get("change") or {}).get("pr")
+        if not pr and data.get("settled"):  # 앞에서 열지 못했다. 그때의 호출이 실패했을 수 있어 다시 부른다(10분 안이면 한 번으로 묶임)
+            why = "이 스레드에서 증설 PR을 열지 못했음"
+            paged = _page(name, ctx["thread"], "action_failed", f"{name}: {why}", cl)
+            return exectools._ok(request_id=rid, alertname=name, card=row["card"], status="pr_failed", reason=why, paged=bool(paged.get("ok")),
+                                 page_sent=paged.get("sent"), page_note=paged.get("note") or paged.get("message") or paged.get("error"),
+                                 note=f"{why}. 코드가 비상 호출했다. ops_page_oncall을 다시 부르지 않는다. 다음 알람 글에서 새로 연다")
+        return exectools._ok(request_id=rid, status="already_requested", pr=pr, paged=False,
+                             note="이 알람 스레드는 이미 증설 PR을 요청했다." + (f" 상태는 ops_github_pr_status(pr={pr})" if pr else ""))
+    base = {"request_id": rid, "alertname": name, "card": row["card"]}
+    open_before = float(ctx["thread"]) + changetools.LOKI_OPEN_S - changetools.LOKI_OPEN_MARGIN_S
+    if ledger.now().timestamp() > open_before:
+        # 호출하지 않는다: 60분이 지났으면 20분 바닥 경로가 이미 불렀다. 색인도 잡지 않아 다음 알람 글에서 새로 연다
+        return exectools._ok(**base, status="too_late", paged=False,
+                             note="알람 글이 올라온 지 60분이 지나 이 스레드에서는 증설 PR을 열지 않는다(열어도 병합 뒤 확인이 거절됨). "
+                                  "20분 바닥 경로가 이미 호출했다. 알람이 다시 오면 그 스레드에서 연다")
+    index = f"{fp}|{starts}"
+    other = _index_claim(index, rid)
+    if other:
+        return exectools._ok(**base, status="duplicate", first_request=other, paged=False,
+                             note=f"같은 알람(지문 {fp})은 {other}에서 이미 처리함. 이 스레드에서는 PR을 열지 않고, 지금 비상 호출하지 않는다")
+    wrong = [k for k, v in row["labels"].items() if labels.get(k) != v]
+    if wrong:
+        res = {"stop": "failed", "why": f"이 PR이 늘리는 볼륨({row['labels']['persistentvolumeclaim']})의 알람이 아님({', '.join(wrong)})"}
+    else:
+        res = changetools.open_loki_pr(rid, ctx, {"alertname": name, "index": index}, goal, open_before)
+    stop, why = res["stop"], res.get("why")
+    if not stop:
+        got = res["result"]
+        return exectools._ok(**base, status="pr_opened", pr=got["pr"], url=got["url"], summary=got["summary"],
+                             approval=got["approval"], apply=got["apply"], paged=False,
+                             note="증설 PR을 열었다. 소유자가 승인·병합해야 커지고, 되돌릴 수 없다. 검사(1~3분)가 끝나면 이어보기로 "
+                                  "ops_github_pr_status를 부른다. 지금 비상 호출하지 않는다(20분 안에 안 풀리면 Alertmanager가 부름)")
+    if stop in ("pr_open", "failed"):  # 이 알람으로 한 일이 없다. 다음 알람 글에서 다시 해 볼 수 있게 색인을 돌려준다
+        _index_release(index, rid)
+    if stop == "pr_open":
+        return exectools._ok(**base, status="pr_open", pr=res["pr"], paged=False,
+                             note=f"{why}. 새로 열지 않는다. 지금 비상 호출하지 않는다(20분 안에 안 풀리면 Alertmanager가 부름)")
+    paged = _page(name, ctx["thread"], "action_failed" if stop == "failed" else "repeat_limit",
+                  f"{name}: {why} — 증설 PR 없이 호출", cl)
+    return exectools._ok(**base, status={"cap": "volume_cap", "recent": "volume_recent", "failed": "pr_failed"}[stop], reason=why,
+                         paged=bool(paged.get("ok")), page_sent=paged.get("sent"),
+                         page_note=paged.get("note") or paged.get("message") or paged.get("error"),
+                         note=f"{why}. 증설 PR을 열지 않고 코드가 비상 호출했다. ops_page_oncall을 다시 부르지 않는다. "
+                              + ("로그가 갑자기 늘었는지 원인 분석에서 본다" if stop == "recent" else "원인 분석은 보고만 한다"))
 
 
 def _always_page(rid: str, name: str, text: str, thread: str, cl: clusters.Cluster) -> str:
@@ -294,6 +370,7 @@ TOOLS = [
         "ops_auto_chain",
         "자동 사슬(5단계-4): 알람 봇이 연 활성 알람 스레드에서 부른다. 조치는 서버가 고정 대응표로만 정한다(인자 없음). "
         "스레드 첫 글·Alertmanager 활성·지문 중복을 서버가 확인하고, 시작 알림을 먼저 올린 뒤에만 ops-run을 부른다. "
+        "OpsVolumeUsageHigh(EKS)는 실행 대신 Loki 볼륨 증설 PR을 연다(pr_opened, 늘릴 값도 서버가 정함). "
         "대응표 밖이면 no_action. 결과는 ops_exec_run_status로 본다.",
         {}, required=("goal",)), auto_chain, "🤖"),
 ]

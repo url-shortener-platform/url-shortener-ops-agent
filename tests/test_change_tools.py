@@ -666,6 +666,23 @@ class PromotionTest(GhBase):
         part = soul.split("## 승격 요청", 1)[1].split("\n## ", 1)[0]
         self.assertIn("`merge_how`", part)
 
+    def test_loki_volume_is_not_promoted(self):
+        """승격에 실린 증설은 커졌는지 확인하지 않는다(6단계-3h). 증설 PR은 알람의 자동 사슬만 연다."""
+        self.gh.commit_main(self.ct.LOKI_FILE, "{}")
+        cat = self.ct.load_catalog
+        self.ct.load_catalog = lambda: {**cat(), "scope": {"forbidden": [], "allowed": {"main": ["**"], "dev": ["**"]}}}
+        self.addCleanup(setattr, self.ct, "load_catalog", cat)
+        api = self.ct.ghapp.api
+
+        def with_loki(method, path, body=None):
+            st, out = api(method, path, body)
+            if "/compare/main..." in path and st == 200:
+                out = dict(out, status="ahead", ahead_by=1, files=[{"filename": self.ct.LOKI_FILE, "status": "modified"}])
+            return st, out
+        self.ct.ghapp.api = with_loki
+        r = self.promote()
+        self.assertEqual((r["error"], r["findings"][-1]["field"]), ("rejected", self.ct.LOKI_FILE), r)
+
     def test_rejects_unverified_or_other_commit(self):
         cases = [({"health": {"status": "Degraded"}}, {}, "G2"),
                  ({"sync": {"status": "OutOfSync", "revision": self.SHA}}, {}, "G2"),
