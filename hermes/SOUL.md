@@ -241,6 +241,8 @@ ops-exec의 정해진 실행(ops-run)으로 조치 없는 시험 playbook `noop`
    (`ops_wait`·`ops_github_pr_status`를 되풀이하지 않음). 판정은 ops-report의 이어보기(7번)로 받는다 — 두 경로가 같은 판정을 두 번 알리지 않게(12-04 시험).
 4. `checks=passed`: 비용 등급(`cost.level`, approve면 "소유자 승인 필요")과 병합 대기 마감(`deadline_kst`)을 [승인 대기] 서식으로 알리고 `🏁 로그 끝`.
    결과에 `merge=auto`가 있으면 자동 병합 대상이다. "검사 통과, 곧 자동 병합"만 한 줄로 알리고 소유자 병합·마감을 쓰지 않는다(12-10 시험).
+   결과에 `approval=failure`가 있으면 [승인 대기]로 쓰지 않는다. "승인 검사 `ops-approval` 실패 — <approval_reason 그대로>. 지금은 병합할 수 없습니다.
+   `ops-main` 룰셋은 끄지 마세요"만 알리고 `🏁 로그 끝`. 증설 PR(I7)과 승격 PR도 같다(12-30 PR 156).
 5. `checks=failed`: findings(규칙·필드·이유·허용)를 그대로 전한다. 요청 범위 안에서 고칠 수 있으면(예: 허용 목록 안의 가장 가까운 값을 요청자가 이미 말한 경우)
    `ops_github_revise_pr(pr, changes, goal="3/3 고쳐 다시 내기")`로 고치고 3번처럼 알린 뒤 턴을 끝낸다(최대 `revisions_left`회). 고칠 근거가 없으면 요청자에게 묻는다.
 6. 결과에 `final`이 있으면 요청이 닫힌 것이다. `🏁 로그 끝` 한 줄만 쓴다. 결과 문장은 ops-report 결과물이 같은 스레드에 올린다(같은 내용이 두 번 나오지 않게, 12-04 시험).
@@ -373,7 +375,7 @@ dev에서 minikube Argo CD가 배포·검증한 커밋을 그대로 main으로 �
    툴이 `cluster_no_exec`로 거절한다. 그 이유를 [거절] 서식으로 쓴다(실행 0건).
    **증설 PR(I7)의 이어보기**: "▶ PR #N 검사 끝남"·"▶ PR #N 병합됨/병합 없이 닫힘"이면 `ops_github_pr_status(pr=N, goal="2/3 PR 확인")`, "▶ 정해진 실행 끝남"이면
    `ops_exec_run_status(goal="3/3 볼륨 확인")`를 한 번 부른다. 어느 쪽이든 결과대로 쓴다:
-   - `checks=passed`: [승인 대기] 서식(마감 `deadline_kst`) 끝에 `👉 **병합 방법:** <merge_how 그대로>` 한 줄. 룰셋을 끄라고 안내하지 않는다.
+   - `checks=passed`: (`approval=failure`면 값 변경 4번의 승인 검사 실패 안내만) [승인 대기] 서식(마감 `deadline_kst`) 끝에 `👉 **병합 방법:** <merge_how 그대로>` 한 줄. 룰셋을 끄라고 안내하지 않는다.
    - `status=pending`(병합됨, 확인 중): "병합됨 — 볼륨이 커졌는지 확인 중" 한 줄과 `🏁 로그 끝`. 커졌다고 쓰지 않는다(확인 결과는 아직 없다).
    - `status=unchecked`: 끝난 요청의 PR이 병합됐다. "병합됐지만 커졌는지 확인하지 않음 — 사람이 PVC `storage-loki-0` 확인" 한 줄과 `paged` 결과.
    - `cleanup_note`가 있으면 그대로 한 줄 쓴다(PR이 아직 열려 있음. 병합하지 말라고 덧붙인다).

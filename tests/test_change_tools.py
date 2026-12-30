@@ -131,6 +131,7 @@ class FakeGitHub:
         self.branches = {"main": "c0"}
         self.pulls = {}
         self.checks = {}       # sha → [run]
+        self.statuses = {}     # 커밋 → [상태](최신이 먼저). None이면 읽기 거절
         self.annotations = {}  # run id → [annotation]
         self.apply_runs = []   # apply.yml run 목록(DNS 순서 검사)
         self.n = 0
@@ -286,6 +287,10 @@ class FakeGitHub:
         m = re.fullmatch(r"commits/([^/]+)/check-runs", p)
         if m:
             return 200, {"check_runs": self.checks.get(m.group(1), [])}
+        m = re.fullmatch(r"commits/([^/]+)/statuses", p)
+        if m:
+            got = self.statuses.get(m.group(1), [])
+            return (403, None) if got is None else (200, got)
         m = re.fullmatch(r"check-runs/(\d+)/annotations", p)
         if m:
             return 200, self.annotations.get(int(m.group(1)), [])
@@ -660,6 +665,39 @@ class PromotionTest(GhBase):
         self.assert_merge_guide(st["merge_how"])
         self.assertIn("merge_how", st["note"])
         self.assertTrue(st["deadline_kst"])
+
+    def approval(self, *rows):
+        """rows: (state, 이유[, 쓴 계정]) 최신이 먼저."""
+        self.gh.statuses[self.SHA] = [{"context": "ops-approval", "state": r[0], "description": r[1],
+                                       "creator": {"login": r[2] if len(r) > 2 else "url-shortener-ops-approval[bot]"}} for r in rows]
+
+    def test_approval_failure_is_not_ready_to_merge(self):
+        """승인 검사가 실패했는데 "검사 통과, 병합 대기"로 알렸다(12-30 PR 156)."""
+        r = self.promote()
+        self.gh.set_checks(self.SHA, ALL_PASS)
+        self.approval(("failure", "판정 불가: 이유\n둘째 줄"), ("pending", "기다림"))
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual((st["checks"], st["approval"], st["approval_reason"]), ("passed", "failure", "판정 불가: 이유 둘째 줄"), st)
+        self.assertNotIn("merge_how", st)
+        self.assertIn("`ops-main` 룰셋을 끄지 말라", st["note"])
+        d = self.ledger.load(r["request_id"])
+        self.assertEqual((d["asking"]["what"], d["state"] != "settled"), ("merge", True))   # 다른 승인으로 풀릴 수 있어 닫지 않는다
+        self.assertIn("승인 검사 실패(판정 불가: 이유", d["steps"][-1]["outcome"])
+        self.approval(("success", "담당자 승인"), ("failure", "옛 판정"))
+        st = self.call(self.ct.pr_status, pr=r["pr"])
+        self.assertEqual(st["approval"], "success")
+        self.assert_merge_guide(st["merge_how"])
+
+    def test_approval_not_failed_keeps_waiting(self):
+        r = self.promote()
+        self.gh.set_checks(self.SHA, ALL_PASS)
+        for rows, want in (([("pending", "기다림")], "pending"), ([], "missing"), ([("failure", "흉내", "someone")], "missing")):
+            self.approval(*rows)
+            st = self.call(self.ct.pr_status, pr=r["pr"])
+            self.assertEqual(st["approval"], want, st)
+            self.assert_merge_guide(st["merge_how"])
+        self.gh.statuses[self.SHA] = None          # 읽지 못해도 조회는 되고, 모른다고 남긴다
+        self.assertEqual(self.call(self.ct.pr_status, pr=r["pr"])["approval"], "unknown")
 
     def test_soul_uses_merge_how_from_tool(self):
         soul = (Path(__file__).resolve().parent.parent / "hermes/SOUL.md").read_text(encoding="utf-8")
