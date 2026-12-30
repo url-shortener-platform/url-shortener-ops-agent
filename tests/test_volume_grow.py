@@ -220,6 +220,12 @@ class FlowTest(VolumeBase):
         self.assertIn("되돌릴 수 없다", s["merge_how"])
         self.assertEqual(self.d()["asking"]["what"], "merge")
 
+        sha = self.gh.branches[pr["head"]["ref"]]
+        self.gh.statuses[sha] = [{"context": "ops-approval", "state": "failure", "description": "판정 불가: 이유",
+                                  "creator": {"login": "url-shortener-ops-approval[bot]"}}]
+        s = self.pr_status(r["pr"])                # 승인 검사 실패는 요청을 닫지도, 비상 호출하지도 않는다
+        self.assertEqual((s["approval"], "merge_how" in s, "final" in s, "paged" in s), ("failure", False, False, False), s)
+
         self.gh.merge(r["pr"])
         s = self.pr_status(r["pr"])
         self.assertEqual((s["status"], s["merged"]), ("pending", True), s)

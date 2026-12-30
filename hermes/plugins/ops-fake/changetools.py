@@ -35,6 +35,8 @@ MAX_REVISIONS = 2
 MAX_REBUILDS = 3          # main과 충돌해 다시 만들기(같은 요청에서 되풀이 방지)
 REQUIRED = ("ops-scope", "ops-check", "C03 Main PR Gate")           # dev·main 룰셋의 필수 검사와 같은 이름
 FINDING_RUNS = ("ops-scope", "값 검사(스키마·늘리기만·terraform)", "비용 검사(Infracost)")
+# 승인 검사(ops-exec approval.py). 승인 전에는 늘 pending이라 REQUIRED에 넣지 않는다(넣으면 검사 대기 마감에 걸림). 실패만 따로 알린다
+APPROVAL, APPROVAL_LOGIN = "ops-approval", "url-shortener-ops-approval[bot]"
 CHECKS_WAIT_MIN = 30      # 검사 결과를 기다리는 한도
 MERGE_WAIT_MIN = 24 * 60  # 소유자 승인·병합을 기다리는 한도
 DNS_FILE = "terraform/dns/surface.auto.tfvars.json"
@@ -871,6 +873,21 @@ def checks_view(sha: str) -> Dict[str, Any]:
             "findings": findings, "cost": cost}
 
 
+def approval_view(sha: str) -> Tuple[str, str]:
+    """승인 검사의 최신 상태 (success|pending|failure|missing|unknown, 이유). ops-approval App이 쓴 것만 믿는다. 읽지 못하면 unknown."""
+    try:
+        st, d = ghapp.api("GET", f"/repos/{{repo}}/commits/{sha}/statuses?per_page=100")
+    except Exception:
+        return "unknown", ""
+    if st != 200 or not isinstance(d, list):
+        return "unknown", ""
+    for s in d:   # 최신이 먼저
+        if s.get("context") == APPROVAL and (s.get("creator") or {}).get("login") == APPROVAL_LOGIN:
+            state = "failure" if s.get("state") == "error" else str(s.get("state"))
+            return state, " ".join(str(s.get("description") or "").split())[:140]
+    return "missing", ""
+
+
 def rebuild_branch(rid: str, ch: Dict[str, Any]) -> Dict[str, Any]:
     """AI PR이 main과 충돌하면(같은 값 파일의 다른 PR이 먼저 병합됨) 자기 브랜치를 최신 main 위에 같은 변경으로 다시 만든다.
 
@@ -996,6 +1013,8 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                    findings=rb.get("findings") or [], error=rb.get("error"),
                    note="main과 충돌해 병합할 수 없다. 다시 만들지 못한 이유(findings·error)를 [거절] 서식으로 전하고 사람 판단을 기다린다")
     merged, closed = bool(pr.get("merged")), pr.get("state") == "closed"
+    approval, approval_why = approval_view(pr["head"]["sha"]) if view["overall"] == "passed" and pr.get("state") == "open" else (None, "")
+    blocked = approval == "failure"
     left = 0 if is_loki(data) else MAX_REVISIONS - int(ch.get("revisions", 0))   # 증설 값은 코드가 정해 고쳐 다시 내지 않는다
     final = None
     follow = None
@@ -1071,7 +1090,8 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                 tools._step(d, "ops_github_pr_status", args.get("goal", ""), f"PR #{c['pr']} 병합, DNS apply 승인 대기")
         elif view["overall"] == "passed" and (d.get("asking") or {}).get("what") != "merge":
             waits.start(d, "merge", _loki_merge_left(c) if is_loki(d) else MERGE_WAIT_MIN)
-            tools._step(d, "ops_github_pr_status", args.get("goal", ""), "검사 통과, 병합 대기")
+            tools._step(d, "ops_github_pr_status", args.get("goal", ""),
+                        f"검사 통과, 승인 검사 실패({approval_why})"[:120] if blocked else "검사 통과, 병합 대기")
         elif view["overall"] == "failed" and (d.get("asking") or {}).get("what") != "revise":
             waits.start(d, "revise", CHECKS_WAIT_MIN)
             tools._step(d, "ops_github_pr_status", args.get("goal", ""), f"검사 거절 {len(view['findings'])}건")
@@ -1083,6 +1103,8 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
     out = dict(request_id=rid, pr=ch["pr"], url=ch.get("url"), checks=view["overall"], required=view["required"],
                findings=view["findings"], cost=view["cost"], merged=merged, closed=closed,
                revisions_used=int(ch.get("revisions", 0)), revisions_left=max(0, left))
+    if approval:
+        out["approval"] = approval
     if final and is_loki(data):
         done = loki_cleanup(rid)
         out.update(done, final=final[0], summary=final[1],
@@ -1101,6 +1123,10 @@ def pr_status(args: Dict[str, Any], **_kw: Any) -> str:
                    note="DNS 값 PR이 main에 병합됐다. 플랫폼 apply.yml이 plan을 만들고 이 스레드에 승인 카드를 올린다. 승인 기한은 "
                         "카드의 '만료' 시각이다(마감 시각을 따로 쓰지 않는다). 레코드는 승인 뒤에만 바뀐다. 이 사실을 한 줄로 알리고 끝낸다. "
                         "결과는 ops-report 이어보기로 받는다")
+    elif blocked:
+        out.update(approval_reason=approval_why, deadline_kst=waits.deadline_kst(ledger.load(rid)["asking"]),
+                   note="검사는 통과했지만 승인 검사 ops-approval이 실패해 지금은 병합할 수 없다. approval_reason을 그대로 전한다. "
+                        "병합 방법은 안내하지 않고, `ops-main` 룰셋을 끄지 말라고 한 줄로 알리고 끝낸다")
     elif view["overall"] == "passed" and ch.get("auto_merge") and not (ch.get("promote") or ch.get("sync")):
         out.update(merge="auto", note="검사 통과. 승인 불필요 값이라 ops-merge가 곧 자동 병합한다(사람 병합·마감 안내 없음). "
                                       "그 사실을 한 줄로 알리고 끝낸다. 병합 결과는 ops-report 이어보기로 받는다")
