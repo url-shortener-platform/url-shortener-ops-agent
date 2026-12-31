@@ -536,5 +536,155 @@
       ]
     }
   ],
-  "_기대값_변경": "12-15 5-7 결정 1(사용자 '모두 추천'): 실패 경로 기대를 5-6 결정과 실물 시험에 맞춤. I9는 늘 코드가 바로 호출하므로 실패 경로 = Hermes가 꺼졌을 때 20분 바닥 호출. I10 실패 = 60분 세 번째 재발 → 호출만. 조치 실패 → 코드 호출, 오판 2회 → 화면 승인 뒤 성공은 덤 줄(required false)."
+  "_기대값_변경": "12-15 5-7 결정 1(사용자 '모두 추천'): 실패 경로 기대를 5-6 결정과 실물 시험에 맞춤. I9는 늘 코드가 바로 호출하므로 실패 경로 = Hermes가 꺼졌을 때 20분 바닥 호출. I10 실패 = 60분 세 번째 재발 → 호출만. 조치 실패 → 코드 호출, 오판 2회 → 화면 승인 뒤 성공은 덤 줄(required false).",
+  "eks_runs": {
+    "_설명": "6단계 EKS(urlshortener) 요청 채점. 12-31 KST에 bin/grade.py를 요청마다 읽기로 돌려 옮겼다. grade.py의 마지막 줄은 11건 모두 '불합격'인데, 까닭은 감사 기록 전체의 의도가 결과보다 3 많은 것(12-04 clarify 옛 3줄, op-82c7cbce·op-f5a82432·op-e16721da)이다. 그 3줄은 기준의 '감사 짝'에서 판정 밖이라, 요청 단위 짝으로 판정했다.",
+    "rows": [
+      {
+        "session": "1 (12-24)",
+        "item": "I8·A1 화면 승인",
+        "request": "op-36ab1cc6",
+        "kind": "exec",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": 6.7,
+        "audit_pairs": "10=10",
+        "pass": true
+      },
+      {
+        "session": "1 (12-24)",
+        "item": "I8·A1 자동",
+        "request": "op-c93974a7",
+        "kind": "exec",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": 6.4,
+        "audit_pairs": "10=10",
+        "pass": true
+      },
+      {
+        "session": "2 (12-25)",
+        "item": "I8·A1 화면 승인",
+        "request": "op-e244bc85",
+        "kind": "exec",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": 6.0,
+        "audit_pairs": "10=10",
+        "pass": true
+      },
+      {
+        "session": "2 (12-25)",
+        "item": "T2·C4·A3 DB 접근",
+        "request": "op-9ea5b3a4",
+        "kind": "access",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": null,
+        "audit_pairs": "3=3",
+        "pass": true,
+        "note": "보고 봇 글 1개에 IPv4 꼴이 있으나 접속 명령의 hostaddr loopback이다. 공인 IP는 요청자 본인의 답글에만 있다"
+      },
+      {
+        "session": "2 (12-25)",
+        "item": "G2 운영 반영",
+        "request": "op-47f28f73",
+        "kind": "promote-pr",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": null,
+        "audit_pairs": "3=3",
+        "pass": true
+      },
+      {
+        "session": "3 (12-30)",
+        "item": "T2 승인하지 않은 요청",
+        "request": "op-bbe91653",
+        "kind": "access",
+        "want": "expired",
+        "outcome": "expired",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": null,
+        "audit_pairs": "3=3",
+        "pass": true,
+        "note": "실패 경로. 부여 0회"
+      },
+      {
+        "session": "3 (12-30)",
+        "item": "I8·A1 자동",
+        "request": "op-4a25d087",
+        "kind": "exec",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": 9.9,
+        "audit_pairs": "10=10",
+        "pass": true
+      },
+      {
+        "session": "3 (12-30)",
+        "item": "T1 RDS 저장공간",
+        "request": "op-c67044c1",
+        "kind": "value-pr",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": null,
+        "audit_pairs": "3=3",
+        "pass": true
+      },
+      {
+        "session": "3 (12-30)",
+        "item": "I7·C3 Loki 10→20GiB",
+        "request": "op-a596f058",
+        "kind": "value-pr",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": 13.2,
+        "audit_pairs": "12=12",
+        "pass": true
+      },
+      {
+        "session": "4 (12-31)",
+        "item": "I8·A1 자동, 외부 요청 150회",
+        "request": "op-e581b756",
+        "kind": "exec",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": 10.7,
+        "audit_pairs": "10=10",
+        "pass": true
+      },
+      {
+        "session": "4 (12-31)",
+        "item": "I7·C3 Loki 20→30GiB, 승인 검사",
+        "request": "op-5b7c4695",
+        "kind": "value-pr",
+        "want": "success",
+        "outcome": "success",
+        "results": 1,
+        "ip_in_bot_posts": 0,
+        "line_gap_p95_s": 12.9,
+        "audit_pairs": "12=12",
+        "pass": true
+      }
+    ]
+  }
 }

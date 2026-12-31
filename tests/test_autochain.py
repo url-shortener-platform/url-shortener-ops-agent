@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -296,6 +297,20 @@ def ops_exec():
     return next((p for n in ("exec-s6-3g", "ops-exec") if (p := Path.home() / "dev" / n) and (p / "playbooks/catalog.json").exists()), None)
 
 
+def catalog_text(root):
+    """대조할 카탈로그. 체크아웃이 원격 main보다 뒤처지기만 했으면 원격 main 것을 읽는다: 실제로 도는 것은 main이다.
+    앞서 있거나 갈라졌으면(작업 중) 체크아웃 것을 그대로 본다."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    behind = git("merge-base", "--is-ancestor", "HEAD", "origin/main").returncode == 0
+    clean = git("diff", "--quiet", "HEAD", "--", "playbooks/catalog.json").returncode == 0
+    if behind and clean:
+        shown = git("show", "origin/main:playbooks/catalog.json")
+        if shown.returncode == 0:
+            return shown.stdout
+    return (root / "playbooks/catalog.json").read_text(encoding="utf-8")
+
+
 class ContractTest(unittest.TestCase):
     """Hermes가 쓴 글을 실제 ops-run 코드가 받아들이고, 다른 클러스터의 글은 거절한다."""
 
@@ -353,7 +368,7 @@ class TableTest(unittest.TestCase):
         root = ops_exec()
         if not root:
             self.skipTest("ops-exec 체크아웃 없음")
-        book = json.loads((root / "playbooks/catalog.json").read_text(encoding="utf-8"))
+        book = json.loads(catalog_text(root))
         cat = book.get("auto_chain") or {}
         if not cat:
             self.skipTest("이 체크아웃에는 auto_chain 표가 아직 없음")
