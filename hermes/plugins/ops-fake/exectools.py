@@ -45,7 +45,12 @@ PLAYBOOKS: Dict[str, Dict[str, Any]] = {
     # A4(3단계-6). 에이전트 재배포는 결정 4 자동 4종("K8s 에이전트 재배포"), OS 패치는 자동 4종 밖(결정 3)
     "monitoring-agents": {"roles": ["auto_exec"], "title": "모니터링 에이전트 재배포", "args": None},
     "security-patch": {"roles": ["approver", "admin"], "title": "dev-bastion 보안 패치", "args": None, "screen": True},
+    # T3(7단계 결정 2·3·10). prod에서 사람 요청을 받는 유일한 조치(human_prod). IP는 인자로 받지 않고 요청자 글 번호(ip_ts)만 적는다:
+    # 값은 ops-run이 Slack 원문에서 읽는다. 화면 승인이 필요한지(스위치·24시간 합계 60분)도 ops-run이 정한다
+    "ip-block": {"roles": ["approver", "admin"], "title": "IP 차단", "args": None, "clusters": ["ops-lab", "urlshortener"], "human_prod": True},
 }
+BLOCK = "ip-block"
+BLOCK_MINUTES = (10, 30, 60)
 # 값 PR이 병합된 뒤 ops-exec만 부르는 읽기 확인(6단계-3h). Hermes가 실행을 요청할 수 없으므로 PLAYBOOKS에 넣지 않는다
 GROW = "disk-grow"
 FOLLOW_TITLES: Dict[str, str] = {"disk-grow": "Loki 볼륨 증설 확인"}
@@ -90,6 +95,12 @@ def build_args(playbook: str, tool_args: Dict[str, Any]) -> Tuple[Optional[Dict[
         if host not in PATCH_HOSTS:
             return None, _err("bad_host", "보안 패치 대상은 dev-bastion만(dev). 실행 0건", allowed=list(PATCH_HOSTS))
         return {"host": host}, None
+    if playbook == BLOCK:
+        minutes = tool_args.get("minutes")
+        if isinstance(minutes, bool) or minutes not in BLOCK_MINUTES:
+            return None, _err("bad_minutes", f"차단 시간은 {', '.join(map(str, BLOCK_MINUTES))}분 중 하나여야 함(최대 60분). 실행 0건",
+                              allowed=list(BLOCK_MINUTES))
+        return {"minutes": int(minutes)}, None
     try:
         ttl = int(tool_args.get("ttl_min"))
     except (TypeError, ValueError):
@@ -132,8 +143,8 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
     if not clusters.runs_here(entry, cl):  # prod 채널의 요청이 lab을 조치하지 않게(6단계-3f)
         return _err("cluster_no_exec", f"이 채널은 {cl.title}이고 '{entry['title']}'의 실행 경로는 lab(ops-lab)에만 있다. "
                                        "lab 조치면 lab 채널에서 새 메시지로 요청할 것. 실행 0건")
-    if cl is not clusters.LAB and not auto:  # prod 조치는 알람 봇 스레드의 자동 사슬만(6단계-3g). ops-run도 같은 이유로 거절한다
-        return _err("cluster_no_exec", f"이 채널은 {cl.title}이고 prod 조치는 알람의 자동 사슬로만 한다. 사람 요청으로는 실행하지 않는다. "
+    if cl is not clusters.LAB and not auto and not entry.get("human_prod"):  # IP 차단 말고 prod 조치는 알람 봇 스레드의 자동 사슬만(6단계-3g). ops-run도 같은 이유로 거절한다
+        return _err("cluster_no_exec", f"이 채널은 {cl.title}이고 prod 조치는 알람의 자동 사슬로만 한다(사람 요청은 IP 차단만). 사람 요청으로는 실행하지 않는다. "
                                        "lab 조치면 lab 채널에서 새 메시지로 요청할 것. 실행 0건")
     run_args, bad = build_args(playbook, tool_args or {})
     if bad:
@@ -146,6 +157,10 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         if people.has_role(opener, "alert"):
             return _err("alert_thread_auto_only", "알람 스레드의 조치는 자동 사슬(대응표)로만 한다. 사람이 조치하려면 "
                                                   "새 메시지로 요청할 것. 실행 0건")
+        # IP 차단은 지금 말한 사람 = 스레드를 연 사람 = 장부 요청자일 때만. 권한 없는 사람의 답글이 승인자의 요청을 진행시키지 못하게(전체 검토 1)
+        # 스레드를 연 사람은 장부가 아니라 Slack 첫 글로 본다(접근 요청과 같음)
+        if playbook == BLOCK and {_thread_author(ctx, None), opener} != {ctx.get("actor") or ""}:
+            return _err("not_requester", "IP 차단은 스레드를 연 요청자 본인의 말로만 진행한다. 다른 사람은 새 메시지로 따로 요청. 실행 0건")
     if data and (data.get("exec_request") or {}).get("origin") == "followup":
         return _err("followup_only", "이 요청의 실행은 DNS 반영 뒤 후속 작업으로 정해져 있다. ops-exec가 확인 뒤 부르므로 직접 실행하지 않는다. 실행 0건")
     if (not auto and data and data.get("kind") not in (None, "exec") and data.get("state") != "settled"
@@ -163,6 +178,8 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
     if data.get("state") == "settled":
         return _err("settled", "이미 끝난 요청")
     requester = data["requester"]
+    if playbook == BLOCK and requester != ctx.get("actor"):   # 읽은 뒤 다른 사람의 턴이 장부를 먼저 만든 경우
+        return _err("not_requester", "IP 차단은 스레드를 연 요청자 본인의 말로만 진행한다. 실행 0건")
     if not set(entry["roles"]) & set((people.find(requester) or {}).get("roles") or []):
         names = ", ".join(people.label(p) for p in people.people()
                           if p.get("kind") == "human" and set(entry["roles"]) & set(p.get("roles") or [])) or "없음"
@@ -176,6 +193,12 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
             ledger.settle(d, "rejected", f"🚫 거절: {entry['title']} — {who}만 요청할 수 있음")
         ledger.update(rid, deny)
         return _err(code, f"🚫 이 조치는 {who}만 요청할 수 있습니다(권한 보유: {names}). 실행 0건.")
+    ip_ts = None
+    if playbook == BLOCK:  # 요청자 본인의 가장 최근 IP 글 번호만 찾는다. 값은 읽지도 적지도 않는다
+        from . import accesstools
+        ip_ts, why = accesstools.find_ip_message(ctx["chat"], ctx["thread"], requester)
+        if not ip_ts:
+            return _err("need_ip_message", f"{why}. 요청자가 막을 공인 IPv4 하나를 이 스레드에 새 답글로 보내야 함. 실행 0건")
     if not ghapp.exec_available():
         ledger.update(rid, lambda d: (_step(d, "ops_run_ansible_playbook", goal, "실행 경로 키 없음"),
                                       ledger.settle(d, "failed", f"❌ 실패: {entry['title']} — 실행 경로가 연결되지 않음")))
@@ -183,7 +206,8 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
 
     def put(d):
         # cluster는 채널에서 정한 값만 적는다(ops-run이 채널·알람 글·시작 알림과 다시 대조한다)
-        d["exec_request"] = {"playbook": playbook, "args": run_args, **(dict(auto, cluster=cl.id) if auto else {})}
+        d["exec_request"] = {"playbook": playbook, "args": run_args, **(dict(auto, cluster=cl.id) if auto else {}),
+                             **({"ip_ts": ip_ts, **({"cluster": cl.id} if cl is not clusters.LAB else {})} if ip_ts else {})}
         d["state"] = "running"
         _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 실행 요청")
     ledger.update(rid, put)
@@ -210,7 +234,7 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
                      "requested_kst": ledger.kst(), "result": None}
         if entry.get("screen"):
             waits.start(d, "approval", APPROVAL_WAIT_MIN)
-        elif auto:
+        elif auto or playbook == BLOCK:  # IP 차단도 승인이 필요한지 Hermes는 미리 모른다
             waits.start(d, "approval", AUTO_WAIT_MIN[cl.id])
         _step(d, "ops_run_ansible_playbook", goal, f"ops-run 접수(run {run})")
     ledger.update(rid, mark)
@@ -218,6 +242,10 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         return _ok(request_id=rid, status="queued", run=str(run) if run else None, playbook=playbook, screen=True,
                    note="화면 승인 대상. ops-run이 이 스레드에 승인 카드(확인 코드·만료 30분·GitHub 승인 링크)를 올린다. "
                         "승인자가 GitHub에서 승인해야 실행되고, 끝나면 ops-report가 이어보기로 부른다. 직접 기다리지 않는다")
+    if playbook == BLOCK:
+        return _ok(request_id=rid, status="queued", run=str(run) if run else None, playbook=playbook,
+                   note="ops-run이 요청자 글에서 IP를 읽어 검사한다. 화면 승인이 필요하면 이 스레드에 승인 카드가 올라온다(30분 안에 승인). "
+                        "끝나면 ops-report가 이어보기로 부른다. 직접 기다리지 않는다")
     return _ok(request_id=rid, status="queued", run=str(run) if run else None, playbook=playbook,
                note="실행은 ops-exec 대기열에서 한 건씩 돈다. 끝나면 ops-report가 이 스레드에서 이어보기로 부른다. 직접 기다리지 않는다")
 
@@ -332,7 +360,15 @@ def success_summary(playbook: str, run: str, res: Dict[str, str]) -> str:
         return (f"✅ {title}: 보안 업데이트 {res['patched']}개 적용, 남은 보안 업데이트 {res.get('remaining', '?')}개{rep}. "
                 f"재부팅 없음. 컨테이너라 파드가 다시 뜨면 패치 전 이미지로 돌아감 — run {run}"
                 + (". ⚠️ node_exporter는 패치 전부터 꺼져 있었음(에이전트 재배포 필요)" if res.get("agent") == "down-before" else ""))
+    if playbook == BLOCK and res.get("target"):
+        return (f"✅ {title}: 80·443을 403으로 막음(자리 `{res['target']}`, {res.get('minutes', '?')}분). {res.get('until_kst', '?')} KST가 지나면 "
+                f"5분 안팎에 클러스터가 저절로 풂 — run {run}")
     return f"✅ {title} 완료 — run {run}"
+
+
+# ops-exec opsblock.py가 차단을 만들지 않고 멈춘 이유
+BLOCK_STOPS = {"slots:full": "동시에 막을 수 있는 20개가 모두 차 있음", "already:this-ip": "그 IP는 이미 막혀 있음",
+               "denied:allowlisted": "허용 목록에 든 IP라 막을 수 없음", "ip-changed": "승인·접수 때의 IP 글과 달라짐"}
 
 
 def failed_summary(title: str, run: str, why: Optional[str]) -> str:
@@ -343,7 +379,13 @@ def failed_summary(title: str, run: str, why: Optional[str]) -> str:
     if v and v.group(1) != "통과":
         return (f"❌ 실패: {title} — 조치는 끝났지만 복구 검증 {v.group(1)}(`{v.group(2) or '?'}`). "
                 f"복구되지 않았을 수 있으니 사람이 확인해야 함 — run {run}")
+    left = re.search(r"자리 `(block-\d{2})`에 차단이 남았을 수 있음", why or "")
+    if left:
+        return (f"❌ 실패: {title} — 끝까지 확인하지 못함. 자리 `{left.group(1)}`에 차단이 남아 IP가 막혀 있을 수 있음. "
+                f"기한이 지나면 클러스터가 저절로 풀고, 급하면 관리자가 런북의 수동 해제 명령을 씀 — run {run}")
     m = re.search(r"시작 전 확인에서 멈춤, (?:배포 중 )?`([^`]+)`", why or "")
+    if m and m.group(1) in BLOCK_STOPS:
+        return f"❌ 실패: {title} — {BLOCK_STOPS[m.group(1)]}, 조치 0회 — run {run}"
     if m and "배포 중" not in m.group(0):
         return (f"❌ 실패: {title} — 시작 전 확인에서 멈춤(`{m.group(1)}`), 조치 0회. "
                 f"대상은 바뀌지 않음. 이유 확인 필요 — run {run}")

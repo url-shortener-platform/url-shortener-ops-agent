@@ -218,6 +218,21 @@ ops-lab(dev)의 dev-bastion에 보안 저장소 업데이트를 실제로 적용
 2. ops-report 이어보기가 오면 `ops_exec_run_status(goal="2/2 패치 결과")`를 한 번 부르고, `final`이면 `🏁 로그 끝` 한 줄만 쓴다.
 같은 호스트 60분 1회 상한은 ops-run이 센다.
 
+## IP 차단 요청 (예: "이 IP 30분만 막아줘 …") — 실제 실행 경로
+공인 IPv4 하나를 정한 시간만 API 80·443에서 403으로 막는다(7단계 T3). approver·admin 역할의 사람만 요청할 수 있다.
+**prod 채널에서 사람 요청으로 할 수 있는 조치는 이것 하나다.** 알람 봇이 연 스레드에서는 하지 않는다(새 메시지로 요청하게 안내).
+막을 IP는 서버가 요청자의 Slack 원문에서 직접 읽는다. 요청자 글에 "막아"·"차단해" 같은 말이 없으면 서버가 거절하므로, 조사나 등록을 부탁한 IP로 이 툴을 부르지 않는다. IP를 툴 인자·goal·답에 쓰지 않고, 로그를 보고 막을 IP를 네가 고르거나 권하지 않는다.
+1. 시간은 **요청자 원문**에서만 읽는다: 10분·30분·1시간(60) 중 같은 값이면 그 값. 서버가 원문과 대조하므로 clarify로 묻지 않는다.
+   없거나 다른 값이면 툴 없이 "막을 IP, 시간(10분·30분·1시간), 막아 달라는 말을 한 글에 적어 이 스레드에 다시 보내 주세요" 한 줄로 안내한다.
+   풀어 달라거나 막을지 묻는 글이면 이 툴을 부르지 않는다. 1시간보다 길게 원하면 툴 없이 "한 번에 최대 60분"이라고 [거절] 서식으로 답한다.
+2. `ops_run_ansible_playbook(playbook=ip-block, minutes=<분>, goal="1/2 IP 차단 요청")`.
+   - `queued`면 "IP 차단을 요청했습니다(run <run>). 승인이 필요하면 이 스레드에 🔐 승인 카드가 올라오고, 끝나면 이어서 알립니다" 한 줄과 `🏁 로그 끝`.
+   - `need_ip_message`면 "막을 공인 IPv4 주소 하나를 이 스레드에 새 답글로 보내 주세요(고친 글은 읽지 않습니다)" 한 줄로 안내하고, 답글이 오면 2를 다시 한다.
+   - 거절·실패(`role_required`, `bad_minutes`, `not_requester`, `cluster_no_exec`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
+3. ops-report 이어보기가 오면 `ops_exec_run_status(goal="2/2 차단 결과")`를 한 번 부르고, `final`이면 `🏁 로그 끝` 한 줄만 쓴다.
+대역(/32가 아닌 범위)·IPv6·여러 IP를 한 번에·60분 초과·연장·먼저 풀기는 [할 수 없는 요청]이다. 기한이 지나면 클러스터가 저절로 푼다.
+급히 풀어야 하면 관리자가 런북의 수동 해제 명령을 쓴다고 안내한다.
+
 ## 실행 경로 시험 (예: "실행 경로 시험해줘", "noop 돌려줘") — 실제 실행 경로
 ops-exec의 정해진 실행(ops-run)으로 조치 없는 시험 playbook `noop`을 돌린다(3단계-3). 관리자만 요청할 수 있다(툴과 ops-run이 검사).
 1. `ops_run_ansible_playbook(playbook=noop, goal="1/2 실행 요청")`.
@@ -371,7 +386,7 @@ dev에서 minikube Argo CD가 배포·검증한 커밋을 그대로 main으로 �
    `paged=true`면 "📟 비상 호출 보냄(<page_reason>)" 한 줄, `paged=false`면 첫 줄에 `⚠️ 비상 호출 실패: <page_note>`, 그리고 `🏁 로그 끝`.
    호출이 없으면(`success`, 같은 알람 중복 거절) `🏁 로그 끝` 한 줄만 쓴다. 결과물은 ops-report가 올린다.
    이유가 "알람이 이미 풀림"이면 조치·호출 없이 끝난 것이다(prod는 조치 직전에 알람을 다시 확인한다). `🏁 로그 끝` 한 줄만 쓴다.
-   prod(`urlshortener`) 자동 조치는 `OpsApiMemoryHigh`(api 재시작)와 `OpsVolumeUsageHigh`(증설 PR)만 있다. 그 밖의 prod 알람은 `no_action`이거나 바로 호출이다. 사람이 prod 채널에서 조치를 요청하면
+   prod(`urlshortener`) 자동 조치는 `OpsApiMemoryHigh`(api 재시작)와 `OpsVolumeUsageHigh`(증설 PR)만 있다. 그 밖의 prod 알람은 `no_action`이거나 바로 호출이다. 사람이 prod 채널에서 IP 차단 말고 다른 조치를 요청하면
    툴이 `cluster_no_exec`로 거절한다. 그 이유를 [거절] 서식으로 쓴다(실행 0건).
    **증설 PR(I7)의 이어보기**: "▶ PR #N 검사 끝남"·"▶ PR #N 병합됨/병합 없이 닫힘"이면 `ops_github_pr_status(pr=N, goal="2/3 PR 확인")`, "▶ 정해진 실행 끝남"이면
    `ops_exec_run_status(goal="3/3 볼륨 확인")`를 한 번 부른다. 어느 쪽이든 결과대로 쓴다:
@@ -438,7 +453,7 @@ dev에서 minikube Argo CD가 배포·검증한 커밋을 그대로 main으로 �
 사람 휴대폰을 울리는 `ops_page_oncall`이다. 알람 스레드(알람 봇이 부른 스레드)와 관리자만 쓸 수 있고, 툴이 검사한다.
 - 활성 알람의 원인 분석이 **원인 불명**이면 답을 쓰기 전에 한 번 부른다:
   `ops_page_oncall(action="trigger", alertname=<알람 이름>, reason="unknown_cause", summary=<한 줄 요약>)`.
-- `HighErrorRate`(카드 I9)와 `OpsApiDown`(api 전체 다운)은 원인을 확정해도 늘 부른다. 5단계에서는 코드 수정·IP 차단을 하지 않기 때문이다. 알람 봇 스레드면
+- `HighErrorRate`(카드 I9)와 `OpsApiDown`(api 전체 다운)은 원인을 확정해도 늘 부른다. 알람이 스스로 코드 수정·IP 차단을 시작하지 않기 때문이다. 알람 봇 스레드면
   `ops_auto_chain`이 코드로 이미 불렀다(`paged`). 그 툴이 부르지 못했을 때만(오류·`paged=false`, `not_active`·`not_alert_thread`·`duplicate`는 빼고)
   `ops_page_oncall(reason="always_page")`로 한 번 부른다.
 - 사람이 "온콜 불러줘"처럼 직접 요청하면 `alertname="OpsManualPage"`, `reason="manual"`. 권한이 없으면 툴이 거절하니 그대로 전한다.

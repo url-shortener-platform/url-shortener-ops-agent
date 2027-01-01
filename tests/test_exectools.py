@@ -1,6 +1,7 @@
 """정해진 실행(exectools, 3단계-3) 시험. 네트워크 없이 hermes-exec 호출을 흉내 낸다."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -63,6 +64,70 @@ class ExecTest(base.Base):
         else:
             os.environ["OPS_GITHUB_EXEC_DIR"] = self._saved[1]
         super().tearDown()
+
+    # ---------- IP 차단(7단계 T3) ----------
+    def block(self, text="8.8.4.4 10분만 막아 줘", user=None, minutes=10, chat=None, opener=None, **msg):
+        """요청자의 첫 글 하나가 있는 스레드에서 ip-block을 부른다. (결과, 글 번호)."""
+        import time
+        sr = sys.modules["ops_fake_under_test.slackread"]
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        tools = sys.modules["ops_fake_under_test.tools"]
+        ts = f"{time.time() - 60:.6f}"
+        ctx = {"actor": user or base.A, "chat": chat or base.CHAN, "thread": base.THREAD, "message": ts if opener else base.THREAD}
+        first = [{"ts": base.THREAD, "user": opener, "text": "이 IP 막아야 하는지 조사해 줘"}] if opener else []
+        old, sr._FETCH = sr._FETCH, lambda _c, _t: first + [{"ts": ts, "user": user or base.A, "text": text, **msg}]
+        try:
+            return json.loads(ex.request(self.rid(), ctx, "ip-block", "1/2 IP 차단 요청", tools._open, {"minutes": minutes, "ip": "1.1.1.1"})), ts
+        finally:
+            sr._FETCH = old
+
+    def test_ip_block_sends_message_number_not_ip(self):
+        out, ts = self.block()
+        self.assertEqual(out["status"], "queued", out)
+        d = self.ledger.load(self.rid())
+        self.assertEqual(d["exec_request"], {"playbook": "ip-block", "args": {"minutes": 10}, "ip_ts": ts})
+        self.assertNotRegex(json.dumps([d, out, self.fake.run_dispatches], ensure_ascii=False), r"8\.8\.4\.4|1\.1\.1\.1")
+        self.assertEqual((d.get("waiting") or {}).get("for", "approval"), "approval")
+
+    def test_ip_block_refusals(self):
+        for kw, want in (({"minutes": 61}, "bad_minutes"), ({"minutes": "10"}, "bad_minutes"), ({"minutes": True}, "bad_minutes"),
+                         ({"text": "그 IP 막아"}, "need_ip_message"), ({"text": "8.8.4.0/24 막아"}, "need_ip_message"),
+                         ({"text": "10.0.0.5 막아"}, "need_ip_message"), ({"edited": {"ts": "1"}}, "need_ip_message")):
+            self.assertEqual(self.block(**kw)[0]["error"], want, kw)
+        self.assertEqual(self.fake.run_dispatches, [])
+
+    def test_ip_block_needs_role(self):
+        self.assertEqual(self.block(user=base.B)[0]["error"], "role_required")
+        self.assertEqual(self.fake.run_dispatches, [])
+
+    def test_other_persons_reply_cannot_drive_ip_block(self):
+        """승인자가 연 스레드에서 권한 없는 사람이 '응 1시간 막아'라고 답해도 실행하지 않는다(전체 검토 1)."""
+        out, _ts = self.block(user=base.B, opener=base.A)
+        self.assertEqual(out["error"], "not_requester", out)
+        self.assertIsNone(self.ledger.load(self.rid()), "장부도 만들지 않는다")
+        self.ledger.create(self.rid(), kind="exec", requester=base.A)
+        self.assertEqual(self.block(user=base.B, opener=base.A)[0]["error"], "not_requester")
+        self.assertEqual(self.block(user=base.B, opener=base.B)[0]["error"], "not_requester", "장부의 요청자와도 같아야 한다")
+        self.assertEqual(self.fake.run_dispatches, [])
+        self.assertEqual(self.block(opener=base.A)[0]["status"], "queued", "요청자 본인의 답글은 된다")
+
+    def test_prod_channel_opens_for_ip_block_only(self):
+        from unittest import mock
+        prod = "C0PRODPROD1"
+        with mock.patch.dict(os.environ, {"OPS_PROD_CHANNEL_ID": prod}):
+            ex = sys.modules["ops_fake_under_test.exectools"]
+            self.assertEqual({k for k, v in ex.PLAYBOOKS.items() if v.get("human_prod")}, {"ip-block"})
+            out, ts = self.block(chat=prod)
+            self.assertEqual(out["status"], "queued", out)
+            self.assertEqual(self.ledger.load(self.rid())["exec_request"]["cluster"], "urlshortener")
+
+    def test_ip_block_result_words(self):
+        ex = sys.modules["ops_fake_under_test.exectools"]
+        self.assertIn("자리 `block-03`, 10분", ex.success_summary("ip-block", "1", {"target": "block-03", "minutes": "10", "until_kst": "15:10"}))
+        why = "실행 끝: 실패(시작 전 확인에서 멈춤, `slots:full`, 조치 0회)"
+        self.assertIn("20개가 모두", ex.failed_summary("IP 차단", "1", why))
+        left = ex.failed_summary("IP 차단", "1", "실행 끝: 실패(자리 `block-07`에 차단이 남았을 수 있음, 기한 뒤 자동 해제)")
+        self.assertIn("`block-07`에 차단이 남아", left)
 
     def test_noop_sends_state_then_dispatches_with_that_version(self):
         out = self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")

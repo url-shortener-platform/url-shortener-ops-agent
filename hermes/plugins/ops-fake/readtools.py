@@ -271,11 +271,27 @@ def prom_query(args: Dict[str, Any], **_kw: Any) -> str:
     return _run(go)
 
 
+# Traefik 차단 경로 이름 끝의 해시. 규칙 문장(IP 포함)의 SHA-256이라 IPv4를 모두 넣어 보면 풀린다(7단계 T3)
+BLOCK_ROUTER_RE = re.compile(r"(block-\d{2}-(?:web|websecure))-[0-9a-f]{6,}")
+
+
+# 줄의 모양을 바꾸는 단계. 점을 다른 글자로 바꾸거나 base64로 만들면 IP 가리기를 지나간다(전체 검토 6).
+# 따옴표·주석 안인지 가리지 않고 낱말만 본다: 따옴표를 해석하다 틀리면 열린다
+REWRITE_RE = re.compile(r"line_format|label_format|unpack|decolorize", re.I)
+
+
+def _log_line(line: str, strict: bool) -> str:
+    """가린 뒤에 자른다. 먼저 자르면 끝에 걸린 IP가 조각으로 남아 가려지지 않는다."""
+    return guard.mask(BLOCK_ROUTER_RE.sub(r"\1-[가림]", line), strict)[:240]
+
+
 def loki_query(args: Dict[str, Any], **_kw: Any) -> str:
     def go():
         cl, logql = clusters.current(), guard.unmask_nodes(str(args.get("logql", "")).strip())
         if not logql or len(logql) > 500 or not logql.startswith("{"):
             raise ValueError("LogQL은 {…} 선택자로 시작하고 500자 이하")
+        if REWRITE_RE.search(logql):
+            raise ValueError("로그 줄을 바꾸는 단계(line_format, label_format, unpack, decolorize)는 쓸 수 없음. 선택자와 |= 같은 거르기만")
         minutes = max(1, min(int(args.get("minutes", 15)), 60))
         limit = max(1, min(int(args.get("limit", 50)), 100))
         q = {"query": logql, "start": f"{int(time.time() - minutes * 60)}000000000", "limit": limit, "direction": "backward"}
@@ -286,7 +302,7 @@ def loki_query(args: Dict[str, Any], **_kw: Any) -> str:
             lab = s.get("stream", {})
             for ts, line in s.get("values", []):
                 lines.append({"kst": ledger.kst(dt.datetime.fromtimestamp(int(ts) / 1e9, tz=dt.timezone.utc)),
-                              "pod": lab.get("pod"), "container": lab.get("container"), "line": line[:240]})
+                              "pod": lab.get("pod"), "container": lab.get("container"), "line": _log_line(line, cl.strict)})
         lines.sort(key=lambda x: x["kst"], reverse=True)
         return _ok(f"Loki query_range: {logql} (최근 {minutes}분, 최대 {limit}줄)", cl, count=len(lines), lines=lines[:limit],
                    untrusted=UNTRUSTED)
