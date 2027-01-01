@@ -135,7 +135,7 @@ class ExecTest(base.Base):
         self.assertEqual(out["status"], "queued")
         self.assertEqual(out["run"], "555")
         d = self.ledger.load(self.rid())
-        self.assertEqual(d["exec_request"], {"playbook": "noop", "args": {}})
+        self.assertEqual(d["exec_request"], {"playbook": "noop", "args": {}, "ask_ts": base.THREAD})
         self.assertEqual(len(self.fake.run_dispatches), 1)
         inputs = self.fake.run_dispatches[0]["inputs"]
         self.assertEqual(set(inputs), {"request_id", "version"}, "ops-run 입력은 요청 번호·버전뿐")
@@ -196,7 +196,7 @@ class ExecTest(base.Base):
     def test_restart_dispatches_target_api_for_auto_exec(self):
         out = self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2 api 재시작")
         self.assertEqual(out["status"], "queued")
-        self.assertEqual(self.ledger.load(self.rid())["exec_request"], {"playbook": "rolling-restart", "args": {"target": "api"}})
+        self.assertEqual(self.ledger.load(self.rid())["exec_request"], {"playbook": "rolling-restart", "args": {"target": "api"}, "ask_ts": base.THREAD})
 
     def test_alert_thread_manual_restart_refused_b_too(self):
         """5-4에서 닫은 빈틈: 알람 봇 스레드에서는 보통 실행 툴로 조치하지 않는다(자동 사슬만). B의 새 스레드는 권한 거절."""
@@ -210,6 +210,26 @@ class ExecTest(base.Base):
         self.assertEqual(r["error"], "no_auto_exec_permission")
         self.assertIn(f"<@{base.A}>", r["message"])
         self.assertEqual(len(self.fake.run_dispatches), 0)
+
+    def test_other_persons_reply_cannot_drive_auto_playbooks(self):
+        """권한 있는 A의 스레드에서 B가 답글로 시키면 A의 권한으로 돌지 않는다. A의 답글은 되고 그 글 번호를 보낸다."""
+        sr, reply = sys.modules["ops_fake_under_test.slackread"], "1764640000.000999"
+        sr.set_fetch(lambda ch, th: [{"ts": th, "user": base.A, "text": "api 상태 봐줘"}])
+        try:
+            for with_ledger in (False, True):   # 장부의 요청자가 A로 이미 있어도 같다
+                if with_ledger:
+                    self.ledger.create(self.rid(), kind="exec", requester=base.A, chat_id=base.CHAN, thread_ts=base.THREAD)
+                for who in (base.B, ""):   # ""는 두 사람의 글이 한 턴으로 합쳐진 경우
+                    self.context.set_provider(lambda w=who: {"actor": w, "chat": base.CHAN, "thread": base.THREAD, "message": reply, "platform": "slack"})
+                    for kw in ({"playbook": "rolling-restart"}, {"playbook": "monitoring-agents", "target": "bastion"}, {"playbook": "noop"}):
+                        r = self.call("ops_run_ansible_playbook", goal="1/2", **kw)
+                        self.assertEqual(r["error"], "not_requester", (kw, r))
+            self.assertEqual(self.fake.run_dispatches, [])
+            self.context.set_provider(lambda: {"actor": base.A, "chat": base.CHAN, "thread": base.THREAD, "message": reply, "platform": "slack"})
+            self.assertEqual(self.call("ops_run_ansible_playbook", playbook="rolling-restart", goal="1/2")["status"], "queued")
+            self.assertEqual(self.ledger.load(self.rid())["exec_request"]["ask_ts"], reply)
+        finally:
+            sr.set_fetch(None)
 
     def test_human_reply_in_alert_thread_refused(self):
         """알람 글에 사람이 답글로 "api 재시작해줘"라고 해도(관리자 A여도) 스레드 첫 글이 알람 봇이면 거절."""
@@ -287,7 +307,7 @@ class ExecTest(base.Base):
         self.assertEqual(bad["error"], "bad_target")
         out = self.call("ops_run_ansible_playbook", playbook="monitoring-agents", target="bastion", goal="1/2")
         self.assertEqual(out["status"], "queued")
-        self.assertEqual(self.ledger.load(self.rid())["exec_request"], {"playbook": "monitoring-agents", "args": {"target": "bastion"}})
+        self.assertEqual(self.ledger.load(self.rid())["exec_request"], {"playbook": "monitoring-agents", "args": {"target": "bastion"}, "ask_ts": base.THREAD})
         self.fake.comments = [c('✅ 실행 끝: 성공 · 결과 `{"target":"bastion","agent_version":"1.7.0-1ubuntu0.3","metrics":"ok"}` · run 555 · x')]
         self.call("ops_exec_run_status", goal="2/2")
         self.assertIn("`1.7.0-1ubuntu0.3`", self.ledger.load(self.rid())["settled"]["summary"])

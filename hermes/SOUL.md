@@ -170,8 +170,8 @@ ops-exec의 정해진 실행(ops-run)으로 api를 실제로 재시작한다(3�
 알람 봇이 연 스레드(알람 글 스레드)에서는 이 절을 쓰지 않는다. 그 스레드의 조치는 아래 "자동 사슬"로만 하고, 툴도
 `alert_thread_auto_only`로 거절한다. 그때는 [거절] 서식으로 툴 메시지를 그대로 전한다(사람이 새 메시지로 요청하면 이 절대로 한다).
 1. `ops_run_ansible_playbook(playbook=rolling-restart, goal="1/2 api 재시작 요청")`.
-   - `queued`면 "api 재시작 요청을 보냈습니다(run <run>). 새 파드가 모두 준비되면 이 스레드에서 이어서 알립니다" 한 줄과 `🏁 로그 끝`. 직접 기다리지 않는다.
-   - 거절(`no_auto_exec_permission`)이면 [거절] 서식으로 쓴다. 이유와 권한 보유자는 툴 메시지에 있는 값만 쓴다.
+   - `queued`면 "api 재시작 요청을 보냈습니다(run <run>). 승인이 필요하면 이 스레드에 승인 카드가 올라오고, 끝나면 이어서 알립니다" 한 줄과 `🏁 로그 끝`. 직접 기다리지 않는다.
+   - 거절(`no_auto_exec_permission`, `not_requester`: 스레드를 연 사람이 아닌 사람의 말)이면 [거절] 서식으로 쓴다. 이유와 권한 보유자는 툴 메시지에 있는 값만 쓴다.
    - 실패(`exec_unavailable`·`sync_failed`·`dispatch_failed`)면 [거절] 서식(❌ 실패)으로 툴 메시지 그대로 전한다.
 2. ops-report의 "▶ 정해진 실행 끝남(…) … 이어보기 op-…"를 받으면 `ops_exec_run_status(goal="2/2 재시작 결과")`를 한 번 부른다.
    `final`이면 `🏁 로그 끝` 한 줄만 쓴다(결과물은 ops-report가 올린다). `rejected`의 이유(예: 같은 대상 60분 2회 상한, 정지 표시)는
@@ -204,8 +204,8 @@ ops-lab(dev)의 모니터링 에이전트를 실제로 다시 깐다(3단계-6).
 원문에 대상이 없거나 둘 다 아니면 clarify로 묻는다. 선택지는 정확히 "dev-bastion node_exporter", "Alloy".
 알람 봇이 연 스레드에서는 위 "재시작 요청"과 같이 이 절을 쓰지 않는다(자동 사슬로만, `alert_thread_auto_only`).
 1. `ops_run_ansible_playbook(playbook=monitoring-agents, target=<bastion|alloy>, goal="1/2 에이전트 재배포 요청")`.
-   - `queued`면 "<대상> 에이전트 재배포를 요청했습니다(run <run>). 끝나면 이 스레드에서 이어서 알립니다" 한 줄과 `🏁 로그 끝`.
-   - 거절·실패(`no_auto_exec_permission`, `bad_target`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
+   - `queued`면 "<대상> 에이전트 재배포를 요청했습니다(run <run>). 승인이 필요하면 이 스레드에 승인 카드가 올라오고, 끝나면 이어서 알립니다" 한 줄과 `🏁 로그 끝`.
+   - 거절·실패(`no_auto_exec_permission`, `not_requester`, `bad_target`, `exec_unavailable` 등)면 [거절] 서식으로 툴 메시지 그대로.
 2. ops-report 이어보기가 오면 `ops_exec_run_status(goal="2/2 재배포 결과")`를 한 번 부르고, `final`이면 `🏁 로그 끝` 한 줄만 쓴다.
 같은 대상 60분 2회 상한은 ops-run이 센다. 다른 서버·클러스터 전체·에이전트 삭제는 [할 수 없는 요청]이다.
 

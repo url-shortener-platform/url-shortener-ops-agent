@@ -157,10 +157,10 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         if people.has_role(opener, "alert"):
             return _err("alert_thread_auto_only", "알람 스레드의 조치는 자동 사슬(대응표)로만 한다. 사람이 조치하려면 "
                                                   "새 메시지로 요청할 것. 실행 0건")
-        # IP 차단은 지금 말한 사람 = 스레드를 연 사람 = 장부 요청자일 때만. 권한 없는 사람의 답글이 승인자의 요청을 진행시키지 못하게(전체 검토 1)
-        # 스레드를 연 사람은 장부가 아니라 Slack 첫 글로 본다(접근 요청과 같음)
-        if playbook == BLOCK and {_thread_author(ctx, None), opener} != {ctx.get("actor") or ""}:
-            return _err("not_requester", "IP 차단은 스레드를 연 요청자 본인의 말로만 진행한다. 다른 사람은 새 메시지로 따로 요청. 실행 0건")
+        # 늘 화면 승인을 받는 조치가 아니면 지금 말한 사람 = 스레드를 연 사람 = 장부 요청자일 때만. 권한 없는 사람의 답글이
+        # 권한 있는 사람의 요청으로 실행되지 못하게(전체 검토 1). 스레드를 연 사람은 장부가 아니라 Slack 첫 글로 본다(접근 요청과 같음)
+        if not entry.get("screen") and {_thread_author(ctx, None), opener} != {ctx.get("actor") or ""}:
+            return _err("not_requester", f"{entry['title']}은(는) 스레드를 연 요청자 본인의 말로만 진행한다. 다른 사람은 새 메시지로 따로 요청. 실행 0건")
     if data and (data.get("exec_request") or {}).get("origin") == "followup":
         return _err("followup_only", "이 요청의 실행은 DNS 반영 뒤 후속 작업으로 정해져 있다. ops-exec가 확인 뒤 부르므로 직접 실행하지 않는다. 실행 0건")
     if (not auto and data and data.get("kind") not in (None, "exec") and data.get("state") != "settled"
@@ -178,8 +178,8 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
     if data.get("state") == "settled":
         return _err("settled", "이미 끝난 요청")
     requester = data["requester"]
-    if playbook == BLOCK and requester != ctx.get("actor"):   # 읽은 뒤 다른 사람의 턴이 장부를 먼저 만든 경우
-        return _err("not_requester", "IP 차단은 스레드를 연 요청자 본인의 말로만 진행한다. 실행 0건")
+    if not auto and not entry.get("screen") and requester != ctx.get("actor"):   # 읽은 뒤 다른 사람의 턴이 장부를 먼저 만든 경우
+        return _err("not_requester", f"{entry['title']}은(는) 스레드를 연 요청자 본인의 말로만 진행한다. 실행 0건")
     if not set(entry["roles"]) & set((people.find(requester) or {}).get("roles") or []):
         names = ", ".join(people.label(p) for p in people.people()
                           if p.get("kind") == "human" and set(entry["roles"]) & set(p.get("roles") or [])) or "없음"
@@ -204,10 +204,16 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
                                       ledger.settle(d, "failed", f"❌ 실패: {entry['title']} — 실행 경로가 연결되지 않음")))
         return _err("exec_unavailable", "실행 경로(hermes-exec 키)가 연결되지 않음. 실행 0건")
 
+    # 이 조치를 시킨 글의 번호. ops-run이 Slack에서 그 글을 찾아 요청자가 직접 썼는지 본다. 없으면 ops-run이 화면 승인으로 보낸다.
+    # IP 차단은 IP 글(ip_ts) 자체를, 늘 승인받는 조치는 승인 카드를 보므로 보내지 않는다
+    ask_ts = ctx.get("message") if not auto and not entry.get("screen") and playbook != BLOCK else None
+
     def put(d):
         # cluster는 채널에서 정한 값만 적는다(ops-run이 채널·알람 글·시작 알림과 다시 대조한다)
         d["exec_request"] = {"playbook": playbook, "args": run_args, **(dict(auto, cluster=cl.id) if auto else {}),
                              **({"ip_ts": ip_ts, **({"cluster": cl.id} if cl is not clusters.LAB else {})} if ip_ts else {})}
+        if ask_ts:
+            d["exec_request"]["ask_ts"] = ask_ts
         d["state"] = "running"
         _step(d, "ops_run_ansible_playbook", goal, f"{playbook} 실행 요청")
     ledger.update(rid, put)
