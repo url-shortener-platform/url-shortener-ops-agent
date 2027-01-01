@@ -66,15 +66,16 @@ class ExecTest(base.Base):
         super().tearDown()
 
     # ---------- IP 차단(7단계 T3) ----------
-    def block(self, text="8.8.4.4 10분만 막아 줘", user=None, minutes=10, chat=None, **msg):
+    def block(self, text="8.8.4.4 10분만 막아 줘", user=None, minutes=10, chat=None, opener=None, **msg):
         """요청자의 첫 글 하나가 있는 스레드에서 ip-block을 부른다. (결과, 글 번호)."""
         import time
         sr = sys.modules["ops_fake_under_test.slackread"]
         ex = sys.modules["ops_fake_under_test.exectools"]
         tools = sys.modules["ops_fake_under_test.tools"]
         ts = f"{time.time() - 60:.6f}"
-        ctx = {"actor": user or base.A, "chat": chat or base.CHAN, "thread": base.THREAD, "message": base.THREAD}
-        old, sr._FETCH = sr._FETCH, lambda _c, _t: [{"ts": ts, "user": user or base.A, "text": text, **msg}]
+        ctx = {"actor": user or base.A, "chat": chat or base.CHAN, "thread": base.THREAD, "message": ts if opener else base.THREAD}
+        first = [{"ts": base.THREAD, "user": opener, "text": "이 IP 막아야 하는지 조사해 줘"}] if opener else []
+        old, sr._FETCH = sr._FETCH, lambda _c, _t: first + [{"ts": ts, "user": user or base.A, "text": text, **msg}]
         try:
             return json.loads(ex.request(self.rid(), ctx, "ip-block", "1/2 IP 차단 요청", tools._open, {"minutes": minutes, "ip": "1.1.1.1"})), ts
         finally:
@@ -99,6 +100,17 @@ class ExecTest(base.Base):
         self.assertEqual(self.block(user=base.B)[0]["error"], "role_required")
         self.assertEqual(self.fake.run_dispatches, [])
 
+    def test_other_persons_reply_cannot_drive_ip_block(self):
+        """승인자가 연 스레드에서 권한 없는 사람이 '응 1시간 막아'라고 답해도 실행하지 않는다(전체 검토 1)."""
+        out, _ts = self.block(user=base.B, opener=base.A)
+        self.assertEqual(out["error"], "not_requester", out)
+        self.assertIsNone(self.ledger.load(self.rid()), "장부도 만들지 않는다")
+        self.ledger.create(self.rid(), kind="exec", requester=base.A)
+        self.assertEqual(self.block(user=base.B, opener=base.A)[0]["error"], "not_requester")
+        self.assertEqual(self.block(user=base.B, opener=base.B)[0]["error"], "not_requester", "장부의 요청자와도 같아야 한다")
+        self.assertEqual(self.fake.run_dispatches, [])
+        self.assertEqual(self.block(opener=base.A)[0]["status"], "queued", "요청자 본인의 답글은 된다")
+
     def test_prod_channel_opens_for_ip_block_only(self):
         from unittest import mock
         prod = "C0PRODPROD1"
@@ -114,6 +126,8 @@ class ExecTest(base.Base):
         self.assertIn("자리 `block-03`, 10분", ex.success_summary("ip-block", "1", {"target": "block-03", "minutes": "10", "until_kst": "15:10"}))
         why = "실행 끝: 실패(시작 전 확인에서 멈춤, `slots:full`, 조치 0회)"
         self.assertIn("20개가 모두", ex.failed_summary("IP 차단", "1", why))
+        left = ex.failed_summary("IP 차단", "1", "실행 끝: 실패(자리 `block-07`에 차단이 남았을 수 있음, 기한 뒤 자동 해제)")
+        self.assertIn("`block-07`에 차단이 남아", left)
 
     def test_noop_sends_state_then_dispatches_with_that_version(self):
         out = self.call("ops_run_ansible_playbook", playbook="noop", goal="1/2 실행")

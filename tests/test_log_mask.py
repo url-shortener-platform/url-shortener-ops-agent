@@ -1,6 +1,7 @@
 """Loki 로그 줄 가리기(7단계 T3): 접속 로그에 접속 IP와 차단 경로 해시가 있다."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -22,6 +23,13 @@ class LogLine(base.Base):
         got = self.line('{"ClientHost":"198.51.100.77","RouterName":"url-shortener-block-03-websecure-0123456789abcdef0123@kubernetescrd"}')
         self.assertNotRegex(got, r"198\.51|0123456789")
         self.assertIn("block-03-websecure", got)
+
+    def test_query_cannot_reshape_lines_to_dodge_the_mask(self):
+        import importlib
+        loki = importlib.import_module("ops_fake_under_test.readtools").loki_query
+        for q in ('{a="b"} | json | line_format "{{.ClientHost | replace `.` `_`}}"', '{a="b"} | label_format x=y', '{a="b"} | unpack',
+                  '{a="b"} # "\n | LINE_FORMAT "{{b64enc .ClientHost}}" # "'):
+            self.assertEqual(json.loads(loki({"logql": q}))["error"], "bad_request", q)
 
 
 if __name__ == "__main__":

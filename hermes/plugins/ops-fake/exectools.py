@@ -157,6 +157,10 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
         if people.has_role(opener, "alert"):
             return _err("alert_thread_auto_only", "알람 스레드의 조치는 자동 사슬(대응표)로만 한다. 사람이 조치하려면 "
                                                   "새 메시지로 요청할 것. 실행 0건")
+        # IP 차단은 지금 말한 사람 = 스레드를 연 사람 = 장부 요청자일 때만. 권한 없는 사람의 답글이 승인자의 요청을 진행시키지 못하게(전체 검토 1)
+        # 스레드를 연 사람은 장부가 아니라 Slack 첫 글로 본다(접근 요청과 같음)
+        if playbook == BLOCK and {_thread_author(ctx, None), opener} != {ctx.get("actor") or ""}:
+            return _err("not_requester", "IP 차단은 스레드를 연 요청자 본인의 말로만 진행한다. 다른 사람은 새 메시지로 따로 요청. 실행 0건")
     if data and (data.get("exec_request") or {}).get("origin") == "followup":
         return _err("followup_only", "이 요청의 실행은 DNS 반영 뒤 후속 작업으로 정해져 있다. ops-exec가 확인 뒤 부르므로 직접 실행하지 않는다. 실행 0건")
     if (not auto and data and data.get("kind") not in (None, "exec") and data.get("state") != "settled"
@@ -174,6 +178,8 @@ def request(rid: str, ctx: Dict[str, str], playbook: str, goal: str, open_reques
     if data.get("state") == "settled":
         return _err("settled", "이미 끝난 요청")
     requester = data["requester"]
+    if playbook == BLOCK and requester != ctx.get("actor"):   # 읽은 뒤 다른 사람의 턴이 장부를 먼저 만든 경우
+        return _err("not_requester", "IP 차단은 스레드를 연 요청자 본인의 말로만 진행한다. 실행 0건")
     if not set(entry["roles"]) & set((people.find(requester) or {}).get("roles") or []):
         names = ", ".join(people.label(p) for p in people.people()
                           if p.get("kind") == "human" and set(entry["roles"]) & set(p.get("roles") or [])) or "없음"
@@ -373,6 +379,10 @@ def failed_summary(title: str, run: str, why: Optional[str]) -> str:
     if v and v.group(1) != "통과":
         return (f"❌ 실패: {title} — 조치는 끝났지만 복구 검증 {v.group(1)}(`{v.group(2) or '?'}`). "
                 f"복구되지 않았을 수 있으니 사람이 확인해야 함 — run {run}")
+    left = re.search(r"자리 `(block-\d{2})`에 차단이 남았을 수 있음", why or "")
+    if left:
+        return (f"❌ 실패: {title} — 끝까지 확인하지 못함. 자리 `{left.group(1)}`에 차단이 남아 IP가 막혀 있을 수 있음. "
+                f"기한이 지나면 클러스터가 저절로 풀고, 급하면 관리자가 런북의 수동 해제 명령을 씀 — run {run}")
     m = re.search(r"시작 전 확인에서 멈춤, (?:배포 중 )?`([^`]+)`", why or "")
     if m and m.group(1) in BLOCK_STOPS:
         return f"❌ 실패: {title} — {BLOCK_STOPS[m.group(1)]}, 조치 0회 — run {run}"

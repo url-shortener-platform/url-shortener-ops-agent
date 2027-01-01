@@ -28,7 +28,7 @@ ACT = "system:serviceaccount:ops-runner:ops-run-dev-act"
 GROUP = "'ops-exec-act' in request.userInfo.groups"
 NS, ROLE = "url-shortener", "ops-run-block"
 NAMES = [f"block-{i:02d}-{e}" for i in range(1, 21) for e in ("web", "websecure")]
-POLICIES = ["ops-exec-act-block-only", "ops-exec-act-block-allowlist"]
+POLICIES = ["ops-exec-act-block-only", "ops-exec-act-block-allowlist", "ops-exec-act-block-parts"]
 REPO = "https://traefik.github.io/charts"
 
 
@@ -48,7 +48,7 @@ def helm(*a: str) -> Tuple[int, str]:
 
 
 def lab_policies(text: str) -> str:
-    """운영 입구 검사의 대상만 lab 조치 계정으로. 정책 둘 모두에서 정확히 한 번씩 바뀌어야 한다."""
+    """운영 입구 검사의 대상만 lab 조치 계정으로. 정책 모두에서 정확히 한 번씩 바뀌어야 한다."""
     if text.count(GROUP) != len(POLICIES):
         raise SystemExit("플랫폼 입구 검사에서 대상 조건을 찾지 못함(모양이 바뀜). 깔지 않음")
     return text.replace(GROUP, f"request.userInfo.username == '{ACT}'")
@@ -101,10 +101,10 @@ def sample(**kw: Any) -> str:
     name = kw.get("name", "block-20-web")
     return json.dumps({
         "apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
-        "metadata": {"name": name, "namespace": NS, "labels": {"ops-exec/block": "true"},
+        "metadata": {"name": name, "namespace": NS, "labels": kw.get("labels", {"ops-exec/block": "true"}),
                      "annotations": {"ops-exec/request-id": "op-00000000", "ops-exec/minutes": kw.get("minutes", "10")}},
         "spec": {"ingressClassName": "traefik", "entryPoints": ["web"], "routes": [{
-            "kind": "Rule", "match": f"Host(`api.bidservice.store`) && ClientIP(`{kw.get('ip', '8.8.4.4')}/32`)", "priority": 100000,
+            "kind": "Rule", "match": f"Host(`{kw.get('host', 'api.bidservice.store')}`) && ClientIP(`{kw.get('ip', '8.8.4.4')}/32`)", "priority": kw.get("priority", 100000),
             "middlewares": kw.get("mw", [{"name": "ops-block-deny"}]), "services": [{"name": "ops-block-sink", "port": 80}]}]}})
 
 
@@ -113,7 +113,8 @@ def check() -> int:
     rows = []
     for title, kw, want in (("정상 차단", {}, True), ("허용 목록 IP", {"ip": "11.22.33.44"}, False), ("61분", {"minutes": "61"}, False),
                             ("21번째 자리", {"name": "block-21-web"}, False), ("사설 IP", {"ip": "10.0.0.5"}, False),
-                            ("미들웨어 없는 경로", {"mw": []}, False)):
+                            ("미들웨어 없는 경로", {"mw": []}, False), ("다른 호스트", {"host": "example.com"}, False),
+                            ("다른 우선순위", {"priority": 1}, False), ("라벨 없음", {"labels": {}}, False)):
         for _ in range(10):   # 정책을 막 깔았으면 몇 초 걸린다
             code, _out = k("--as", ACT, "create", "--dry-run=server", "-f", "-", inp=sample(**kw), check=False)
             if (code == 0) == want:

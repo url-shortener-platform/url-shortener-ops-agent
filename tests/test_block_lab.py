@@ -12,10 +12,10 @@ spec.loader.exec_module(B)
 
 
 class BlockLab(unittest.TestCase):
-    def test_policy_subject_moves_only_when_both_are_found(self):
-        out = B.lab_policies(f'a: "{B.GROUP}"\nb: "{B.GROUP}"\n')
-        self.assertEqual((out.count(B.ACT), out.count("request.userInfo.groups")), (2, 0))
-        for text in ("", f'"{B.GROUP}"', f'"{B.GROUP}"' * 3):
+    def test_policy_subject_moves_only_when_all_are_found(self):
+        out = B.lab_policies(f'a: "{B.GROUP}"\n' * 3)
+        self.assertEqual((out.count(B.ACT), out.count("request.userInfo.groups")), (3, 0))
+        for text in ("", f'"{B.GROUP}"', f'"{B.GROUP}"' * 4):
             with self.assertRaises(SystemExit):
                 B.lab_policies(text)
 
