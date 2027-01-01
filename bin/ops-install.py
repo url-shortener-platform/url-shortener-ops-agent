@@ -12,9 +12,10 @@
    1 노드·접근 항목      2 이름공간          3 Load Balancer Controller   4 Argo CD         5 metrics-server
    6 StorageClass        7 Redis·앱 Secret   8 monitoring Secret 4개      9 Prometheus     10 Loki   11 Alloy
   12 ops-access(RBAC)   13 cert-manager     14 Traefik(NLB)             15 DNS 별칭      16 앱     17 라우팅·인증서
-  18 Karpenter          19 ops-probe → probe_success 1                  20 ops-rules(마지막)
-  21 점검(Argo 앱 전부, 앱의 DB·Redis, 수신기, 규칙, Loki, Healthchecks, 발생 중인 AI 알람)
+  18 ops-block(IP 차단 부품)   19 Karpenter   20 ops-probe → probe_success 1   21 해제 작업 첫 성공 → ops-rules(마지막)
+  22 점검(Argo 앱 전부, 앱의 DB·Redis, 수신기, 규칙, Loki, Healthchecks, 발생 중인 AI 알람)
   ops-rules를 마지막에 두는 까닭: 앱보다 먼저면 OpsApiDown이 사람을 부르고, ops-probe보다 먼저면 prod 재시작 뒤 복구 확인이 실패한다.
+  IP 차단 해제 작업이 한 번 성공하기 전이면 OpsBlockExpireStalled도 사람을 부른다(7단계 T3).
 비밀값: 표준 입력으로만 넘긴다(명령 인자·임시 파일·화면에 남기지 않는다). 비밀값이 든 명령이 실패하면 오류 본문 대신 이유 이름만 보인다.
 하지 않는 것: Argo CD 화면의 외부 공개(런북 8-4. 지금 배포 경로가 쓰지 않는다), 이미지 등록·태그 PR(없으면 앱 앞에서 멈추고 안내).
 DNS는 api 별칭 하나만 이 클러스터의 NLB로 바꾼다. 지금 레코드가 ELB 별칭이 아니면 건드리지 않고 멈춘다.
@@ -417,7 +418,7 @@ class Installer:
             raise self.stop(f"접근 항목이 없다({', '.join(miss)}). terraform apply 결과를 확인")
 
     def namespaces(self) -> None:
-        for ns in (APP_NS, MON_NS):
+        for ns in (APP_NS, MON_NS, "traefik"):      # Alloy가 Traefik보다 먼저 이 이름공간에 로그 읽기 권한을 만든다
             self.feed(f"이름공간 {ns}", self.p.k("apply", "--server-side", "--field-manager=ops-power", "-f", "-"),
                       {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": ns}})
 
@@ -574,7 +575,13 @@ class Installer:
         text = Path(self.file("cluster-addons/ops-rules/manifests/ops-eks-rules.yaml")).read_text(encoding="utf-8")
         return re.findall(r"^\s*- alert:\s*(\w+)", text, re.M)
 
+    def expire_left(self) -> str:
+        """IP 차단 해제 작업(5분마다)이 한 번 성공했나."""
+        c = json.loads(self.k("-n", "ops-block", "get", "cronjob", "ops-block-expire", "-o", "json"))
+        return "" if (c.get("status") or {}).get("lastSuccessfulTime") else "아직 성공한 적 없음(5분마다 돎)"
+
     def rules(self) -> None:
+        self.until("IP 차단 해제 작업", self.expire_left, 480)
         self.app("ops-rules", "cluster-addons/ops-rules/application.yaml")
         want = self.rule_names()
 
@@ -647,6 +654,7 @@ class Installer:
             ("ops-access(RBAC)", lambda: a("ops-access", "cluster-addons/ops-access/application.yaml")),
             ("cert-manager", lambda: a("cert-manager", "cluster-addons/cert-manager/application.yaml", git=False)),
             ("Traefik(NLB)", self.traefik), ("DNS api 별칭", self.dns), ("앱", self.shortener), ("라우팅·인증서", self.routing),
+            ("ops-block(IP 차단)", lambda: a("ops-block", "cluster-addons/ops-block/application.yaml")),
             ("Karpenter", self.karpenter), ("ops-probe", self.probe), ("ops-rules", self.rules), ("점검", self.check)]
 
     def install(self) -> None:

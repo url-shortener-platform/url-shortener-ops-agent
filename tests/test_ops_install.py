@@ -44,11 +44,13 @@ BOT, AGENT = "xoxb-" + "alert-token", "xoxb-" + "agent-token"
 HOOK, IRM, HC = "https://hooks.slack.com/services/T/B/hookvalue", "https://irm.example/eks-value", "https://hc-ping.com/uuid-eks"
 SECRETS = [DBPW, urllib.parse.quote(DBPW, safe=""), REDISPW, urllib.parse.quote(REDISPW, safe=""), GRAFPW, BOT, AGENT, HOOK, IRM, HC]
 APPS = {"metrics-server": 0, "ops-storage": 1, "kube-prometheus-stack": 2, "loki": 2, "alloy": 2, "ops-access": 1, "cert-manager": 0,
-        "traefik": 0, "url-shortener": 1, "url-shortener-traefik-routing": 1, "karpenter": 0, "ops-probe": 1, "ops-rules": 1}
+        "traefik": 0, "url-shortener": 1, "url-shortener-traefik-routing": 1, "karpenter": 0, "ops-probe": 1, "ops-rules": 1,
+        "ops-block": 1}
 FILES = {"cluster-addons/metric-server": "metrics-server", "cluster-addons/storage": "ops-storage", "cluster-addons/prometheus": "kube-prometheus-stack",
          "cluster-addons/loki": "loki", "cluster-addons/alloy": "alloy", "cluster-addons/ops-access": "ops-access",
          "cluster-addons/cert-manager": "cert-manager", "cluster-addons/traefik": "traefik", "cluster-addons/karpenter": "karpenter",
-         "cluster-addons/ops-probe": "ops-probe", "cluster-addons/ops-rules": "ops-rules"}
+         "cluster-addons/ops-probe": "ops-probe", "cluster-addons/ops-rules": "ops-rules",
+         "cluster-addons/ops-block": "ops-block"}
 
 
 def role(n):
@@ -78,6 +80,7 @@ class World:
         self.zones = [{"Id": "/hostedzone/Z1", "Name": oi.ZONE, "Config": {"PrivateZone": False}}]
         self.nlb_active = True
         self.probe_values = ["0", "1"]
+        self.expired_at = "2026-12-23T01:00:05Z"
         self.rules = ["OpsVolumeUsageHigh", "OpsApiMemoryHigh", "OpsApiDown"]
         self.receivers = list(oi.RECEIVERS) + ["null"]
         self.labels, self.alerts = ["app"], []
@@ -185,6 +188,9 @@ class World:
             return self.items([{"metadata": {"name": n}, "status": self.state(n)} for n in self.applied] + self.extra_apps)
         if a[:4] == ["-n", "traefik", "get", "service"]:
             return 0, json.dumps({"status": {"loadBalancer": {"ingress": [{"hostname": NLB}]}}}), ""
+        if a[:4] == ["-n", "ops-block", "get", "cronjob"]:
+            assert "ops-block" in self.applied
+            return 0, json.dumps({"status": {"lastSuccessfulTime": self.expired_at} if self.expired_at else {}}), ""
         if "certificates.cert-manager.io" in a:
             if self.cert_missing_first:
                 self.cert_missing_first -= 1
@@ -323,9 +329,9 @@ class InstallTest(unittest.TestCase):
     def test_happy_path(self):
         self.assertEqual(self.up(), 0, self.out)
         self.assertEqual(self.w.applied, ["metrics-server", "ops-storage", "kube-prometheus-stack", "loki", "alloy", "ops-access", "cert-manager",
-                                          "traefik", "url-shortener", "url-shortener-traefik-routing", "karpenter", "ops-probe", "ops-rules"])
+                                          "traefik", "url-shortener", "url-shortener-traefik-routing", "ops-block", "karpenter", "ops-probe", "ops-rules"])
         self.assertEqual(self.out[-1], "판정: 켜기 끝")
-        self.assertEqual(sum(o.startswith("[") for o in self.out), 21)
+        self.assertEqual(sum(o.startswith("[") for o in self.out), 22)
         self.assertEqual(op.ROLE_ARN_FILE.read_text().strip(), role("ops-hermes-eks-read"))
         self.assertEqual(self.asked, [IRM])                                        # Healthchecks URL은 부르지 않는다(부르면 핑이 된다)
 
@@ -381,7 +387,7 @@ class InstallTest(unittest.TestCase):
         self.assertLess(docs.index("url-shortener-secret"), docs.index("alert-sender"))
         stdin_at = [i for i, c in enumerate(self.w.log) if "--server-side" in c]
         prom = next(i for i, x in enumerate(log) if x.endswith("cluster-addons/prometheus/application.yaml"))
-        self.assertEqual(sum(i < prom for i in stdin_at), 2 + 1 + 4)                 # 이름공간 2, 앱 Secret 1, monitoring 4
+        self.assertEqual(sum(i < prom for i in stdin_at), 3 + 1 + 4)                 # 이름공간 3, 앱 Secret 1, monitoring 4
 
     def test_rerun_is_idempotent(self):
         self.assertEqual(self.up(), 0)
@@ -530,7 +536,7 @@ class InstallTest(unittest.TestCase):
                     self.assertEqual(self.up(), 1, self.out)
                     self.assertEqual(self.w.applied[-1], name)
                     self.assertTrue(any(f"Argo 앱 {name}이" in o for o in self.out), self.out)
-        self.assertEqual(len(order), 11)
+        self.assertEqual(len(order), 12)
 
     def waiter(self):
         p = op.Power("p", run=self.w, http=lambda m, u, k: (200, {}), sleep=self.clock.sleep, clock=self.clock,
@@ -651,6 +657,16 @@ class InstallTest(unittest.TestCase):
             self.out.clear()
             self.halted("probe_success", "ops-rules")
             self.assertIn("ops-probe", self.w.applied)
+
+    def test_block_expire_must_succeed_before_rules(self):
+        self.w.expired_at = ""
+        self.halted("IP 차단 해제 작업", "ops-rules")
+        self.assertIn("ops-block", self.w.applied)
+
+    def test_traefik_namespace_exists_before_alloy(self):
+        self.assertEqual(self.up(), 0, self.out)
+        made = [d["metadata"]["name"] for _, d in self.w.docs if d.get("kind") == "Namespace"]
+        self.assertEqual(made, ["url-shortener", "monitoring", "traefik"])
 
     def test_rules_must_load(self):
         self.w.rules = ["OpsVolumeUsageHigh", "OpsApiDown"]
