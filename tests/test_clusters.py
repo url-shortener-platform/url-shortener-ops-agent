@@ -674,10 +674,12 @@ class PlatformTest(ProdBase):
         self.assertEqual({p.split("/services/")[1].split("/")[0] for p in (c.prom, c.am, c.loki)}, want)
         self.assertEqual(c.app, "", "prod 앱에는 직접 묻지 않는다")
 
-    def test_only_memory_restart_reaches_prod(self):
+    def test_only_memory_restart_and_ip_block_reach_prod(self):
         prod = lambda d: {k for k, v in d.items() if "urlshortener" in v.get("clusters", ())}  # noqa: E731
         self.assertEqual(prod(self.m["autochain"].TABLE), {"OpsApiMemoryHigh"})
-        self.assertEqual(prod(self.m["exectools"].PLAYBOOKS), {"rolling-restart"})
+        self.assertEqual(prod(self.m["exectools"].PLAYBOOKS), {"rolling-restart", "ip-block"})
+        human = {k for k, v in self.m["exectools"].PLAYBOOKS.items() if v.get("human_prod")}
+        self.assertEqual(human, {"ip-block"}, "prod에서 사람 요청을 받는 것은 IP 차단 하나(7단계 결정 10)")
 
 
 if __name__ == "__main__":

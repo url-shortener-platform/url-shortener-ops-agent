@@ -42,7 +42,7 @@ TABLE: Dict[str, Dict[str, Any]] = {
 # clusters = 이 조치의 실행 경로가 있는 클러스터(ops-exec catalog auto_chain의 clusters와 같게). prod(urlshortener)는
 # ops-exec의 pre-prod → act-prod → verify-prod(6단계-3g)로 돈다. dev-bastion은 lab에만 있어 OpsTargetDown은 lab만이다.
 # limit = ops-exec catalog의 같은 playbook 상한(횟수, 분). 정본은 ops-run이고 여기서는 시작 알림을 아끼려고 미리 본다.
-# 5단계에서는 코드 수정·IP 차단을 하지 않으므로 늘 사람에게. 준비된 api 파드 0(OpsApiDown)은 재시작으로 풀리지 않는 원인
+# 알람이 스스로 코드 수정·IP 차단을 시작하지 않으므로 늘 사람에게. 준비된 api 파드 0(OpsApiDown)은 재시작으로 풀리지 않는 원인
 # (이미지·설정·DB·노드)이 많고 서비스가 이미 멈춘 상태라 20분 바닥 경로를 기다리지 않고 바로 부른다(6-3g 결정, 12-22).
 ALWAYS_PAGE: Dict[str, str] = {"HighErrorRate": "I9", "OpsApiDown": "api 전체 다운"}
 # 값 PR을 여는 알람. labels는 값 파일이 정하는 볼륨이다: 다른 PVC의 알람이면 이 PR로 풀리지 않는다.

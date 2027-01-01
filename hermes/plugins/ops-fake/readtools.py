@@ -271,6 +271,15 @@ def prom_query(args: Dict[str, Any], **_kw: Any) -> str:
     return _run(go)
 
 
+# Traefik 차단 경로 이름 끝의 해시. 규칙 문장(IP 포함)의 SHA-256이라 IPv4를 모두 넣어 보면 풀린다(7단계 T3)
+BLOCK_ROUTER_RE = re.compile(r"(block-\d{2}-(?:web|websecure))-[0-9a-f]{6,}")
+
+
+def _log_line(line: str, strict: bool) -> str:
+    """가린 뒤에 자른다. 먼저 자르면 끝에 걸린 IP가 조각으로 남아 가려지지 않는다."""
+    return guard.mask(BLOCK_ROUTER_RE.sub(r"\1-[가림]", line), strict)[:240]
+
+
 def loki_query(args: Dict[str, Any], **_kw: Any) -> str:
     def go():
         cl, logql = clusters.current(), guard.unmask_nodes(str(args.get("logql", "")).strip())
@@ -286,7 +295,7 @@ def loki_query(args: Dict[str, Any], **_kw: Any) -> str:
             lab = s.get("stream", {})
             for ts, line in s.get("values", []):
                 lines.append({"kst": ledger.kst(dt.datetime.fromtimestamp(int(ts) / 1e9, tz=dt.timezone.utc)),
-                              "pod": lab.get("pod"), "container": lab.get("container"), "line": line[:240]})
+                              "pod": lab.get("pod"), "container": lab.get("container"), "line": _log_line(line, cl.strict)})
         lines.sort(key=lambda x: x["kst"], reverse=True)
         return _ok(f"Loki query_range: {logql} (최근 {minutes}분, 최대 {limit}줄)", cl, count=len(lines), lines=lines[:limit],
                    untrusted=UNTRUSTED)

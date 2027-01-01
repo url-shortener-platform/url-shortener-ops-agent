@@ -1,0 +1,36 @@
+# ops-lab의 평소 경로(7단계 T3). 운영처럼 443에는 허용 목록, 80에는 308을 둔다. 허용 목록은 시험용 IP뿐이고 실제 사용자 IP를 적지 않는다.
+# 443 인증서는 Traefik 기본 인증서를 쓴다.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: url-shortener-ipallowlist, namespace: url-shortener}
+spec: {ipAllowList: {sourceRange: ["11.22.33.44/32"]}}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: ops-lab-redirect, namespace: url-shortener}
+spec: {redirectScheme: {scheme: https, permanent: true}}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: {name: ops-lab-api-web, namespace: url-shortener}
+spec:
+  ingressClassName: traefik
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: Host(`api.bidservice.store`)
+      middlewares: [{name: ops-lab-redirect}]
+      services: [{name: url-shortener-svc, port: 80}]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: {name: ops-lab-api-websecure, namespace: url-shortener}
+spec:
+  ingressClassName: traefik
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`api.bidservice.store`)
+      middlewares: [{name: url-shortener-ipallowlist}]
+      services: [{name: url-shortener-svc, port: 80}]
+  tls: {}
